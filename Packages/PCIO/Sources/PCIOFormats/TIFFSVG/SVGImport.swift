@@ -646,9 +646,14 @@ public enum SVGImport {
     // MARK: - Bounds
 
     /// The decoded bytes of an `<image>`'s `data:` URL (other references are never read).
-    static func imageData(_ n: Node) -> [UInt8]? {
-        guard let href = n.attrs["href"]?.trimmingCharacters(in: .whitespacesAndNewlines), href.lowercased().hasPrefix("data:"),
-              let comma = href.firstIndex(of: ",") else { return nil }
+    static func imageData(_ n: Node) -> [UInt8]? { n.attrs["href"].flatMap(dataBytes) }
+
+    /// The decoded bytes of a `data:` URL the renderer may be handed; nil for anything else, and
+    /// for an image whose header declares more than `maxEmbeddedImageBytes`. Every reference that
+    /// goes to the renderer passes here, whatever element carries it (`image`, `feImage`).
+    static func dataBytes(_ ref: String) -> [UInt8]? {
+        let href = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard href.lowercased().hasPrefix("data:"), let comma = href.firstIndex(of: ",") else { return nil }
         let meta = href[href.index(href.startIndex, offsetBy: 5) ..< comma].lowercased()
         let payload = String(href[href.index(after: comma)...])
         let bytes: [UInt8]?
@@ -667,6 +672,12 @@ public enum SVGImport {
     /// (photocraft `fcdb572cd`).
     static let maxEmbeddedImageBytes: UInt64 = maxRasterPixels * 4
 
+    /// Whether embedded bytes are an SVG drawing and not a raster image.
+    static func looksLikeSVG(_ d: [UInt8]) -> Bool {
+        let head = String(decoding: d.prefix(4096), as: UTF8.self).lowercased()
+        return head.contains("<svg") || head.contains("<?xml") || head.contains("<!doctype")
+    }
+
     /// The width and height a PNG's IHDR declares, read from the header alone.
     static func pngDimensions(_ d: [UInt8]) -> (UInt32, UInt32)? {
         guard d.count >= 24, Array(d[0..<8]) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], Array(d[12..<16]) == Array("IHDR".utf8) else { return nil }
@@ -678,6 +689,15 @@ public enum SVGImport {
     /// read by hand (a malformed header is refused); other formats by ImageIO's header read, and
     /// one it cannot size passes as before.
     static func admitsEmbeddedImage(_ d: [UInt8]) -> Bool {
+        // A drawing inside the drawing is rendered by the same renderer, out of this importer's
+        // sight: it is admitted only when it cannot carry an image of its own. A character
+        // reference or an entity could spell a `data:` reference this text check would miss.
+        // A gzipped one cannot be read here, so it is refused.
+        if d.starts(with: [0x1F, 0x8B]) { return false }
+        if looksLikeSVG(d) {
+            let text = String(decoding: d, as: UTF8.self).lowercased()
+            return !["data:", "&#", "<!entity"].contains { text.contains($0) }
+        }
         var size: (UInt64, UInt64)?
         if d.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
             guard let (w, h) = pngDimensions(d) else { return false }

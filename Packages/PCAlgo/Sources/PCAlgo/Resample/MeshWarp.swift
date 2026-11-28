@@ -328,10 +328,7 @@ enum MeshKit {
         if fx0 > fx1 { return nil }
         let foot = PixelRect(x0: ResampleKit.i32(fx0.rounded(.down)) - 3, y0: ResampleKit.i32(fy0.rounded(.down)) - 3,
                              x1: ResampleKit.i32(fx1.rounded(.up)) + 3, y1: ResampleKit.i32(fy1.rounded(.up)) + 3).intersect(srcRect)
-        // Sparse components far apart in the source can land in one tile: the dense window
-        // between them is not read, and the tile stays empty (photocraft #8946).
-        if foot.isEmpty || UInt64(foot.width) * UInt64(foot.height) > maxFootprintPixels { return nil }
-        return foot
+        return foot.isEmpty ? nil : foot
     }
 
     @inline(__always)
@@ -469,7 +466,13 @@ enum MeshKit {
                 let t = p.tiles[ti]
                 var uv: [SIMD2<Double>] = [], owner: [Int32] = []
                 raster(p, tile: ti, uv: &uv, owner: &owner)
-                guard let foot = footprint(uv, owner, info, srcRect: srcRect), foot.tiles.contains(where: { src.tile($0) != nil }) else { return }
+                // Sparse components far apart in the source can land in one tile: the dense window
+                // between them is not read, and the tile stays empty. Checked before the tiles of
+                // the footprint are walked (photocraft #8946). A dense source, above, is already
+                // in memory, so its footprint is not capped.
+                guard let foot = footprint(uv, owner, info, srcRect: srcRect),
+                      UInt64(foot.width) * UInt64(foot.height) <= maxFootprintPixels,
+                      foot.tiles.contains(where: { src.tile($0) != nil }) else { return }
                 var px = TransformKit.readWithAlpha(src, foot, addAlpha: addAlpha)
                 premultiply(&px, n, true)
                 var outp = [Float](repeating: 0, count: t.area * n)

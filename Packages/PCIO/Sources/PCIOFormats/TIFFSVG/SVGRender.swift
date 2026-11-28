@@ -335,7 +335,7 @@ extension SVGImport {
             attrs["href"] = nil
             // Only in-document references and data URLs: CoreSVG would read files.
             let t = h.trimmingCharacters(in: .whitespacesAndNewlines)
-            if t.hasPrefix("#") || t.lowercased().hasPrefix("data:") { attrs["xlink:href"] = t }
+            if t.hasPrefix("#") || dataBytes(t) != nil { attrs["xlink:href"] = t }
         }
         let user = userSpaceLengths(n)
         for (k, v) in attrs.sorted(by: { $0.key < $1.key }) {

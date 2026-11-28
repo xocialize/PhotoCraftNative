@@ -107,7 +107,15 @@ enum Store {
             throw .json(error.description)
         }
         try Migrate.migrate(&tree)
-        return try ManifestJSON.decode(tree)
+        let m = try ManifestJSON.decode(tree)
+        // A number past a field's range that decoded as an infinity could not be written back
+        // by any later save: refuse it here, naming the value (photocraft #6862).
+        do throws(Finite.Problem) {
+            try Finite.checkManifest(m)
+        } catch {
+            if case .nonFinite(let path) = error { throw .corrupt("`\(path)` is out of range") }
+        }
+        return m
     }
 
     /// Refuses a declared canvas outside `opts`' budget before anything is decoded for it

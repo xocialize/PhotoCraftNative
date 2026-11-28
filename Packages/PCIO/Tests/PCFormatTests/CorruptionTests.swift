@@ -434,8 +434,8 @@ func isJSON(_ e: Error) -> Bool { if case FormatError.json = e { true } else { f
 
     /// A number past Float's range is refused when the file is opened, so it never loads as an
     /// infinity no later save could write back (photocraft #6862,
-    /// `out_of_range_number_refused_on_open`). The decoder refuses it here, so the port needed no
-    /// change; its message does not name the value as photocraft's does.
+    /// `out_of_range_number_refused_on_open`). The decoder refuses what does not fit its type; the
+    /// loader also checks the decoded manifest for infinities, as photocraft does.
     @Test func outOfRangeNumberRefusedOnOpen() throws {
         for value in [1e39, -1e39] {
             let b = try withManifest(corruptionSample) { m in
@@ -448,5 +448,15 @@ func isJSON(_ e: Error) -> Bool { if case FormatError.json = e { true } else { f
             #expect(throws: FormatError.self) { try load(b) }
         }
         #expect(try load(corruptionSample).layers.isEmpty == false)
+        // A number no floating-point type holds, written as text.
+        let raw = try rebuild(corruptionSample) { name, data in
+            guard name == "manifest.json" else { return data }
+            let text = String(decoding: data, as: UTF8.self)
+            let re = try NSRegularExpression(pattern: "\"opacity\"\\s*:\\s*[-0-9.eE+]+")
+            let out = re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "\"opacity\":1e999")
+            #expect(out != text, "no opacity in the manifest text")
+            return Array(out.utf8)
+        }
+        #expect(throws: FormatError.self) { try load(raw) }
     }
 }

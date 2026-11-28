@@ -263,7 +263,15 @@ private func svgNested(_ depth: Int) -> String {
         #expect(SVGImport.pngDimensions(huge)! == (40_000, 40_000))
         #expect(!SVGImport.admitsEmbeddedImage(huge), "oversized PNG refused before decode")
         #expect(!SVGImport.admitsEmbeddedImage(Array(valid[0..<12])), "a PNG without its header is refused")
-        #expect(SVGImport.admitsEmbeddedImage(Array("<svg/>".utf8)), "what has no cheap header passes as before")
+        #expect(SVGImport.admitsEmbeddedImage(Array("<svg/>".utf8)), "a plain nested drawing passes")
+        #expect(SVGImport.admitsEmbeddedImage(Array("no header at all".utf8)), "what has no cheap header passes as before")
+        // A nested drawing is rendered out of the importer's sight: it may not carry images.
+        let inner = "<svg \(svgNS)><image href=\"data:image/png;base64,\(Data(huge).base64EncodedString())\"/></svg>"
+        #expect(!SVGImport.admitsEmbeddedImage(Array(inner.utf8)))
+        #expect(!SVGImport.admitsEmbeddedImage(Array("<svg><image href=\"&#100;ata:image/png;base64,AAAA\"/></svg>".utf8)))
+        #expect(!SVGImport.admitsEmbeddedImage([0x1F, 0x8B, 8, 0]), "a gzipped nested drawing cannot be checked")
+        #expect(SVGImport.dataBytes("data:image/png;base64," + Data(huge).base64EncodedString()) == nil)
+        #expect(SVGImport.dataBytes("file:///etc/passwd") == nil)
         let url = "data:image/png;base64," + Data(huge).base64EncodedString()
         let r = try svgOpen("<svg \(svgNS) width=\"20\" height=\"20\"><image id=\"photo\" x=\"0\" y=\"0\" width=\"20\" height=\"20\" href=\"\(url)\"/></svg>")
         #expect(r.document.layers.isEmpty || !svgIsRaster(r.document.layers[0]), "\(r.document.layers.map(\.name))")
