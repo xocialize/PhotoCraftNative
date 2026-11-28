@@ -100,6 +100,37 @@ extension InpaintKit {
         return true
     }
 
+    /// Most pixels the mosaic of the image and its variants may span. It is one dense rectangle,
+    /// so thin images turned to different angles leave it mostly empty: the cost grows with the
+    /// square of their length, not with their pixels (photocraft #8946).
+    static let maxMosaicPixels = 1 << 25
+
+    /// Size of the mosaic of a `w`×`h` image and `extra` variant sizes separated by `gap`, or nil
+    /// when it spans more than `maxMosaicPixels` (or overflows).
+    static func mosaicSize(_ w: Int, _ h: Int, _ gap: Int, _ extra: [(Int, Int)]) -> (Int, Int)? {
+        let colW = extra.map(\.0).max() ?? 0
+        var colH = 0
+        for v in extra {
+            let (a, o1) = colH.addingReportingOverflow(v.1)
+            let (b, o2) = a.addingReportingOverflow(gap)
+            if o1 || o2 { return nil }
+            colH = b
+        }
+        let (wg, o1) = w.addingReportingOverflow(gap)
+        let (mw, o2) = wg.addingReportingOverflow(colW)
+        let mh = max(h, colH)
+        let (area, o3) = mw.multipliedReportingOverflow(by: mh)
+        return o1 || o2 || o3 || area > maxMosaicPixels ? nil : (mw, mh)
+    }
+
+    /// Dimensions of the `variant` copy: the same bounding-box maths without building its pixels.
+    static func variantDims(_ w: Int, _ h: Int, _ deg: Float, _ scale: Float) -> (Int, Int) {
+        let a = -PCAMath.radians(deg)
+        let (s, c) = (sinf(a), cosf(a))
+        let fw = Float(w) * scale, fh = Float(h) * scale
+        return (max(PCAMath.usize((fw * abs(c) + fh * abs(s)).rounded()), 1), max(PCAMath.usize((fw * abs(s) + fh * abs(c)).rounded()), 1))
+    }
+
     /// Transformed copy of the source: rotation (degrees) and scale about the centre, optional
     /// mirror (photocraft `variant`).
     static func variant(_ w: Int, _ h: Int, _ ch: Int, _ img: [Float], _ ok: [Bool], _ deg: Float, _ scale: Float, _ mirror: Bool,
@@ -107,9 +138,7 @@ extension InpaintKit {
         let a = -PCAMath.radians(deg)
         let (s, c) = (sinf(a), cosf(a))
         // Output size: the rotated, scaled bounding box.
-        let fw = Float(w) * scale, fh = Float(h) * scale
-        let ow = max(Int((fw * abs(c) + fh * abs(s)).rounded()), 1)
-        let oh = max(Int((fw * abs(s) + fh * abs(c)).rounded()), 1)
+        let (ow, oh) = variantDims(w, h, deg, scale)
         let icx = (Float(w) - 1) / 2, icy = (Float(h) - 1) / 2
         let ocx = (Float(ow) - 1) / 2, ocy = (Float(oh) - 1) / 2
         var out = Variant(w: ow, h: oh, img: [Float](repeating: 0, count: ow * oh * ch), ok: [Bool](repeating: false, count: ow * oh))
@@ -159,13 +188,18 @@ extension InpaintKit {
         let params = CompleteParams(adapt: opts.colorAdaptation, seed: opts.seed)
         let gap = 2 * params.patchRadius + 2
         let ok = (0..<(w * h)).map { !hole[$0] && source[$0] }
-        // Variants: the identity (which holds the hole) first, then the adaptations.
+        // Variants: the identity (which holds the hole) first, then the adaptations. Their pixels
+        // are expensive, so the mosaic budget is settled on their dimensions before any variant is
+        // built; when the variants would not fit, the image itself is completed without them
+        // (photocraft #8946).
+        var specs: [(Float, Float, Bool)] = []
+        if opts.mirror { specs.append((0, 1, true)) }
+        for deg in opts.rotations { specs.append((deg, 1, false)) }
+        if opts.scale { specs.append((0, 0.8, false)); specs.append((0, 1.25, false)) }
+        let size = specs.isEmpty ? nil : mosaicSize(w, h, gap, specs.map { variantDims(w, h, $0.0, $0.1) })
         var extra: [Variant] = []
-        if opts.mirror { extra.append(try variant(w, h, ch, img, ok, 0, 1, true, ctl)) }
-        for deg in opts.rotations { extra.append(try variant(w, h, ch, img, ok, deg, 1, false, ctl)) }
-        if opts.scale {
-            extra.append(try variant(w, h, ch, img, ok, 0, 0.8, false, ctl))
-            extra.append(try variant(w, h, ch, img, ok, 0, 1.25, false, ctl))
+        if size != nil {
+            for (deg, scale, mirror) in specs { extra.append(try variant(w, h, ch, img, ok, deg, scale, mirror, ctl)) }
         }
         func role(_ s: Int) -> Px { hole[s] ? .hole : (ok[s] ? .source : .known) }
         // The completion is nearly all the work.
@@ -182,9 +216,7 @@ extension InpaintKit {
             }
         } else {
             // Mosaic: identity at the left, variants in a column to its right, gaps that are no image.
-            let colW = extra.map(\.w).max() ?? 0
-            let colH = extra.reduce(0) { $0 + $1.h + gap }
-            let mw = w + gap + colW, mh = max(h, colH)
+            let (mw, mh) = size ?? (w, h)
             var mimg = [Float](repeating: 0, count: mw * mh * ch)
             var roles = [Px](repeating: .void, count: mw * mh)
             for y in 0..<h {

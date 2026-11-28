@@ -251,4 +251,26 @@ import Testing
         let back = VectorMap.pathFromRecords(VectorMap.pathToRecords(nan, 4, 4), 4, 4)
         #expect(back.subpaths[0].knots.map(\.anchor) == [PCPoint(0, 1), PCPoint(2, 0)])
     }
+
+    /// A live shape's numbers come from the file: one whose size is not finite or far beyond any
+    /// canvas is not read as a live shape (the layer keeps its path). The editor carried tests for
+    /// this before it moved to this engine (AB-R-1213).
+    @Test func liveShapesWithHugeOrNonFiniteSizesAreNotLive() throws {
+        let hostile: [LiveShape] = [
+            .rect(rect: SIMD4(0, 0, .infinity, 10), radii: .zero),
+            .rect(rect: SIMD4(0, 0, 10, 10), radii: SIMD4(.nan, 1, 1, 1)),
+            .ellipse(rect: SIMD4(0, 0, 1e300, 10)),
+            .ellipse(rect: SIMD4(-1e12, 0, 10, 10)),
+            .line(from: SIMD2(0, 0), to: SIMD2(.nan, 0), weight: 3),
+            .line(from: SIMD2(0, 0), to: SIMD2(10, 0), weight: 1e30),
+        ]
+        for s in hostile {
+            let b = try #require(VectorMap.vogkBytes(s, 72))
+            #expect(VectorMap.liveFromVogkUnchecked(b) != nil, "the block itself parses: \(s)")
+            #expect(VectorMap.liveFromVogk(b) == nil, "\(s)")
+        }
+        // Off-canvas and large shapes within reason stay live.
+        let fine = LiveShape.ellipse(rect: SIMD4(-400_000, -400_000, 1_000_000, 1_000_000))
+        #expect(VectorMap.liveFromVogk(try #require(VectorMap.vogkBytes(fine, 72))) == fine)
+    }
 }

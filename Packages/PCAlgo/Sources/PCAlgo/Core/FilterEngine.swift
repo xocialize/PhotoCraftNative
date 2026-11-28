@@ -248,6 +248,19 @@ public enum FilterEngine {
         return area
     }
 
+    /// Most samples one tile's source window may hold (photocraft `apply_tiled_with_impl`).
+    static let maxSourceWindowSamples = 512 * 1024 * 1024
+
+    /// Whether one tile of `area` plus `reach` pixels on every side stays within
+    /// `maxSourceWindowSamples`.
+    static func fitsSourceWindow(_ area: PixelRect, tile: Int, reach: Int32, channels: Int) -> Bool {
+        let r = 2 * Int(max(reach, 0))
+        let w = min(area.width, tile) + r, h = min(area.height, tile) + r
+        let (px, o1) = w.multipliedReportingOverflow(by: h)
+        let (n, o2) = px.multipliedReportingOverflow(by: channels)
+        return !o1 && !o2 && n <= maxSourceWindowSamples
+    }
+
     /// Applies `filter` to `area` of `surface` in place (photocraft `apply` / `apply_in`).
     /// `bounds` is the reference area (selection bounds, else the canvas). With `extent` (the
     /// canvas plus any off-canvas pixels), neighbourhood filters repeat its edge pixels instead of
@@ -275,6 +288,12 @@ public enum FilterEngine {
         let global = halo == .bounds && max(area.width, area.height) <= maxGPUSize
         let whole = (filter.processesWholeArea && !gpu) || global
         let t = whole ? Int32(max(area.width, area.height)) : Int32(max(tile, 1))
+        // Every windowed filter: a Filter Gallery stack sums its effects' reach, and a radius is
+        // caller-supplied, so a short parameter set can ask for a huge source window per tile.
+        // Refuse it before the window is allocated; ordinary parameters fit (photocraft #8946).
+        if !whole, case .radius(let reach) = halo, !fitsSourceWindow(area, tile: Int(t), reach: reach, channels: surface.channels) {
+            throw FilterError.invalidInput("the filter reads \(reach) px around each tile, more than one pass may hold")
+        }
         var tiles: [PixelRect] = []
         var y = area.y0
         while y < area.y1 {

@@ -221,6 +221,8 @@ public enum InpaintKit {
 
     /// Bounds of the hole pixels of a role grid.
     static func holeBounds(_ w: Int, _ h: Int, _ px: [Px]) -> Bounds? {
+        // A zero-width grid holds no pixels whatever its height: don't walk its rows (photocraft #8946).
+        if w <= 0 || h <= 0 { return nil }
         var b: Bounds?
         px.withUnsafeBufferPointer { p in
             for y in 0..<h {

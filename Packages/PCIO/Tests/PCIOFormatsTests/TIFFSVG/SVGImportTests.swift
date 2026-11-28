@@ -251,6 +251,24 @@ private func svgNested(_ depth: Int) -> String {
         #expect(svgClose(svgPx(d, 16, 16), [1, 1, 1, 1]), "\(svgPx(d, 16, 16))")
     }
 
+    /// photocraft `fcdb572cd` `embedded_png_with_a_huge_claimed_size_is_not_decoded` and
+    /// `resolve_data_rejects_oversized_and_malformed_embedded_png_and_webp`: the IHDR claims
+    /// 40000×40000 (6.4 GB decoded) while the image is drawn at 20 px; the header alone refuses it.
+    @Test func anEmbeddedPNGWithAHugeClaimedSizeIsNotDecoded() throws {
+        let valid = [UInt8](Data(base64Encoded: String(svgPNGDataURL().dropFirst("data:image/png;base64,".count)))!)
+        #expect(SVGImport.pngDimensions(valid)! == (2, 2))
+        #expect(SVGImport.admitsEmbeddedImage(valid))
+        var huge = valid
+        for (i, b) in [UInt8(0), 0, 0x9C, 0x40].enumerated() { huge[16 + i] = b; huge[20 + i] = b }
+        #expect(SVGImport.pngDimensions(huge)! == (40_000, 40_000))
+        #expect(!SVGImport.admitsEmbeddedImage(huge), "oversized PNG refused before decode")
+        #expect(!SVGImport.admitsEmbeddedImage(Array(valid[0..<12])), "a PNG without its header is refused")
+        #expect(SVGImport.admitsEmbeddedImage(Array("<svg/>".utf8)), "what has no cheap header passes as before")
+        let url = "data:image/png;base64," + Data(huge).base64EncodedString()
+        let r = try svgOpen("<svg \(svgNS) width=\"20\" height=\"20\"><image id=\"photo\" x=\"0\" y=\"0\" width=\"20\" height=\"20\" href=\"\(url)\"/></svg>")
+        #expect(r.document.layers.isEmpty || !svgIsRaster(r.document.layers[0]), "\(r.document.layers.map(\.name))")
+    }
+
     @Test func textBecomesOutlineShapesOrWarnsWithoutAFont() throws {
         let r = try svgOpen("<svg \(svgNS) width=\"120\" height=\"60\"><text x=\"5\" y=\"45\" font-size=\"48\" font-family=\"Arial, DejaVu Sans, Helvetica, sans-serif\" fill=\"black\">II</text></svg>")
         let d = r.document

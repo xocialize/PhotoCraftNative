@@ -180,6 +180,11 @@ enum MeshKit {
         var ny: Int
     }
 
+    /// Destination tiles one triangle render may keep bookkeeping for (a 1M-tile render is 69 Gpx).
+    static let maxDstTiles: UInt64 = 1 << 20
+    /// Source pixels one destination tile may read densely.
+    static let maxFootprintPixels: UInt64 = 1 << 25
+
     /// The destination and the per-tile bins (photocraft `warp_triangles` set-up); nil when
     /// nothing is drawn.
     static func prepare(verts: [MeshWarp.Vertex], tris: [SIMD3<Int32>]) -> Prepared? {
@@ -195,6 +200,12 @@ enum MeshKit {
         }
         let dst = PixelRect(x0: ResampleKit.i32(max(x0, -lim).rounded(.down)) - 1, y0: ResampleKit.i32(max(y0, -lim).rounded(.down)) - 1,
                             x1: ResampleKit.i32(min(x1, lim).rounded(.up)) + 1, y1: ResampleKit.i32(min(y1, lim).rounded(.up)) + 1)
+        // Bookkeeping is kept per destination tile, so a mesh flung across the whole coordinate
+        // range would ask for millions of entries before drawing anything: draw nothing instead
+        // (photocraft #8946).
+        let tsPx = UInt64(tileSize)
+        let across = (UInt64(dst.width) + tsPx - 1) / tsPx + 1, down = (UInt64(dst.height) + tsPx - 1) / tsPx + 1
+        if across.multipliedReportingOverflow(by: down).overflow || across * down > maxDstTiles { return nil }
         let tiles = TransformKit.tiles(dst)
         if tiles.isEmpty { return nil }
         var bins = [[Int32]](repeating: [], count: tiles.count)
@@ -317,7 +328,10 @@ enum MeshKit {
         if fx0 > fx1 { return nil }
         let foot = PixelRect(x0: ResampleKit.i32(fx0.rounded(.down)) - 3, y0: ResampleKit.i32(fy0.rounded(.down)) - 3,
                              x1: ResampleKit.i32(fx1.rounded(.up)) + 3, y1: ResampleKit.i32(fy1.rounded(.up)) + 3).intersect(srcRect)
-        return foot.isEmpty ? nil : foot
+        // Sparse components far apart in the source can land in one tile: the dense window
+        // between them is not read, and the tile stays empty (photocraft #8946).
+        if foot.isEmpty || UInt64(foot.width) * UInt64(foot.height) > maxFootprintPixels { return nil }
+        return foot
     }
 
     @inline(__always)

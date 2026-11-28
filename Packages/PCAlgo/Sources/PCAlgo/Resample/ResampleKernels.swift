@@ -169,15 +169,42 @@ enum ResampleKit {
         return (a, i32(max((Double(o + 1) / scale + 1e-9).rounded(.down), Double(a) + 1.0)))
     }
 
-    /// Unclamped weights of output sample `o` over source samples `lo ..< lo + len`.
-    static func weights(_ o: Int32, _ scale: Double, _ kernel: Kernel, _ edge: (Int32, Int32)?) -> (Int32, [Double]) {
+    /// The source samples worth a weight each: the edge, or the content with one sample of slack
+    /// on each side to carry the weight of everything beyond it, which reads as the default pixel
+    /// (photocraft #8946).
+    static func keepRange(_ edge: (Int32, Int32)?, _ content: (Int32, Int32)) -> (Int64, Int64) {
+        let (a, b) = edge ?? (content.0 == .min ? .min : content.0 - 1, content.1 == .max ? .max : content.1 + 1)
+        return (Int64(a), Int64(max(b, a)))
+    }
+
+    /// Adds `v` spread evenly over the source samples `[a, b)` to `w`, which holds the samples
+    /// from `lo`: samples beyond either end of it add to that end slot instead of needing one.
+    static func spread(_ w: inout [Double], _ lo: Int64, _ a: Int64, _ b: Int64, _ v: Double) {
+        if w.isEmpty { return }
+        let each = v / Double(max(b - a, 1))
+        let end = lo + Int64(w.count)
+        let ia = max(a, lo), ib = min(b, end)
+        if ia < ib { for slot in Int(ia - lo)..<Int(ib - lo) { w[slot] += each } }
+        if a < lo { w[0] += each * Double(min(b, lo) - a) }
+        if b > end { w[w.count - 1] += each * Double(b - max(a, end)) }
+    }
+
+    /// Weights of output sample `o` over source samples `lo ..< lo + len`, unclamped except that
+    /// reductions fold what lies beyond the edge (or the `content`) onto its ends, so a tiny scale
+    /// doesn't cost a weight per source sample it covers (photocraft #8946).
+    static func weights(_ o: Int32, _ scale: Double, _ kernel: Kernel, _ edge: (Int32, Int32)?,
+                        _ content: (Int32, Int32)) -> (Int32, [Double]) {
         switch kernel {
         case .nearest:
             let u = (Double(o) + 0.5) / scale - 0.5
             return (i32((u + 0.5).rounded(.down)), [1.0])
         case .bilinear where scale < 0.5:
             let (a, b) = cover(o, scale)
-            return (a, [Double](repeating: 1.0 / Double(b - a), count: Int(b - a)))
+            let (ka, kb) = keepRange(edge, content)
+            let lo = min(max(Int64(a), ka), kb), hi = min(max(Int64(b) - 1, ka), kb)
+            var w = [Double](repeating: 0, count: Int(hi - lo + 1))
+            spread(&w, lo, Int64(a), Int64(b), 1.0)
+            return (Int32(lo), w)
         case .bilinear:
             let u = position(o, scale, edge)
             let j = u.rounded(.down)
@@ -188,21 +215,19 @@ enum ResampleKit {
             let innerEdge: (Int32, Int32)? = edge.map { (ea, eb) in
                 (i32((Double(ea) * inner - 1e-9).rounded(.up)), i32((Double(eb + 1) * inner - 1e-9).rounded(.up)) - 1)
             }
-            let (k0, kw) = weights(o, 0.25, .keys(a: a, stretch: stretch), innerEdge)
+            let (k0, kw) = weights(o, 0.25, .keys(a: a, stretch: stretch), innerEdge, (Int32.min / 4, Int32.max / 4))
             func clampK(_ k: Int32) -> Int32 {
                 guard let (ea, eb) = innerEdge else { return k }
                 return min(max(k, ea), max(eb, ea))
             }
             let boxes: [(Int32, Int32)] = kw.indices.map { cover(clampK(k0 + Int32($0)), inner) }
-            let lo = boxes.map(\.0).min() ?? 0
-            let hi = boxes.map(\.1).max() ?? lo
-            var w = [Double](repeating: 0, count: Int(max(hi - lo, 0)))
-            for ((ba, bb), v) in zip(boxes, kw) {
-                let i0 = Int(ba - lo), i1 = Int(bb - lo)
-                if i0 < 0 || i1 > w.count || i0 > i1 { continue }
-                for slot in i0..<i1 { w[slot] += v / Double(bb - ba) }
-            }
-            return (lo, w)
+            let (ka, kb) = keepRange(edge, content)
+            let lo = Int64(boxes.map(\.0).min() ?? 0)
+            let hi = Int64(boxes.map(\.1).max() ?? Int32(lo))
+            let klo = min(max(lo, ka), kb), khi = min(max(hi - 1, ka), kb)
+            var w = [Double](repeating: 0, count: Int(khi - klo + 1))
+            for ((ba, bb), v) in zip(boxes, kw) { spread(&w, klo, Int64(ba), Int64(bb), v) }
+            return (Int32(klo), w)
         case .keys(let a, let stretch):
             let u = position(o, scale, edge)
             let lo = i32((u - 2.0 * stretch).rounded(.down))
@@ -262,7 +287,7 @@ enum ResampleKit {
     @inline(__always)
     private static func oneTap(_ o: Int32, _ scale: Double, _ kernel: Kernel, _ edge: (Int32, Int32)?, _ content: (Int32, Int32),
                                _ clampE: (Int32) -> Int32) -> Taps {
-        let (lo, w) = weights(o, scale, kernel, edge)
+        let (lo, w) = weights(o, scale, kernel, edge, content)
         let hi = lo + Int32(w.count) - 1
         // Fold the weights of taps beyond the edge onto the edge sample.
         let start = clampE(lo)

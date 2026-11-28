@@ -268,4 +268,65 @@ import PCFoundation
         #expect(LensBlur(radius: 1e9).halo(bounds: b) == LensBlur(radius: 100).halo(bounds: b))
         #expect(SmartBlur(radius: 3).halo(bounds: b) == .radius(4))
     }
+
+    /// photocraft #8946 `tiny_scales_do_not_get_a_weight_per_covered_sample`: a reduction by a
+    /// tiny scale covers millions of source samples per output sample; only the ones in the
+    /// content get a weight, the rest fold onto its ends or into `outside`.
+    @Test func tinyScalesDoNotGetAWeightPerCoveredSample() {
+        for kernel in [ResampleKit.Kernel.bilinear, .keys(a: -0.5, stretch: 1.0)] {
+            for edge: (Int32, Int32)? in [nil, (0, 99)] {
+                for t in ResampleKit.taps(0, 3, 1e-6, kernel, edge, (0, 99)) {
+                    #expect(t.weights.count <= 100, "\(t.weights.count)")
+                    let total = t.weights.reduce(0, +) + t.outside
+                    #expect(abs(total - 1) < 1e-3, "\(total)")
+                }
+            }
+        }
+    }
+
+    /// photocraft #8946 `a_thin_image_with_turned_variants_does_not_get_a_quadratic_mosaic`:
+    /// 40000×1 plus its 90° copy (1×40000) is about 1.6 billion mosaic cells for 80000 pixels.
+    @Test func aThinImageWithTurnedVariantsDoesNotGetAQuadraticMosaic() {
+        #expect(InpaintKit.mosaicSize(40_000, 1, 8, [(1, 40_000)]) == nil)
+        #expect(InpaintKit.mosaicSize(Int.max, 1, 8, [(1, 1)]) == nil)
+        let ok = InpaintKit.mosaicSize(100, 100, 8, [(100, 100)])
+        #expect(ok?.0 == 208 && ok?.1 == 108)
+        #expect(InpaintKit.variantDims(40_000, 1, 90, 1) == (1, 40_000))
+    }
+
+    /// photocraft #8946 `a_mesh_flung_across_the_coordinate_range_gets_no_per_tile_bookkeeping`:
+    /// about 8000 × 8000 destination tiles from three vertices.
+    @Test(.timeLimit(.minutes(1))) func aMeshFlungAcrossTheCoordinateRangeGetsNoPerTileBookkeeping() {
+        var src = Surface(format: PixelFormat(mode: .rgb, sample: .u8, alpha: true))
+        let r = PixelRect(x0: 0, y0: 0, x1: 40, y1: 24)
+        src.fill(r, with: [0.5, 0.5, 0.5, 1])
+        let far = 1_000_000.0
+        let verts = [MeshWarp.Vertex(dst: SIMD2(-far, -far), src: SIMD2(0, 0)), MeshWarp.Vertex(dst: SIMD2(far, -far), src: SIMD2(40, 0)),
+                     MeshWarp.Vertex(dst: SIMD2(0, far), src: SIMD2(0, 24))]
+        let out = MeshWarp.warpTriangles(src, srcRect: r, verts: verts, tris: [SIMD3(0, 1, 2)], interp: .nearest, on: .cpu)
+        #expect(out.contentBounds.isEmpty)
+        // An ordinary mesh still draws.
+        let near = [MeshWarp.Vertex(dst: SIMD2(0, 0), src: SIMD2(0, 0)), MeshWarp.Vertex(dst: SIMD2(80, 0), src: SIMD2(40, 0)),
+                    MeshWarp.Vertex(dst: SIMD2(0, 48), src: SIMD2(0, 24))]
+        #expect(!MeshWarp.warpTriangles(src, srcRect: r, verts: near, tris: [SIMD3(0, 1, 2)], interp: .nearest, on: .cpu).contentBounds.isEmpty)
+    }
+
+    /// photocraft #8946 `zero_width_images_complete_without_sizing_by_height`: a zero-width image
+    /// has no pixels however tall it is claimed to be.
+    @Test(.timeLimit(.minutes(1))) func zeroWidthImagesCompleteWithoutWalkingTheirHeight() {
+        #expect(InpaintKit.complete(width: 0, height: 1 << 40, channels: 3, image: [], hole: []) == [])
+        #expect(InpaintKit.complete(width: 1 << 40, height: 0, channels: 3, image: [], hole: []) == [])
+    }
+
+    /// photocraft #8946: a windowed filter whose radius asks for a huge source window per tile is
+    /// refused before the window is read; ordinary radii run.
+    @Test func aHugeSourceWindowIsRefused() throws {
+        var s = Surface(format: PixelFormat(mode: .rgb, sample: .u8, alpha: true))
+        let r = PixelRect(x0: 0, y0: 0, x1: 16, y1: 16)
+        s.fill(r, with: [0.5, 0.5, 0.5, 1])
+        #expect(throws: FilterError.self) { try FilterEngine.apply(Minimum(radius: 1e9), to: &s, area: r, bounds: r, on: .cpu) }
+        try FilterEngine.apply(Minimum(radius: 2), to: &s, area: r, bounds: r, on: .cpu)
+        #expect(FilterEngine.fitsSourceWindow(PixelRect(x0: 0, y0: 0, x1: 30_000, y1: 30_000), tile: 2048, reach: 3001, channels: 5))
+        #expect(!FilterEngine.fitsSourceWindow(r, tile: 2048, reach: .max, channels: 4))
+    }
 }

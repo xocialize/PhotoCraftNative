@@ -651,11 +651,46 @@ public enum SVGImport {
               let comma = href.firstIndex(of: ",") else { return nil }
         let meta = href[href.index(href.startIndex, offsetBy: 5) ..< comma].lowercased()
         let payload = String(href[href.index(after: comma)...])
+        let bytes: [UInt8]?
         if meta.hasSuffix(";base64") {
             let clean = payload.filter { !$0.isWhitespace }
-            return Data(base64Encoded: clean, options: .ignoreUnknownCharacters).map { [UInt8]($0) }
+            bytes = Data(base64Encoded: clean, options: .ignoreUnknownCharacters).map { [UInt8]($0) }
+        } else {
+            bytes = payload.removingPercentEncoding.map { Array($0.utf8) }
         }
-        return payload.removingPercentEncoding.map { Array($0.utf8) }
+        return bytes.flatMap { admitsEmbeddedImage($0) ? $0 : nil }
+    }
+
+    /// Largest decoded size (RGBA8) accepted for an embedded raster image. The renderer decodes
+    /// the full intrinsic image before any scaling to the size it is drawn at, so a highly
+    /// compressed image could ask for gigabytes the drawing's own size check never sees
+    /// (photocraft `fcdb572cd`).
+    static let maxEmbeddedImageBytes: UInt64 = maxRasterPixels * 4
+
+    /// The width and height a PNG's IHDR declares, read from the header alone.
+    static func pngDimensions(_ d: [UInt8]) -> (UInt32, UInt32)? {
+        guard d.count >= 24, Array(d[0..<8]) == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], Array(d[12..<16]) == Array("IHDR".utf8) else { return nil }
+        func be(_ i: Int) -> UInt32 { UInt32(d[i]) << 24 | UInt32(d[i + 1]) << 16 | UInt32(d[i + 2]) << 8 | UInt32(d[i + 3]) }
+        return (be(16), be(20))
+    }
+
+    /// Whether an embedded image's header declares a size within `maxEmbeddedImageBytes`. A PNG is
+    /// read by hand (a malformed header is refused); other formats by ImageIO's header read, and
+    /// one it cannot size passes as before.
+    static func admitsEmbeddedImage(_ d: [UInt8]) -> Bool {
+        var size: (UInt64, UInt64)?
+        if d.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+            guard let (w, h) = pngDimensions(d) else { return false }
+            size = (UInt64(w), UInt64(h))
+        } else if let src = CGImageSourceCreateWithData(Data(d) as CFData, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w >= 0, h >= 0 {
+            size = (UInt64(w), UInt64(h))
+        }
+        guard let (w, h) = size else { return true }
+        let (px, o1) = w.multipliedReportingOverflow(by: h)
+        let (n, o2) = px.multipliedReportingOverflow(by: 4)
+        return !o1 && !o2 && n <= maxEmbeddedImageBytes
     }
 
     /// A conservative canvas bounding box of what `n` draws (strokes, filter regions and images

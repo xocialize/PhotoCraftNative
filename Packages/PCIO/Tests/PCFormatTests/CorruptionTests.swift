@@ -431,4 +431,22 @@ func isJSON(_ e: Error) -> Bool { if case FormatError.json = e { true } else { f
         #expect { try load(edge, LoadOptions(maxCanvasPixels: 1 << 20)) } throws: { isLimit($0) }
         #expect { try load(try withSize(65_537, 1), LoadOptions(maxCanvasSide: 65_536)) } throws: { isLimit($0) }
     }
+
+    /// A number past Float's range is refused when the file is opened, so it never loads as an
+    /// infinity no later save could write back (photocraft #6862,
+    /// `out_of_range_number_refused_on_open`). The decoder refuses it here, so the port needed no
+    /// change; its message does not name the value as photocraft's does.
+    @Test func outOfRangeNumberRefusedOnOpen() throws {
+        for value in [1e39, -1e39] {
+            let b = try withManifest(corruptionSample) { m in
+                var d = m["document"] as? [String: Any] ?? [:]
+                var layers = d["layers"] as? [[String: Any]] ?? []
+                layers[0]["opacity"] = value
+                d["layers"] = layers
+                m["document"] = d
+            }
+            #expect(throws: FormatError.self) { try load(b) }
+        }
+        #expect(try load(corruptionSample).layers.isEmpty == false)
+    }
 }

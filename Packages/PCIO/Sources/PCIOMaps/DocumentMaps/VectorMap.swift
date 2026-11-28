@@ -309,6 +309,28 @@ public enum VectorMap {
     /// Live shape from `vogk` (version 1 + versioned descriptor). Only a single, valid,
     /// untransformed origination maps to a `LiveShape`.
     public static func liveFromVogk(_ data: [UInt8]) -> LiveShape? {
+        // The numbers come from the file: a size that is not finite, or far beyond any canvas,
+        // would be carried into every outline rebuilt from it. Such a layer keeps its path and
+        // is not a live shape.
+        liveFromVogkUnchecked(data).flatMap { liveShapeIsSane($0) ? $0 : nil }
+    }
+
+    /// Largest coordinate or size a live shape read from a file may hold: far past the 300,000 px
+    /// canvas limit, and exactly representable as a Float.
+    static let maxLiveShapeExtent = Double(1 << 24)
+
+    static func liveShapeIsSane(_ s: LiveShape) -> Bool {
+        func ok(_ v: Double) -> Bool { v.isFinite && abs(v) <= maxLiveShapeExtent }
+        func ok4(_ v: SIMD4<Double>) -> Bool { (0 ..< 4).allSatisfy { ok(v[$0]) } }
+        switch s {
+        case let .rect(rect, radii): return ok4(rect) && ok4(radii)
+        case let .ellipse(rect): return ok4(rect)
+        case let .polygon(rect, _, starRatio): return ok4(rect) && starRatio.isFinite
+        case let .line(from, to, weight): return ok(from.x) && ok(from.y) && ok(to.x) && ok(to.y) && ok(weight)
+        }
+    }
+
+    static func liveFromVogkUnchecked(_ data: [UInt8]) -> LiveShape? {
         guard data.count >= 4, let d = Blocks.parsePrefixVersioned(Array(data[4...])) else { return nil }
         guard case let .list(list)? = d["keyDescriptorList"], list.count == 1, case let .descriptor(o) = list[0] else { return nil }
         if Blocks.boolOf(o, "keyShapeInvalidated") { return nil }
