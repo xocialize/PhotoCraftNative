@@ -28,7 +28,10 @@ extension EditCommands {
         /// The session clipboard is a copy that did not go out (Export Clipboard off, or the write failed).
         var unmirrored = false
         /// The host read the system clipboard for the paste it is about to run: that paste does not read again.
+        /// It holds for the very next command only, whatever becomes of it (`beforeCommand`).
         var readForPaste = false
+        /// The command now running is that paste.
+        var readForThis = false
         /// A command is running Paste as one of its own steps (Paste Into): that paste takes the session clipboard
         /// as it is, as photocraft's does, whose app reads the system clipboard for the three paste commands only.
         var inner = false
@@ -36,9 +39,25 @@ extension EditCommands {
 
     enum SystemClipKey: StateKey { static let defaultValue = SystemClip() }
 
-    /// The service a session may use. A gated session has none: automation must not reach what the user last
-    /// copied in another app, nor replace it.
-    static func systemClipboard(_ s: Session) -> (any ClipboardService)? { s.authorize == nil ? s.services.clipboard : nil }
+    /// The service a session may use. A restricted session has none, as it reads no linked file (AB-T-0692): one
+    /// with a command gate, or whose file system reads no document paths. Automation must not reach what the user
+    /// last copied in another app, nor replace it.
+    static func systemClipboard(_ s: Session) -> (any ClipboardService)? {
+        s.authorize == nil && s.services.fileSystem.readsDocumentPaths ? s.services.clipboard : nil
+    }
+
+    static let pasteIds: Set<String> = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"]
+
+    /// Before every command: a host's read ahead counts for the next command alone, and only when that is a paste.
+    /// A paste refused before it ran, or never issued, leaves nothing behind for a later one to skip its read on.
+    static func beforeCommand(_ s: Session, _ id: String) {
+        let st = s.state[SystemClipKey.self]
+        guard st.readForPaste || st.readForThis, !st.inner else { return }
+        var next = st
+        next.readForThis = st.readForPaste && pasteIds.contains(id)
+        next.readForPaste = false
+        s.state[SystemClipKey.self] = next
+    }
 
     /// The decode limits for an image from another app: photocraft's defaults.
     static let systemClipLimits = DecodeLimits()
@@ -51,6 +70,7 @@ extension EditCommands {
         st.external = false
         st.unmirrored = true
         st.readForPaste = false
+        st.readForThis = false
         defer { s.state[SystemClipKey.self] = st }
         guard s.preferences["general.exportClipboard"]?.boolValue ?? true else { return }
         guard let service = systemClipboard(s), let clip = clipboard(s), !clip.bounds.isEmpty else { return }
@@ -176,8 +196,8 @@ extension EditCommands {
     /// clipboard held no image; nil to go on.
     static func beforePaste(_ s: Session) throws -> JSONValue? {
         guard systemClipboard(s) != nil, !s.state[SystemClipKey.self].inner else { return nil }
-        if s.state[SystemClipKey.self].readForPaste {
-            s.state[SystemClipKey.self].readForPaste = false
+        if s.state[SystemClipKey.self].readForThis {
+            s.state[SystemClipKey.self].readForThis = false
         } else {
             try importSystemClipboard(s)
         }

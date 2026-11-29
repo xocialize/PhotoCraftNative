@@ -195,6 +195,8 @@ func cursor(_ bytes: [UInt8]) -> (UnsafeMutableRawBufferPointer) throws -> Int {
             #expect(throws: EngineError.self, "\(id)") { try AutomationPolicy.authorizeEngineCommand(id, .object([:])) }
         }
         try AutomationPolicy.authorizeEngineCommand("file.new", .object([:]))
+        // AB-T-0686: the coverage travels in the params, so automation may run it.
+        try AutomationPolicy.authorizeEngineCommand("select.fromCoverage", ["data": "iVBORw0KGgo=", "origin": [0, 0]])
         for id in ["layer.smartObjects.editContents", "layer.smartObjects.convertToLayers", "layer.smartObjects.saveContents"] {
             try AutomationPolicy.authorizeDesktopEngineCommand(id, ["layer": 19])
         }

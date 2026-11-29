@@ -458,6 +458,37 @@ final class FakeClipboard: ClipboardService, @unchecked Sendable {
         #expect(os.reads == 2)
     }
 
+    /// The read ahead counts for the next command alone: a paste refused before it ran, or another command in
+    /// between, leaves the following paste to read for itself.
+    @Test(arguments: [true, false]) func aReadAheadDoesNotOutliveTheNextCommand(refused: Bool) throws {
+        let os = FakeClipboard()
+        let s = try session(os)
+        os.image = try Self.png(6, 4, [1, 0, 0, 1])
+        #expect(try s.importSystemClipboard())
+        if refused {
+            #expect(throws: (any Error).self) { try s.execute("edit.paste", ["target": ["channel": 99]]) }
+        } else {
+            try s.execute("select.all")
+        }
+        os.image = try Self.png(9, 5, [0, 0, 1, 1])
+        try s.execute("edit.paste")
+        #expect(os.reads == 2)
+        #expect(try activeSurface(s).contentBounds.width == 9, "the image copied since")
+    }
+
+    /// A session whose file system reads no document paths is restricted too.
+    @Test func aSessionWithoutDocumentPathsLeavesTheSystemClipboardAlone() throws {
+        let os = FakeClipboard()
+        os.image = try Self.png(4, 4, [1, 0, 0, 1])
+        let s = Session(services: EngineServices(fileSystem: DeniedFileSystem(), clipboard: os))
+        try s.execute("file.new", ["width": 16, "height": 16])
+        #expect(!s.isEnabled("edit.paste"))
+        try s.execute("edit.fill", ["color": "#00ff00"])
+        try s.execute("edit.copy")
+        try s.execute("edit.paste")
+        #expect(os.reads == 0 && os.writes == 0)
+    }
+
     /// Paste Into runs Paste as a step of its own: it takes the session clipboard as it is.
     @Test func pasteIntoDoesNotReadTheSystemClipboard() throws {
         let os = FakeClipboard()
