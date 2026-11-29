@@ -224,8 +224,16 @@ enum FilterCommands: CommandModule {
                 let before = locks.transparency || params["preserveTransparency"]?.boolValue == true ? surf : nil
                 let content = surf.contentBounds
                 let area = outputArea(ready, content: content, bounds: bounds, selectionBounds: selBounds)
-                try run(ready, on: &surf, area: area, bounds: bounds, selection: selection, extent: docBounds.union(content), ctx: ctx, label: label)
-                if let before { keepAlpha(before, &surf) }
+                // Keeping alpha, the selection is mixed here and not by the runner: the runner mixes premultiplied
+                // where the filter changed alpha, and a blur's alpha is lower along the layer's edge, so the
+                // original weighed more there than the coverage says (AB-T-0691).
+                let mixedHere = before != nil && selection != nil
+                try run(ready, on: &surf, area: area, bounds: bounds, selection: mixedHere ? nil : selection, extent: docBounds.union(content),
+                        ctx: ctx, label: label)
+                if let before {
+                    if mixedHere, let selection { mixColour(before, &surf, by: selection, over: area.intersect(docBounds.union(content))) }
+                    keepAlpha(before, &surf)
+                }
             }
             return f
         case .smart:
@@ -274,6 +282,31 @@ enum FilterCommands: CommandModule {
             surf.prune()
         }
         do { try go(f.filter) } catch let e as EngineError { throw e } catch { throw EngineError.other("\(label): \(error)") }
+    }
+
+    /// Mixes the colour of `new` back toward `old` by the selection's coverage over `area`, straight (not
+    /// premultiplied): for a filter that keeps alpha, the result is the original and the filtered colour by coverage.
+    /// A filtered pixel with no alpha has no colour of its own, so the old one stays. Alpha is `keepAlpha`'s.
+    static func mixColour(_ old: Surface, _ new: inout Surface, by selection: Surface, over area: PixelRect) {
+        guard old.format == new.format, new.format.alpha, !area.isEmpty else { return }
+        let n = new.channels
+        var coords = Set<TileCoord>()
+        new.forEachTile { c, t in if old.tile(c).map({ $0.generation != t.generation }) ?? true { coords.insert(c) } }
+        for c in coords {
+            let r = c.rect.intersect(area)
+            if r.isEmpty { continue }
+            let o = old.readRegion(r), k = selection.coverage(r)
+            var v = new.readRegion(r)
+            for i in 0 ..< r.area {
+                let p = i * n, m = min(max(k[i], 0), 1)
+                if v[p + n - 1] <= 0 || m <= 0 {
+                    for ch in 0 ..< n - 1 { v[p + ch] = o[p + ch] }
+                } else if m < 1 {
+                    for ch in 0 ..< n - 1 { v[p + ch] = o[p + ch] + (v[p + ch] - o[p + ch]) * m }
+                }
+            }
+            new.writeRegion(r, v)
+        }
     }
 
     /// Restores the alpha of every changed tile (a transparency-locked layer keeps its alpha), and the whole pixel

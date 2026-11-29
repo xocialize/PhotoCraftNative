@@ -195,6 +195,54 @@ import Testing
         }
     }
 
+    /// AB-T-0691: with keep-alpha and a feathered selection crossing the layer's edge, each pixel is the original and
+    /// the alpha-normalized blur mixed by the selection's coverage. The selection mix used to run premultiplied on
+    /// the blurred alpha (lower along the layer's edge), which weighted the original more than the coverage says.
+    @Test func keepingAlphaMixesByTheSelectionsCoverageAtTheLayersEdge() throws {
+        func run(radius: Double, lock: Bool, selected: Bool) throws -> (before: Surface, after: Surface, selection: Surface?) {
+            let s = Session()
+            try s.execute("file.new", ["width": 80, "height": 60])
+            try s.execute("layer.new.layer")
+            let id = try #require(s.active?.activeLayer)
+            try s.edit("square") { doc, _ in
+                _ = doc.withRaster(of: id) {
+                    $0.fill(PixelRect(x0: 20, y0: 15, x1: 40, y1: 45), with: [1, 0, 0, 1])
+                    $0.fill(PixelRect(x0: 40, y0: 15, x1: 60, y1: 45), with: [0, 0, 1, 1])
+                }
+                if lock { doc.updateLayer(id) { $0.locks.transparency = true } }
+            }
+            if selected {
+                try s.execute("select.rect", ["x": 30, "y": 20, "width": 20, "height": 30])
+                try s.execute("select.modify.feather", ["radius": 3])
+            }
+            let before = try #require(s.active?.doc.layer(id)?.surface)
+            try s.execute("filter.blur.gaussianBlur", lock ? ["radius": .number(radius)] : ["radius": .number(radius), "preserveTransparency": true])
+            return (before, try #require(s.active?.doc.layer(id)?.surface), s.active?.doc.selection)
+        }
+        let layer = PixelRect(x0: 20, y0: 15, x1: 60, y1: 45)
+        for radius in [3.0, 12] {
+            for lock in [false, true] {
+                let whole = try run(radius: radius, lock: lock, selected: false).after.readRegion(layer)
+                let got = try run(radius: radius, lock: lock, selected: true)
+                let orig = got.before.readRegion(layer), out = got.after.readRegion(layer)
+                let k = try #require(got.selection).coverage(layer)
+                var worst: Float = 0
+                var partial = 0
+                for i in 0 ..< layer.area {
+                    if k[i] > 0.05 && k[i] < 0.95 { partial += 1 }
+                    for c in 0 ..< 3 {
+                        let want = orig[i * 4 + c] + (whole[i * 4 + c] - orig[i * 4 + c]) * k[i]
+                        worst = max(worst, abs(out[i * 4 + c] - want))
+                    }
+                    worst = max(worst, abs(out[i * 4 + 3] - orig[i * 4 + 3]))
+                }
+                #expect(partial > 50, "the selection is feathered over the layer")
+                #expect(worst <= 2.5 / 255, "radius \(radius) lock \(lock): off by \(worst * 255) levels")
+                #expect(got.after.contentBounds == layer)
+            }
+        }
+    }
+
     @Test func selectionLimitsTheFilter() throws {
         let s = try session()
         try paintPattern(s)
