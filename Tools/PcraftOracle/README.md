@@ -40,3 +40,14 @@ archive). `pcraft-oracle open DIR/member.pcraft DIR/filter.pcraft DIR/zip64.pcra
 2026-11-29, photocraft 610c86b96: the first and the third open (9 layers each); the second is refused with
 ``manifest JSON: unknown variant `Filter`, expected one of `BrightnessContrast`, …``. The ZIP64 file is a small one with
 every ZIP64 field forced; a real one over 4 GiB was not tried.
+
+## Through the editor (AB-T-0693)
+
+PixelAgencyEditor's hosted test `PhotocraftCarryEditorOracle` does the host half with the editor's own tools: Free
+Transform on each shape kind, the layer style panel's replace, the adjustment panel's set. Its test host is sandboxed, so
+`upstream.pcraft` goes in as a resource (copy it into `App/PixelAgencyEditorTests/` for the run and remove it after) and
+the saved file comes out as a test attachment (`xcrun xcresulttool export attachments`). Then `pcraft-oracle check` as
+above.
+
+2026-11-29: every difference was an edit the test made. One loss was found and fixed on the way: `layer.setAdjustment`
+dropped a Gradient Map's `source` when only Reverse changed.

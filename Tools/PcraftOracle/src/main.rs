@@ -102,6 +102,17 @@ fn make(base: &str, upstream: &str) {
         LayerContent::Shape(s) => s.stroke.clone(),
         _ => panic!("a shape"),
     };
+    // The native base document's plain shapes have no rendered pixels; photocraft's always do, and a host needs them to
+    // know where a shape is. They borrow the one cache the base document has.
+    let cache = match &find(&mut doc.layers, "Shape").unwrap().content {
+        LayerContent::Shape(s) => s.cache.clone(),
+        _ => None,
+    };
+    for name in ["Poly", "Tri", "Arrow"] {
+        if let LayerContent::Shape(s) = &mut find(&mut doc.layers, name).unwrap().content {
+            s.cache = cache.clone();
+        }
+    }
     let group = find(&mut doc.layers, "Group").unwrap();
     group.frame = Some(Box::new(photocraft_doc::Frame {
         path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])]),

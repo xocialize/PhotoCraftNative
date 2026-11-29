@@ -102,3 +102,42 @@ import Testing
         try s.execute("file.saveAs", ["path": .string(dir.appendingPathComponent("resaved-host.pcraft").path)])
     }
 }
+
+/// `layer.setAdjustment` builds the adjustment afresh from its parameters. What photocraft keeps beside the baked values
+/// stays while those values are unchanged, and goes when they change (AB-T-0693).
+@Suite struct AdjustmentRecordTests {
+    @Test func aChangeThatLeavesTheStopsAloneKeepsTheGradientRecord() throws {
+        let s = Session()
+        try s.execute("file.new", ["width": 16, "height": 16, "background": "white"])
+        var map = Adjustment.GradientMap(stops: [GradientMapStop(0, SIMD3(0, 0, 0)), GradientMapStop(1, SIMD3(1, 1, 1))])
+        map.source = ["method": "classic", "smoothness": 1]
+        let id = try s.edit("Add") { doc, _ in doc.insertAbove(nil, Layer(name: "Map", content: .adjustment(.gradientMap(map)))) }
+        func current() throws -> Adjustment.GradientMap {
+            let doc = try #require(s.active?.doc)
+            guard case .adjustment(.gradientMap(let g))? = doc.layer(id)?.content else { throw EngineError.other("not a gradient map") }
+            return g
+        }
+        try s.execute("layer.setAdjustment", ["layer": .int(Int(id.rawValue)), "reverse": true])
+        #expect(try current().reverse && (try current().source) == map.source)
+        try s.execute("layer.setAdjustment", ["layer": .int(Int(id.rawValue)), "stops": [[0, [1, 0, 0]], [1, [1, 1, 1]]]])
+        #expect(try current().source == nil)
+    }
+
+    @Test func recordsFollowOnlyUnchangedValues() {
+        let rows: [SIMD4<Float>] = [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+        var mixer = Adjustment.ChannelMixer(matrix: rows)
+        mixer.cmyk = [[1, 0, 0, 0, 0]]
+        let same = Adjustment.channelMixer(.init(matrix: rows)).carryingRecords(from: .channelMixer(mixer))
+        #expect(same == .channelMixer(mixer))
+        let changed = Adjustment.channelMixer(.init(matrix: rows, monochrome: true)).carryingRecords(from: .channelMixer(mixer))
+        #expect(changed == .channelMixer(.init(matrix: rows, monochrome: true)))
+
+        var lookup = Adjustment.ColorLookup(name: "L", lut: [0, 0, 0, 1, 1, 1], size: 2)
+        lookup.source = .init(format: "cube", bytes: [1, 2, 3])
+        let dithered = Adjustment.colorLookup(.init(name: "L", lut: [0, 0, 0, 1, 1, 1], size: 2, dither: true)).carryingRecords(from: .colorLookup(lookup))
+        guard case .colorLookup(let kept) = dithered else { return }
+        #expect(kept.dither && kept.source == lookup.source)
+        // Another kind takes nothing.
+        #expect(Adjustment.invert.carryingRecords(from: .colorLookup(lookup)) == .invert)
+    }
+}

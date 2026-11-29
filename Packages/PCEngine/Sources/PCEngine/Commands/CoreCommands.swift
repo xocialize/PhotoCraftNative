@@ -671,6 +671,8 @@ enum CoreCommands: CommandModule {
             } else {
                 new = try AdjustParams.fromParams(kind, p, base: adj, mode: mode)
             }
+            // What photocraft keeps beside the values this command sets stays while those values are unchanged (AB-T-0693).
+            new = new.carryingRecords(from: adj)
             doc.updateLayer(id) { $0.content = .adjustment(new) }
         }
         return .null

@@ -558,6 +558,27 @@ public enum Adjustment: Hashable, Sendable, Codable {
         }
     }
 
+    /// This adjustment with the records photocraft keeps beside the baked values (`ChannelMixer.cmyk`,
+    /// `ColorLookup.source`, `GradientMap.source`) taken from `old`, where this one has none and the baked values they
+    /// describe are `old`'s. A command that builds an adjustment afresh from parameters would otherwise drop them for a
+    /// change that never touched what they describe (a Gradient Map's Reverse, a lookup's Dither).
+    public func carryingRecords(from old: Adjustment) -> Adjustment {
+        switch (self, old) {
+        case (.gradientMap(var new), .gradientMap(let was)) where new.source == nil && was.source != nil && new.stops == was.stops:
+            new.source = was.source
+            return .gradientMap(new)
+        case (.channelMixer(var new), .channelMixer(let was))
+            where new.cmyk == nil && was.cmyk != nil && new.matrix == was.matrix && new.monochrome == was.monochrome:
+            new.cmyk = was.cmyk
+            return .channelMixer(new)
+        case (.colorLookup(var new), .colorLookup(let was)) where new.source == nil && was.source != nil && new.lut == was.lut && new.size == was.size:
+            new.source = was.source
+            return .colorLookup(new)
+        default:
+            return self
+        }
+    }
+
     public var label: String {
         switch self {
         case .brightnessContrast: "Brightness/Contrast"
