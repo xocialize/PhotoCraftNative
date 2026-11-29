@@ -359,7 +359,7 @@ public enum LiveShape: Hashable, Sendable, Codable {
     case line(from: SIMD2<Double>, to: SIMD2<Double>, weight: Double)
     /// A line with arrowheads (photocraft #6408): `width` and `length` measure a head in document pixels; `concavity`
     /// is −50…50 percent of `length`.
-    case arrowLine(from: SIMD2<Double>, to: SIMD2<Double>, weight: Double, start: Bool, end: Bool, width: Double, length: Double,
+    indirect case arrowLine(from: SIMD2<Double>, to: SIMD2<Double>, weight: Double, start: Bool, end: Bool, width: Double, length: Double,
                    concavity: Double)
 
     enum CodingKeys: String, CodingKey {
@@ -438,18 +438,47 @@ public struct ShapeLayer: Equatable, Sendable {
     public var cache: Surface?
     /// Data of the PSD vector mask block (`vsms`, else `vmsk`). On export it replaces that entry in
     /// `Layer.psdBlocks` while it still decodes to `path`.
-    public var psdRaw: [UInt8]?
+    public var psdRaw: [UInt8]? {
+        get { rare?.value.psdRaw }
+        set { setRare { $0.psdRaw = newValue } }
+    }
     /// Align Edges (photocraft `use_aligned_rendering`, PSD `sn2P`). Kept through a load and save; the native renderer
     /// does not fit the shape to whole pixels yet.
-    public var useAlignedRendering = false
+    public var useAlignedRendering: Bool {
+        get { rare?.value.useAlignedRendering ?? false }
+        set { setRare { $0.useAlignedRendering = newValue } }
+    }
     /// Density `0…1` of the path as the fill's mask (photocraft `density`). Kept through a load and save; the native
     /// renderer draws every shape at 1.
-    public var density: Float = 1
+    public var density: Float {
+        get { rare?.value.density ?? 1 }
+        set { setRare { $0.density = newValue } }
+    }
     /// The path's feather in px (photocraft `feather`). Kept through a load and save; not rendered natively yet.
-    public var feather: Float = 0
+    public var feather: Float {
+        get { rare?.value.feather ?? 0 }
+        set { setRare { $0.feather = newValue } }
+    }
+
+    /// What few shapes have, kept out of line so the layer content stays the size it was (see `Layer.rare`).
+    private var rare: Indirect<Rare>?
+
+    struct Rare: Equatable, Sendable {
+        var psdRaw: [UInt8]?
+        var useAlignedRendering = false
+        var density: Float = 1
+        var feather: Float = 0
+    }
+
+    private mutating func setRare(_ body: (inout Rare) -> Void) {
+        var r = rare?.value ?? Rare()
+        body(&r)
+        rare = r == Rare() ? nil : .value(r)
+    }
 
     public init(path: VectorPath = VectorPath(), fill: Fill? = nil, stroke: ShapeStroke? = nil, live: LiveShape? = nil,
                 cache: Surface? = nil, psdRaw: [UInt8]? = nil) {
-        self.path = path; self.fill = fill; self.stroke = stroke; self.live = live; self.cache = cache; self.psdRaw = psdRaw
+        self.path = path; self.fill = fill; self.stroke = stroke; self.live = live; self.cache = cache
+        self.psdRaw = psdRaw
     }
 }

@@ -8,6 +8,7 @@ import Foundation
 @testable import PCFormat
 import PCDocument
 import PCFoundation
+import PCIOCore
 import Testing
 
 /// `carryBaseDoc` with every carried field set.
@@ -310,6 +311,25 @@ func carryDoc() -> Document {
         doc.metadata.importConversion?.attachments = [[UInt8]](repeating: [], count: 4_097)
         let bytes = try save(doc)
         #expect(throws: FormatError.self) { _ = try load(bytes) }
+    }
+
+    /// A vector preview is display-only: one whose blob is missing or whose hash is not 32 bytes is dropped on load.
+    @Test func aDamagedVectorPreviewIsDroppedNotAnError() throws {
+        func preview(_ d: Document) -> SmartObject.VectorPreview? {
+            d.walk().lazy.compactMap { e -> SmartObject.VectorPreview? in if case .smart(let s) = e.layer.content { s.vectorPreview } else { nil } }.first
+        }
+        let doc = carryDoc()
+        #expect(preview(doc) != nil)
+        // The archive again without the preview's blob.
+        let bytes = try save(doc)
+        let v = try Self.saved(doc)
+        let hash = try #require((Self.content(v, "Smart")["vector_preview"] as? [String: Any])?["svg"] as? String)
+        let zip = try ZipReader(bytes)
+        var out = ZipWriter()
+        for e in zip.entries where !e.name.contains(hash) { try out.add(e.name, try zip.read(e, max: 1 << 30)) }
+        let loaded = try load(try out.finish())
+        #expect(preview(loaded) == nil)
+        #expect(loaded.layers.count == doc.layers.count)
     }
 
     /// photocraft's full-size composite is a picture of the document as it saved it: a native save writes none and

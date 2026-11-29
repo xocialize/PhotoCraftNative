@@ -174,10 +174,30 @@ public struct SmartObject: Equatable, Sendable {
     /// Distort / Perspective (or an imported placement whose corners aren't a parallelogram): the
     /// full projective map from source pixels to document pixels, row-major 3×3 (9 values). It
     /// overrides `transform`, which then holds its affine approximation at the source origin.
-    public var perspective: [Double]?
+    public var perspective: [Double]? {
+        get { rare?.value.perspective }
+        set { setRare { $0.perspective = newValue } }
+    }
     /// A display-only SVG of a vector source (photocraft `vector_preview`), valid while `sourceHash` matches the
     /// source. Kept through a load and save; never used natively.
-    public var vectorPreview: VectorPreview?
+    public var vectorPreview: VectorPreview? {
+        get { rare?.value.vectorPreview }
+        set { setRare { $0.vectorPreview = newValue } }
+    }
+
+    /// What few smart objects have, kept out of line so the layer content stays the size it was (see `Layer.rare`).
+    private var rare: Indirect<Rare>?
+
+    struct Rare: Equatable, Sendable {
+        var perspective: [Double]?
+        var vectorPreview: VectorPreview?
+    }
+
+    private mutating func setRare(_ body: (inout Rare) -> Void) {
+        var r = rare?.value ?? Rare()
+        body(&r)
+        rare = r == Rare() ? nil : .value(r)
+    }
 
     public struct VectorPreview: Hashable, Sendable {
         /// 32 bytes.
@@ -198,7 +218,6 @@ public struct SmartObject: Equatable, Sendable {
         filterMask = nil
         warp = nil
         stackMode = nil
-        perspective = nil
     }
 
     /// `perspective` as a simd matrix (rows of the 3×3 map), when set and well formed.
@@ -276,11 +295,17 @@ public struct Layer: Equatable, Sendable, Identifiable {
     /// not stored.
     public var psdBlocks: [PSDLayerBlock]
     /// PSD layer id (`lyid`), kept so ids stay stable across round trips. Cleared by `duplicate`.
-    public var psdId: UInt32?
+    public var psdId: UInt32? {
+        get { rare?.value.psdId }
+        set { setRare { $0.psdId = newValue } }
+    }
     /// Photoshop-rendered pixels for fill layers (see `FillCache`).
     public var fillCache: FillCache?
     /// Layer › Link Layers: layers sharing a link group move together. nil = not linked.
-    public var linkGroup: UInt64?
+    public var linkGroup: UInt64? {
+        get { rare?.value.linkGroup }
+        set { setRare { $0.linkGroup = newValue } }
+    }
     /// Blending Options › Advanced Blending › Channels: bit `i` set = colour channel `i` of the
     /// document's mode (R, G, B / C, M, Y, K / L, a, b / Gray) is left out of blending, so the
     /// backdrop's value is kept there. 0 = every channel blends (the default). PSD `brst`.
@@ -294,9 +319,33 @@ public struct Layer: Equatable, Sendable, Identifiable {
     /// Layer › Video Layers frame stack (nil for a normal layer).
     public var video: VideoData?
     /// The layer's own XMP packet (photocraft `xmp`). Kept through a load and save.
-    public var xmp: String?
+    public var xmp: String? {
+        get { rare?.value.xmp }
+        set { setRare { $0.xmp = newValue } }
+    }
     /// A frame layer's geometry (photocraft `frame`; groups only). Kept through a load and save.
-    public var frame: Frame?
+    public var frame: Frame? {
+        get { rare?.value.frame }
+        set { setRare { $0.frame = newValue } }
+    }
+
+    /// What few layers have, kept out of line (photocraft boxes its frame for the same reason): a layer is copied on
+    /// the stack at every level of a recursive walk over 100 nested groups, so its size is the walk's stack budget.
+    /// nil when every member is nil, so equal layers compare equal.
+    private var rare: Indirect<Rare>?
+
+    struct Rare: Equatable, Sendable {
+        var psdId: UInt32?
+        var linkGroup: UInt64?
+        var xmp: String?
+        var frame: Frame?
+    }
+
+    private mutating func setRare(_ body: (inout Rare) -> Void) {
+        var r = rare?.value ?? Rare()
+        body(&r)
+        rare = r == Rare() ? nil : .value(r)
+    }
 
     public init(name: String, content: LayerContent) {
         id = .fresh()
@@ -313,9 +362,7 @@ public struct Layer: Equatable, Sendable, Identifiable {
         label = .none
         self.content = content
         psdBlocks = []
-        psdId = nil
         fillCache = nil
-        linkGroup = nil
         excludedChannels = 0
         blendIf = BlendIf()
         advanced = AdvancedBlending()
@@ -463,3 +510,12 @@ public struct Layer: Equatable, Sendable, Identifiable {
         withChildren { ch in for i in ch.indices { ch[i].reassignIds() } }
     }
 }
+
+/// A value kept out of line.
+indirect enum Indirect<T: Equatable & Sendable>: Equatable, Sendable {
+    case value(T)
+
+    var value: T { switch self { case .value(let v): v } }
+}
+
+extension Indirect: Hashable where T: Hashable {}

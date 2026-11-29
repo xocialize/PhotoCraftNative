@@ -403,8 +403,9 @@ enum VectorCommands: CommandModule {
         case "triangle":
             // An opened triangle keeps its kind and rounding through a geometry edit (photocraft #13350); the radius
             // itself has no parameter here yet.
-            var pc = 0.0
-            if case .triangle(_, let c)? = prev { pc = c }
+            // Only for a triangle that is already there: creating one is not ported, so the kind is refused like any
+            // other unknown one.
+            guard case .triangle(_, let pc)? = prev else { throw EngineError.bad(cmd, "unknown kind `\(kind)`") }
             return .triangle(rect: try rect(), cornerRadius: pc)
         case "polygon", "star":
             var (ps, pr, pc): (UInt32, Double, Double) = (5, kind == "star" ? 0.5 : 1, 0)

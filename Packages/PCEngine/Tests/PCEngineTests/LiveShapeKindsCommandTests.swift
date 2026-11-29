@@ -75,9 +75,30 @@ import Testing
         #expect(longer.live == .arrowLine(from: SIMD2(10, 10), to: SIMD2(300, 10), weight: 6, start: false, end: true, width: 31, length: 31, concavity: 25))
         #expect(longer.path == longer.live?.path && longer.path.subpaths.count == 2)
 
+        // Creating a triangle is not ported: the kind is refused where there is no triangle to edit.
+        #expect(throws: EngineError.self) { try s.execute("shape.create", ["kind": "triangle", "rect": [0, 0, 10, 10]]) }
+        #expect(throws: EngineError.self) { try s.execute("shape.edit", ["layer": .int(Int(arrow.rawValue)), "kind": "triangle", "rect": [0, 0, 10, 10]]) }
+
         let poly = try add(.polygon(rect: SIMD4(0, 0, 200, 200), sides: 5, starRatio: 1, cornerRadius: 6))
         try s.execute("shape.edit", ["layer": .int(Int(poly.rawValue)), "sides": 6])
         #expect(try live(poly).live == .polygon(rect: SIMD4(0, 0, 200, 200), sides: 6, starRatio: 1, cornerRadius: 6))
         #expect(try live(poly).path.subpaths[0].knots.count == 12)
+    }
+}
+
+/// The host half of the round trip through photocraft (see PCFormatTests' `PhotocraftCarryOracle` and
+/// Tools/PcraftOracle): photocraft's file opened by a session, one unrelated edit, saved as an archive. Does nothing
+/// unless `PCRAFT_ORACLE_DIR` names a folder holding `upstream.pcraft`.
+@Suite struct PhotocraftCarryHostOracle {
+    @Test func openEditSave() throws {
+        guard let dir = ProcessInfo.processInfo.environment["PCRAFT_ORACLE_DIR"].map({ URL(fileURLWithPath: $0) }) else { return }
+        let source = dir.appendingPathComponent("upstream.pcraft")
+        guard FileManager.default.fileExists(atPath: source.path) else { return }
+        let s = Session()
+        try s.execute("file.open", ["path": .string(source.path)])
+        let doc = try #require(s.active?.doc)
+        let fill = try #require(doc.walk().first { $0.layer.name == "Fill" }?.layer.id)
+        try s.execute("layer.setProps", ["layer": .int(Int(fill.rawValue)), "opacity": 0.5])
+        try s.execute("file.saveAs", ["path": .string(dir.appendingPathComponent("resaved-host.pcraft").path)])
     }
 }

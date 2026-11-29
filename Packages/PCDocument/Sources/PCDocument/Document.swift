@@ -155,7 +155,11 @@ public struct Metadata: Hashable, Sendable {
     public var psdGlobalBlocks: [PSDGlobalBlock]
     /// photocraft's record of how the file was imported (`import_conversion`), as stored: its serialized record and
     /// binary attachments, never interpreted here. Kept through a load and save.
-    public var importConversion: ImportConversion?
+    public var importConversion: ImportConversion? {
+        get { importConversionBox?.value }
+        set { importConversionBox = newValue.map { .value($0) } }
+    }
+    private var importConversionBox: Indirect<ImportConversion>?
 
     public struct ImportConversion: Hashable, Sendable {
         public var schemaVersion: UInt32
@@ -261,10 +265,18 @@ public struct Document: Equatable, Sendable {
     /// How the document's lossy file was encoded, so a save writes it back the same way.
     public var fileEncoding: FileEncoding
     /// The rulers' zero point in document pixels (photocraft `ruler_origin`). Kept through a load and save.
-    public var rulerOrigin = SIMD2<Double>(0, 0)
+    public var rulerOrigin: SIMD2<Double> {
+        get { rulerOriginBox?.value ?? SIMD2(0, 0) }
+        set { rulerOriginBox = newValue == SIMD2(0, 0) ? nil : .value(newValue) }
+    }
+    private var rulerOriginBox: Indirect<SIMD2<Double>>?
     /// Indexed Color pixel indices for one layer (photocraft `color_indices`), saved only while that layer's pixels
     /// are the ones they were recorded for.
-    public var colorIndices: ColorIndices?
+    public var colorIndices: ColorIndices? {
+        get { colorIndicesBox?.value }
+        set { colorIndicesBox = newValue.map { .value($0) } }
+    }
+    private var colorIndicesBox: Indirect<ColorIndices>?
 
     /// A layer's pixels as indices into the colour table: `pixels` is the layer's surface when they were recorded.
     public struct ColorIndices: Equatable, Sendable {
