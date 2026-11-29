@@ -331,6 +331,11 @@ public enum BrushCommands: CommandModule {
 
     /// Erasing a layer with locked transparency (e.g. the Background) can't remove opacity, so it
     /// paints the background colour instead (Photoshop).
+    /// Where a stroke can change pixels: the canvas plus any pixels the layer already holds past its
+    /// edge (a moved layer keeps them). Dabs that reach neither are not rasterized (photocraft
+    /// `paintable_area`).
+    static func paintableArea(_ canvas: PixelRect, _ surf: Surface) -> PixelRect { canvas.union(surf.tileBounds) }
+
     static func eraseLocked(_ brush: inout BrushSettings, _ lock: Bool, _ bg: SIMD4<Float>) {
         if brush.erase && lock {
             brush.erase = false
@@ -368,29 +373,31 @@ public enum BrushCommands: CommandModule {
                 return l.bounds
             }
             let sel = doc.selection
+            let canvas = doc.bounds
             return try Channels.withTargetSurface(&doc, layer: id, p) { surf, lock -> PixelRect in
                 var brush = brush1
                 eraseLocked(&brush, lock, bg)
                 if autoErase { applyAutoErase(&brush, surf, pts.first, fg, bg) }
+                let clip = paintableArea(canvas, surf)
                 if let axis = symmetry {
                     let copies: [StrokeRenderer] = axis.reflectedPasses(pts)
                         .filter { SymmetryCommands.Axis.hasDistinctMirror(pts, $0) }
                         .map { q in
-                            var r = StrokeRenderer(brush, format: surf.format, zoom: zoom)
+                            var r = StrokeRenderer(brush, format: surf.format, zoom: zoom).withClip(clip)
                             r.push(q)
                             r.finish()
                             return r
                         }
                     if copies.isEmpty {
-                        return renderStroke(&surf, brush, pts, selection: sel, lockTransparency: lock, zoom: zoom)
+                        return renderStroke(&surf, brush, pts, selection: sel, lockTransparency: lock, zoom: zoom, clip: clip)
                     }
                     let pre = surf
-                    var original = StrokeRenderer(brush, format: surf.format, zoom: zoom)
+                    var original = StrokeRenderer(brush, format: surf.format, zoom: zoom).withClip(clip)
                     original.push(pts)
                     original.finish()
                     return original.compositeUnionMany(copies, pre: pre, target: &surf, selection: sel, lockTransparency: lock)
                 }
-                return renderStroke(&surf, brush, pts, selection: sel, lockTransparency: lock, zoom: zoom)
+                return renderStroke(&surf, brush, pts, selection: sel, lockTransparency: lock, zoom: zoom, clip: clip)
             }
         }
         var r = damageJSON(s, dmg)

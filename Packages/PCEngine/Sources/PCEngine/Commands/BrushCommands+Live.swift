@@ -115,10 +115,11 @@ extension BrushCommands {
                 if autoErase { applyAutoErase(&brush, surf, pts.first, fg, bg) }
                 return (surf, lock)
             }
-            let renderer = StrokeRenderer(brush, format: pre.format, zoom: zoom)
+            let clip = paintableArea(doc.bounds, pre)
+            let renderer = StrokeRenderer(brush, format: pre.format, zoom: zoom).withClip(clip)
             let symmetry = st.view[SymmetryCommands.Key.self]
             let n = symmetry?.mirrorCount ?? 0
-            let mirrors = (0..<n).map { _ in StrokeRenderer(brush, format: pre.format, zoom: zoom) }
+            let mirrors = (0..<n).map { _ in StrokeRenderer(brush, format: pre.format, zoom: zoom).withClip(clip) }
             var live = LiveStroke(doc: doc, seed: seed, cmd: cmd, renderer: renderer, symmetry: symmetry, mirrors: mirrors,
                                   mirrorDistinct: [Bool](repeating: false, count: n), unionLive: nil, pre: pre, sel: sel, lock: lock,
                                   layer: layer, params: p, base: base, cmyk: DocumentCMYK.converter(for: doc))

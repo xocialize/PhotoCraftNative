@@ -571,6 +571,58 @@ public struct StrokeRenderer: Sendable {
     var dabBuf: [Dab] = []
     var dualBuf: [Dab] = []
     var allDabs: [Dab]?
+    /// Dabs whose rectangle misses this one are not rasterized (see `withClip`).
+    var clip: PixelRect?
+    /// Dab-rectangle pixels the stroke may still rasterize (see `maxStrokeDabArea`).
+    var areaLeft: UInt64 = StrokeRenderer.maxStrokeDabArea
+    /// The same budget for the Dual Brush's dabs, so primary and dual dabs are charged apart and
+    /// the result does not depend on how the input was chunked.
+    var dualAreaLeft: UInt64 = StrokeRenderer.maxStrokeDabArea
+    /// A dab was left out for want of budget.
+    var refused = false
+
+    /// Most dab-rectangle pixels one stroke rasterizes: past it dabs are left out, so a very large
+    /// brush at the finest spacing over a very long path costs bounded time and memory instead of
+    /// growing with path length times brush area. 2^31 pixels is, for example, 8,000 dabs of a
+    /// 500 px brush (about a 40,000 px path at 1 % spacing) or 50,000 dabs of a 200 px brush
+    /// (photocraft `MAX_STROKE_DAB_AREA`).
+    public static let maxStrokeDabArea: UInt64 = 1 << 31
+
+    /// Whether a dab with rectangle `rect` is painted: it reaches `clip` and fits `areaLeft`, which
+    /// it is charged against. A dab that does not fit is skipped; a smaller later one (pressure)
+    /// may still fit.
+    static func admit(_ clip: PixelRect?, _ areaLeft: inout UInt64, _ refused: inout Bool, _ rect: PixelRect) -> Bool {
+        if rect.isEmpty { return false }
+        if let c = clip, c.intersect(rect).isEmpty { return false }
+        let area = UInt64(rect.width) * UInt64(rect.height)
+        if area > areaLeft {
+            refused = true
+            return false
+        }
+        areaLeft -= area
+        return true
+    }
+
+    /// Only paint where a dab can reach inside `clip` (the target's paintable area): a dab whose
+    /// rectangle misses it is counted but not rasterized, and allocates no coverage tiles. Pixels
+    /// inside `clip` come out exactly as without it.
+    public func withClip(_ clip: PixelRect) -> StrokeRenderer {
+        var r = self
+        r.clip = clip
+        return r
+    }
+
+    /// Overrides the dab-area budget (`maxStrokeDabArea`) for this stroke. Set it before the first
+    /// dab: it replaces what is left, so pixels already charged are not carried over.
+    public func withDabAreaBudget(_ pixels: UInt64) -> StrokeRenderer {
+        var r = self
+        r.areaLeft = pixels
+        r.dualAreaLeft = pixels
+        return r
+    }
+
+    /// Whether a dab was left out because the stroke used up its dab-area budget.
+    public var budgetExhausted: Bool { refused }
 
     /// `fmt` = target pixel format (needed for per-dab colour); `zoom` for smoothing.
     public init(_ brush: BrushSettings, format fmt: PixelFormat?, zoom: Float = 1) {
@@ -604,6 +656,7 @@ public struct StrokeRenderer: Sendable {
         let nc = fmt?.mode.colorChannels ?? 0
         for d in dabBuf {
             let rect = ctx.dabRect(d, dual: false)
+            if !Self.admit(clip, &areaLeft, &refused, rect) { continue }
             // Wet Edges acts on the whole stroke (#2088): the dab records how deep it reaches each
             // pixel and the stroke darkens its own rim when composited, not every dab's.
             ctx.rasterizeInto(d, dual: false, rect: rect, &scratch, depth: &depthScratch, withDepth: wet)
@@ -623,6 +676,7 @@ public struct StrokeRenderer: Sendable {
         if dual != nil {
             for d in dualBuf {
                 let rect = ctx.dabRect(d, dual: true)
+                if !Self.admit(clip, &dualAreaLeft, &refused, rect) { continue }
                 ctx.rasterize(d, dual: true, rect: rect, &scratch)
                 scratch.withUnsafeBufferPointer { v in dual!.accumulate(rect, v, ceil: 1, color: nil, depth: nil) }
             }
@@ -940,10 +994,12 @@ enum StrokeCompositor {
 /// Render a whole stroke onto `target` (one-shot). Returns the damaged rectangle.
 @discardableResult
 public func renderStroke(_ target: inout Surface, _ brush: BrushSettings, _ points: [StrokePoint], selection: Surface? = nil,
-                         lockTransparency: Bool = false, zoom: Float = 1) -> PixelRect {
+                         lockTransparency: Bool = false, zoom: Float = 1, clip: PixelRect? = nil) -> PixelRect {
     if points.isEmpty { return .empty }
     let pre = target
     var r = StrokeRenderer(brush, format: target.format, zoom: zoom)
+    // Only dabs reaching `clip` are rasterized (see `StrokeRenderer.withClip`).
+    if let clip { r = r.withClip(clip) }
     r.push(points)
     r.finish()
     return r.composite(pre: pre, target: &target, selection: selection, lockTransparency: lockTransparency, all: true)

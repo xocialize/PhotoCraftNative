@@ -45,6 +45,19 @@ enum PaintTestKit {
 @Suite struct BrushTests {
     typealias K = PaintTestKit
 
+    /// photocraft `a_stroke_from_far_off_the_canvas_paints_only_what_reaches_it` (d98b9ea17): dabs
+    /// that cannot reach the canvas are not rasterized (their coverage is never read).
+    @Test(.timeLimit(.minutes(2))) func aStrokeFromFarOffTheCanvasPaintsOnlyWhatReachesIt() throws {
+        let s = try K.session(80, 80)
+        let r = try s.execute("paint.stroke", ["points": [[-100_000, 20], [70, 20], [70, 60]], "size": 6, "color": "#0000ff",
+                                               "brush": ["hardness": 0.5, "smoothing": ["amount": 0.0]]])
+        #expect(K.rgba(s, 40, 20).w > 0.9, "the part on the canvas is painted")
+        #expect(K.rgba(s, 70, 50).w > 0.9)
+        #expect(K.rgba(s, 40, 40).w == 0)
+        let d = try #require(r["damage"]?.arrayValue).compactMap { $0.doubleValue }
+        #expect(try #require(d.first) > -100, "the damage does not span the off-canvas path: \(r.serialized())")
+    }
+
     @Test func strokeBackwardsCompatible() throws {
         let s = try K.session(80, 40)
         let r = try s.execute("paint.stroke", ["points": [[4, 20], [60, 20]], "size": 6, "color": "#0000ff"])
@@ -594,7 +607,9 @@ enum PaintTestKit {
             try s.execute("tools.setBrush", ["brush": patch])
             let r = try s.execute("paint.stroke", stroke)
             let d = (r["damage"]?.arrayValue ?? []).compactMap(\.intValue)
-            #expect(d.count == 4 && abs(d[0]) < 1000 && abs(d[1]) < 1000 && d[2] > 0 && d[3] > 0, "\(r)")
+            // A dab scattered clear of the canvas is not rasterized, so its damage is empty (photocraft d98b9ea17).
+            let offCanvas = d.count == 4 && d[2] == 0 && d[3] == 0
+            #expect(offCanvas || (d.count == 4 && abs(d[0]) < 1000 && abs(d[1]) < 1000 && d[2] > 0 && d[3] > 0), "\(r)")
         }
         // Control: 200 % scatter paints where it did before the cap.
         let c = try new()
