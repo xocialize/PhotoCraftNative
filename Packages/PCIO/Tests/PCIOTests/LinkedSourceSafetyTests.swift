@@ -62,7 +62,7 @@ import Testing
     /// photocraft `b4d6d3f63`: with `readLinkedFiles` off (automation, where a stored path is
     /// document data and not a granted file) the linked file is not opened, and the layer is
     /// written as pixels. On, as by default, it is embedded as before.
-    @Test func aLinkedFileIsNotReadWhenTheExportMayNot() throws {
+    @Test(.timeLimit(.minutes(1))) func aLinkedFileIsNotReadWhenTheExportMayNot() throws {
         let dir = try Self.tempDir("notread")
         defer { try? FileManager.default.removeItem(at: dir) }
         let png = try Kit.export(genDoc(.rgb, .u8, .pixels), "x.png").bytes
@@ -76,7 +76,10 @@ import Testing
         let out = try Kit.export(doc, "x.psd", options: o)
         #expect(out.warnings.contains { $0.contains("smart object written as pixels") && $0.contains("is not read for this export") }, "\(out.warnings)")
         #expect(out.bytes.firstRange(of: png) == nil, "the file's bytes are in the export")
-        // Layered TIFF and a nested PSB take the same option.
+        // Layered TIFF takes the same option (a nested PSB's export copies its parent's options).
+        var layered = Kit.options()
+        layered.tiffLayers = true
+        #expect(try Kit.export(doc, "x.tif", options: layered).bytes.firstRange(of: png) != nil, "a trusted layered TIFF embeds the linked file")
         o.tiffLayers = true
         #expect(try Kit.export(doc, "x.tif", options: o).bytes.firstRange(of: png) == nil)
         // A path that would block if opened is never opened.

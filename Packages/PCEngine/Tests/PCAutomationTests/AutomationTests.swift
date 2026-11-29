@@ -178,11 +178,8 @@ func writeTestPNG(_ url: URL, width: Int = 32, height: Int = 16) throws {
         #expect(saved["warnings"]?.serialized().contains("written as pixels") == true, "\(saved.serialized())")
         let out = [UInt8](try Data(contentsOf: root.appendingPathComponent("out.psd")))
         #expect(out.firstRange(of: png) == nil, "the linked file outside the roots is embedded")
-        // The engine's own save command, reached through the control channel, follows the same rule.
-        if (try? h.handle("engine.execute", ["command": "file.saveAs", "params": ["path": "out2.psd"]])) != nil {
-            let out2 = [UInt8](try Data(contentsOf: root.appendingPathComponent("out2.psd")))
-            #expect(out2.firstRange(of: png) == nil)
-        }
+        // The engine's own save commands are refused here, so `doc.save` is the only way out.
+        #expect(throws: (any Error).self) { try h.handle("engine.execute", ["command": "file.saveAs", "params": ["path": "out2.psd"]]) }
     }
 
     @Test func jsonLinesSession() throws {

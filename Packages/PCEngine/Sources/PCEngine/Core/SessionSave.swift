@@ -176,6 +176,9 @@ public struct SaveJob: Sendable {
     let options: FileCommands.SaveOpts
     let services: EngineServices
     let slot: SaveSlot
+    /// False when the session that took the job has a command gate: its stored paths are document
+    /// data, so the export embeds no file a linked smart object names.
+    var readLinkedFiles = true
 
     /// What `run` wrote.
     public struct Written: Sendable {
@@ -191,7 +194,8 @@ public struct SaveJob: Sendable {
         try slot.withLock { slot in
             try ctx.check()
             guard let package else {
-                let warnings = try FileCommands.saveDoc(services, document, path, options) { try slot.previews(document, path, services) }
+                let warnings = try FileCommands.saveDoc(services, document, path, options, previews: { try slot.previews(document, path, services) },
+                                                        readLinkedFiles: readLinkedFiles)
                 return Written(warnings: warnings, stats: nil)
             }
             let previews = try slot.previews(document, path, services)

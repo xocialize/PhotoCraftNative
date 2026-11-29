@@ -123,7 +123,8 @@ extension Session {
             package = url
         }
         return SaveJob(path: target, document: st.doc, copy: forceCopy || Self.savesCopy(st, target, tiffLayers: tiffLayers), docId: st.id,
-                       revision: st.revision, package: package, options: opts, services: services, slot: saveSlot(st.id))
+                       revision: st.revision, package: package, options: opts, services: services, slot: saveSlot(st.id),
+                       readLinkedFiles: authorize == nil)
     }
 
     /// The second part of `saveDocument`: what job `job`'s save means to the session, once it has

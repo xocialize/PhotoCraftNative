@@ -273,6 +273,12 @@ import Testing
         let (bytes, warnings) = try FileCommands.encode(s, doc, "x.psd")
         #expect(bytes.firstRange(of: png) == nil, "the linked file is embedded")
         #expect(warnings.contains { $0.contains("written as pixels") }, "\(warnings)")
+        // The save commands themselves (a save job), with the gate alone and the local file system.
+        for cmd in ["file.saveAs", "file.saveACopy"] {
+            let out = dir.appendingPathComponent("\(cmd).psd").path
+            try s.execute(cmd, ["path": .string(out)])
+            #expect([UInt8](try Data(contentsOf: URL(fileURLWithPath: out))).firstRange(of: png) == nil, "\(cmd) embedded the linked file")
+        }
         var frames: [[UInt8]] = []
         _ = try VideoCommands.renderVideoWith(s, ["dir": "out", "format": "psd"], write: { _, b in frames.append(b) }, progress: { _, _ in true })
         #expect(frames.count == 1 && frames[0].firstRange(of: png) == nil)
