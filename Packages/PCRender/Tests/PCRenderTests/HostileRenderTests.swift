@@ -87,4 +87,21 @@ import Testing
         let d = Document(name: "big", size: PixelSize(width: 200_000, height: 200_000), mode: .rgb, depth: .u8)
         #expect(throws: RenderLimitError.self) { try DT.cpu.render(d, region: d.bounds) }
     }
+
+    /// A document may nest 100 groups; planning it recursed past a default 512 KiB thread stack (a
+    /// release build between 40 and 60 levels, a debug build by 20). This test runs on such a
+    /// thread, not on a large one.
+    @Test(arguments: [false, true]) func aHundredNestedGroupsRenderOnADefaultThreadStack(passThrough: Bool) throws {
+        var layers = [DT.solidLayer("dot", DT.rect(0, 0, 4, 4), SIMD4(1, 0, 0, 1))]
+        for _ in 0 ..< maxGroupDepthLimit {
+            var g = Layer.group("g", layers)
+            g.blend = passThrough ? .passThrough : .normal
+            layers = [g]
+        }
+        var d = DT.docWhite(4, 4)
+        d.layers.append(contentsOf: layers)
+        #expect(d.maxGroupDepth == maxGroupDepthLimit)
+        let b = DT.render(d)
+        #expect(DT.close4(b.get(1, 1), SIMD4(1, 0, 0, 1)), "\(b.get(1, 1))")
+    }
 }

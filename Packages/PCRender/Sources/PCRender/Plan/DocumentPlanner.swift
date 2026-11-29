@@ -85,12 +85,16 @@ public enum DocumentPlanner {
     static func build(_ doc: Document, region: PixelRect, space: NativeSpace, bake: LayerId?, rasterizer: any LayerRasterizer,
                       cache: DocumentLeafCache, subRenderer: CPUCompositor, options: PlanOptions) -> (plan: DocumentPlan, probe: FilterBake.Probe?) {
         var probe: FilterBake.Probe?
+        let depth = doc.maxGroupDepth
         func one(_ native: NativeSpace) -> (RenderPlan, DocumentRenderSource) {
             let ctx = RenderContext(canvas: doc.bounds, mode: doc.mode, depth: doc.depth, globalLight: doc.globalLight, native: native)
             let source = DocumentRenderSource(document: doc, context: ctx, cache: cache, rasterizer: rasterizer, subRenderer: subRenderer)
             let e = PlanEmitter(doc: doc, region: region, source: source, cache: cache, rasterizer: rasterizer, options: options)
             e.bakeTarget = bake
-            e.root()
+            // The emitter recurses several frames a group level, each holding layers by value: on a
+            // default 512 KiB thread stack a release build overflowed between 40 and 60 nested groups
+            // (a debug build by 20), and a document may nest 100.
+            DeepStack.run(depth: depth) { e.root() }
             guard bake != nil else { return (RenderPlan(context: ctx, ops: e.ops), source) }
             probe = probe ?? e.bake
             // Not reached: the layer's masks hide it in `region`.
