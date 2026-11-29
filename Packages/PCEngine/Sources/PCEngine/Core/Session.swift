@@ -52,6 +52,8 @@ public final class Session {
     var jobs = JobTable()
     /// Coalescing key of the command being executed.
     var coalesceRequest: String?
+    /// The open history group, if any (`beginHistoryGroup`).
+    var historyGroup: HistoryGroup?
     /// Colour channel the running command may change (a single colour channel is targeted).
     public internal(set) var colorRestrict: Int?
     /// Depth of nested dispatches (a command running others on its behalf).
@@ -404,6 +406,7 @@ public final class Session {
     }
 
     func finishEdit(index i: Int, label: String, before: Document, after: Document, activeLayer: LayerId?, transaction: EditTransaction?) {
+        captureForHistoryGroup(index: i)
         var st = documents[i]
         let prior = st.layerTarget
         st.doc = after
@@ -452,6 +455,7 @@ public final class Session {
         // A background job is computing from the current state: it must not move under it.
         if activeJob != nil { return false }
         guard let i = activeIndex, i < documents.count else { return false }
+        captureForHistoryGroup()
         var st = documents[i]
         st.coalesce = nil
         let r = redo ? st.history.redo(st.doc) : st.history.undo(st.doc)
