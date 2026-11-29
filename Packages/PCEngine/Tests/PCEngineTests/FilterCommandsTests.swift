@@ -199,14 +199,14 @@ import Testing
     /// the alpha-normalized blur mixed by the selection's coverage. The selection mix used to run premultiplied on
     /// the blurred alpha (lower along the layer's edge), which weighted the original more than the coverage says.
     @Test func keepingAlphaMixesByTheSelectionsCoverageAtTheLayersEdge() throws {
-        func run(radius: Double, lock: Bool, selected: Bool) throws -> (before: Surface, after: Surface, selection: Surface?) {
+        func run(radius: Double, lock: Bool, selected: Bool, alpha: Float = 1) throws -> (before: Surface, after: Surface, selection: Surface?) {
             let s = Session()
             try s.execute("file.new", ["width": 80, "height": 60])
             try s.execute("layer.new.layer")
             let id = try #require(s.active?.activeLayer)
             try s.edit("square") { doc, _ in
                 _ = doc.withRaster(of: id) {
-                    $0.fill(PixelRect(x0: 20, y0: 15, x1: 40, y1: 45), with: [1, 0, 0, 1])
+                    $0.fill(PixelRect(x0: 20, y0: 15, x1: 40, y1: 45), with: [1, 0, 0, alpha])
                     $0.fill(PixelRect(x0: 40, y0: 15, x1: 60, y1: 45), with: [0, 0, 1, 1])
                 }
                 if lock { doc.updateLayer(id) { $0.locks.transparency = true } }
@@ -220,10 +220,11 @@ import Testing
             return (before, try #require(s.active?.doc.layer(id)?.surface), s.active?.doc.selection)
         }
         let layer = PixelRect(x0: 20, y0: 15, x1: 60, y1: 45)
-        for radius in [3.0, 12] {
+        // Opaque, and with one half at half opacity.
+        for (radius, alpha) in [(3.0, Float(1)), (12, 1), (12, 0.5)] {
             for lock in [false, true] {
-                let whole = try run(radius: radius, lock: lock, selected: false).after.readRegion(layer)
-                let got = try run(radius: radius, lock: lock, selected: true)
+                let whole = try run(radius: radius, lock: lock, selected: false, alpha: alpha).after.readRegion(layer)
+                let got = try run(radius: radius, lock: lock, selected: true, alpha: alpha)
                 let orig = got.before.readRegion(layer), out = got.after.readRegion(layer)
                 let k = try #require(got.selection).coverage(layer)
                 var worst: Float = 0
@@ -237,10 +238,31 @@ import Testing
                     worst = max(worst, abs(out[i * 4 + 3] - orig[i * 4 + 3]))
                 }
                 #expect(partial > 50, "the selection is feathered over the layer")
-                #expect(worst <= 2.5 / 255, "radius \(radius) lock \(lock): off by \(worst * 255) levels")
+                #expect(worst <= 2.5 / 255, "radius \(radius) alpha \(alpha) lock \(lock): off by \(worst * 255) levels")
                 #expect(got.after.contentBounds == layer)
             }
         }
+    }
+
+    /// A layer without an alpha channel has no alpha to keep: the selection still limits the filter there.
+    @Test func aSelectionStillLimitsAFilterOnALockedLayerWithoutAlpha() throws {
+        let rgb = PixelFormat(mode: .rgb, sample: .u8, alpha: false)
+        var doc = Document(name: "t", size: PixelSize(width: 40, height: 20), mode: .rgb, depth: .u8)
+        var surface = Surface(format: rgb)
+        surface.fill(PixelRect(x0: 0, y0: 0, x1: 20, y1: 20), with: [1, 0, 0])
+        surface.fill(PixelRect(x0: 20, y0: 0, x1: 40, y1: 20), with: [0, 0, 1])
+        var l = Layer.raster("opaque", surface: surface)
+        l.locks.transparency = true
+        doc.layers = [l]
+        var sel = Surface(format: .gray8)
+        sel.fill(PixelRect(x0: 10, y0: 0, x1: 30, y1: 10), with: [1])
+        doc.selection = sel
+        let before = surface
+        let f = try #require(FilterCommands.paramsFor("filter.blur.gaussianBlur", ["radius": 4]))
+        _ = try FilterCommands.apply(f, id: "filter.blur.gaussianBlur", params: ["radius": 4], layer: l.id, label: "Gaussian Blur", to: &doc, ctx: JobContext())
+        let after = try #require(doc.layers[0].surface)
+        #expect(after.pixel(x: 19, y: 5)[0] < 0.95, "blurred inside the selection")
+        #expect(after.pixel(x: 19, y: 15) == before.pixel(x: 19, y: 15), "untouched outside it")
     }
 
     @Test func selectionLimitsTheFilter() throws {

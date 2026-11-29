@@ -227,7 +227,7 @@ enum FilterCommands: CommandModule {
                 // Keeping alpha, the selection is mixed here and not by the runner: the runner mixes premultiplied
                 // where the filter changed alpha, and a blur's alpha is lower along the layer's edge, so the
                 // original weighed more there than the coverage says (AB-T-0691).
-                let mixedHere = before != nil && selection != nil
+                let mixedHere = before != nil && selection != nil && surf.format.alpha
                 try run(ready, on: &surf, area: area, bounds: bounds, selection: mixedHere ? nil : selection, extent: docBounds.union(content),
                         ctx: ctx, label: label)
                 if let before {
