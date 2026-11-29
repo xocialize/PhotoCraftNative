@@ -47,6 +47,9 @@ public struct IOOptions: Sendable {
     /// The converter of a CMYK document's ICC profile (see `CMYKConverterFactory`); nil keeps the
     /// process-wide CMYK conversion (or an enclosing `ColorConvert.withCMYK` scope).
     public var cmykConverter: CMYKConverterFactory?
+    /// PSD/PSB and layered TIFF: read and embed the files linked smart objects name (see
+    /// `PSDExportOptions.readLinkedFiles`). On by default; automation turns it off.
+    public var readLinkedFiles = true
 
     public init(compositor: any PCIOCore.DocumentCompositor = RenderCompositor.shared, renderer: (any LayerContentRenderer)? = nil,
                 codec: any FlatImageCodec = ImageIOCodec(), interrupt: Interrupt = .none, maxSVGGroupDepth: Int = maxGroupDepthLimit,
@@ -64,8 +67,10 @@ public struct IOOptions: Sendable {
     }
 
     func psdExportOptions(forcePSB: Bool, interrupt: Interrupt) -> PSDExportOptions {
-        PSDExportOptions(compositor: compositor, renderer: renderer, forcePSB: forcePSB, imagePreviews: imagePreviews,
-                         photoshopRecordConventions: photoshopRecordConventions, placeSource: placeSource, codec: codec, interrupt: interrupt)
+        var o = PSDExportOptions(compositor: compositor, renderer: renderer, forcePSB: forcePSB, imagePreviews: imagePreviews,
+                                 photoshopRecordConventions: photoshopRecordConventions, placeSource: placeSource, codec: codec, interrupt: interrupt)
+        o.readLinkedFiles = readLinkedFiles
+        return o
     }
 }
 

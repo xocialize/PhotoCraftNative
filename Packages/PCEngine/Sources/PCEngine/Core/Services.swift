@@ -25,6 +25,11 @@ public protocol FileSystemService: Sendable {
     /// and written piece by piece rather than whole: `.pcraft` packages (folders saved object by
     /// object). nil (the default): whole files only, so `.pcraft` saves are single files.
     func localURL(_ path: String) -> URL?
+    /// Whether a path stored in a document (a linked smart object's file) may be read through
+    /// this file system's host. False where only named files are granted (untrusted automation):
+    /// a stored path is document data, so an export embeds no file it names (photocraft
+    /// `read_linked_files`).
+    var readsDocumentPaths: Bool { get }
 }
 
 extension FileSystemService {
@@ -32,6 +37,7 @@ extension FileSystemService {
     public func createDirectory(_ path: String) throws { throw EngineError.other("\(path): creating folders is not available here") }
     public func isDirectory(_ path: String) -> Bool { false }
     public func localURL(_ path: String) -> URL? { nil }
+    public var readsDocumentPaths: Bool { true }
 }
 
 /// The local file system (the app and `pccli run`, which name host paths themselves).
@@ -76,6 +82,7 @@ public struct DeniedFileSystem: FileSystemService {
     public func read(_ path: String) throws -> Data { throw EngineError.other("automation filesystem access is not granted: read authority is absent") }
     public func write(_ path: String, _ data: Data) throws { throw EngineError.other("automation filesystem access is not granted: write authority is absent") }
     public func exists(_ path: String) -> Bool { false }
+    public var readsDocumentPaths: Bool { false }
 }
 
 /// The system clipboard (photocraft's Export Clipboard preference); the session keeps its own

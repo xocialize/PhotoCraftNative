@@ -59,6 +59,32 @@ import Testing
         #expect(out.bytes.firstRange(of: Array(secret.utf8)) == nil, "the file's bytes are in the export")
     }
 
+    /// photocraft `b4d6d3f63`: with `readLinkedFiles` off (automation, where a stored path is
+    /// document data and not a granted file) the linked file is not opened, and the layer is
+    /// written as pixels. On, as by default, it is embedded as before.
+    @Test func aLinkedFileIsNotReadWhenTheExportMayNot() throws {
+        let dir = try Self.tempDir("notread")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = try Kit.export(genDoc(.rgb, .u8, .pixels), "x.png").bytes
+        let file = dir.appendingPathComponent("linked.png")
+        try Data(png).write(to: file)
+        let doc = Self.docLinking(file.path)
+        let trusted = try Kit.export(doc, "x.psd")
+        #expect(trusted.bytes.firstRange(of: png) != nil, "a trusted export embeds the linked file")
+        var o = Kit.options()
+        o.readLinkedFiles = false
+        let out = try Kit.export(doc, "x.psd", options: o)
+        #expect(out.warnings.contains { $0.contains("smart object written as pixels") && $0.contains("is not read for this export") }, "\(out.warnings)")
+        #expect(out.bytes.firstRange(of: png) == nil, "the file's bytes are in the export")
+        // Layered TIFF and a nested PSB take the same option.
+        o.tiffLayers = true
+        #expect(try Kit.export(doc, "x.tif", options: o).bytes.firstRange(of: png) == nil)
+        // A path that would block if opened is never opened.
+        let fifo = dir.appendingPathComponent("link.png").path
+        #expect(mkfifo(fifo, 0o600) == 0)
+        _ = try Kit.export(Self.docLinking(fifo), "x.psd", options: o)
+    }
+
     /// The reader itself: regular files only, a directory keeps its own error.
     @Test func readFileRefusesWhatIsNotARegularFile() throws {
         #expect(throws: IOError.self) { try FileRead.readFile(URL(fileURLWithPath: "/dev/null")) }

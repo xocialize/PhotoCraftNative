@@ -56,6 +56,10 @@ public struct PSDExportOptions: Sendable {
     public var codec: any FlatImageCodec
     /// Cancellation and progress.
     public var interrupt: Interrupt
+    /// Read and embed the files linked smart objects name. On by default; automation turns it
+    /// off, since a stored path is document data rather than a granted file: such a layer is
+    /// then written as pixels, with a warning (photocraft `b4d6d3f63`).
+    public var readLinkedFiles = true
 
     public init(compositor: any PCIOCore.DocumentCompositor, renderer: (any LayerContentRenderer)? = nil, forcePSB: Bool = false, mergedMatte: Bool = true,
                 mergedCompression: PSDCompression = .rle, imagePreviews: Bool = true, photoshopRecordConventions: Bool = true,
@@ -1457,6 +1461,7 @@ struct Exporter {
             // The path comes from the document. Regular files only, in bounded reads: a link to a
             // FIFO would block the save and one to a device such as `/dev/zero` would never end
             // (photocraft `712d463f8`).
+            if !options.readLinkedFiles { throw .unsupported("the linked file \(path) is not read for this export") }
             let data: [UInt8]
             do { data = try FileRead.readFile(URL(fileURLWithPath: path)) } catch { throw .unsupported("the linked file \(path) can't be read: \(error)") }
             let name = (path as NSString).lastPathComponent

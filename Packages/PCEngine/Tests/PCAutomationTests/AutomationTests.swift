@@ -149,6 +149,42 @@ func writeTestPNG(_ url: URL, width: Int = 32, height: Int = 16) throws {
 }
 
 @Suite struct ControlChannelTests {
+    /// photocraft `workspace_psd_saves_embed_no_file_a_linked_smart_object_names` (b4d6d3f63).
+    @Test func workspacePSDSavesEmbedNoFileALinkedSmartObjectNames() throws {
+        let base = try tempDir("linked-embed")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = base.appendingPathComponent("workspace")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let outside = base.appendingPathComponent("outside.png")
+        try writeTestPNG(outside)
+        let png = [UInt8](try Data(contentsOf: outside))
+        // A document whose smart object names a file outside the roots as its source.
+        let s = Session()
+        try s.execute("file.new", ["width": 8, "height": 8, "background": "white"])
+        try s.execute("layer.smartObjects.convertToSmartObject")
+        try s.edit("link") { doc, _ in
+            guard case .smart(var so) = doc.layers[0].content else { return }
+            so.source = .linked(path: outside.path)
+            doc.layers[0].content = .smart(so)
+        }
+        let doc = try #require(s.active).doc
+        try FlatFiles.encode(doc, name: "in.pcraft").0.write(to: root.appendingPathComponent("in.pcraft"))
+        // A trusted export embeds the linked file, as before.
+        #expect([UInt8](try FlatFiles.encode(doc, name: "x.psd").0).firstRange(of: png) != nil)
+
+        let h = Headless(filesystem: .workspace(try AuthorizedWorkspace(readRoot: root.path, writeRoot: root.path)))
+        _ = try h.handle("doc.open", ["path": "in.pcraft"])
+        let saved = try h.handle("doc.save", ["path": "out.psd"])
+        #expect(saved["warnings"]?.serialized().contains("written as pixels") == true, "\(saved.serialized())")
+        let out = [UInt8](try Data(contentsOf: root.appendingPathComponent("out.psd")))
+        #expect(out.firstRange(of: png) == nil, "the linked file outside the roots is embedded")
+        // The engine's own save command, reached through the control channel, follows the same rule.
+        if (try? h.handle("engine.execute", ["command": "file.saveAs", "params": ["path": "out2.psd"]])) != nil {
+            let out2 = [UInt8](try Data(contentsOf: root.appendingPathComponent("out2.psd")))
+            #expect(out2.firstRange(of: png) == nil)
+        }
+    }
+
     @Test func jsonLinesSession() throws {
         let dir = try tempDir("control")
         defer { try? FileManager.default.removeItem(at: dir) }

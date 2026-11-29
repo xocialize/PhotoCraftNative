@@ -288,7 +288,7 @@ public enum VariablesCommands: CommandModule {
             let images = try replacementImages(s, vars, set, format: doc.pixelFormat)
             try applyToDoc(&doc, vars, set, images: images)
             let bytes: [UInt8]
-            do { bytes = try EngineIO.export(doc, as: format, services: s.services).bytes } catch {
+            do { bytes = try EngineIO.export(doc, as: format, services: s.services, readLinkedFiles: s.authorize == nil).bytes } catch {
                 throw EngineError.other("export `\(set.name)`: \(EngineError.wrap(error))")
             }
             try write(name, bytes)

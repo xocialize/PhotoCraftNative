@@ -144,11 +144,14 @@ public struct PlatformImageCodec: FlatImageCodec {
 /// The engine's import/export entry points (photocraft `file_cmds::import` / `save_doc`).
 public enum EngineIO {
     /// PCIO's options with the engine's services.
-    public static func options(_ services: EngineServices, interrupt: Interrupt = .none, jpegQuality: Double? = nil) -> IOOptions {
+    public static func options(_ services: EngineServices, interrupt: Interrupt = .none, jpegQuality: Double? = nil,
+                               readLinkedFiles: Bool = true) -> IOOptions {
         var o = IOOptions(compositor: services.renderer, renderer: PlatformContentRenderer(renderer: services.renderer),
                           codec: PlatformImageCodec(jpegQuality: jpegQuality), interrupt: interrupt, placeSource: placeSource)
         o.photoshopRecordConventions = true
         o.cmykConverter = { DocumentCMYK.converter(forProfile: $0) }
+        // An untrusted session's stored paths are document data: embed none of them.
+        o.readLinkedFiles = readLinkedFiles && services.fileSystem.readsDocumentPaths
         return o
     }
 
@@ -251,14 +254,15 @@ public enum EngineIO {
     /// and PNG/JPEG/TIFF, PCPlatform's codecs for every other flat format (photocraft `save_doc`'s
     /// encoder half). `quality` is JPEG/lossy quality 1…100.
     public static func export(_ doc: Document, as nameOrExt: String, services: EngineServices, quality: Double? = nil,
-                              tiffLayers: Bool = false, imagePreviews: Bool = true, tgaBits: Int? = nil, interrupt: Interrupt = .none) throws -> ExportResult {
+                              tiffLayers: Bool = false, imagePreviews: Bool = true, tgaBits: Int? = nil, interrupt: Interrupt = .none,
+                              readLinkedFiles: Bool = true) throws -> ExportResult {
         let ext = nameOrExt.contains(".") || nameOrExt.contains("/") ? (fileExtension(nameOrExt) ?? "") : nameOrExt.lowercased()
         // No quality chosen: a JPEG keeps the quality its file was opened at (photocraft
         // `apply_file_encoding`), as Photoshop's Save does.
         let jpeg = quality ?? doc.fileEncoding.jpegQuality.map { Double(min(max($0, 1), 100)) }
         // PCIO also refuses the import-only formats (Paint.NET, Affinity) with its own message.
         if pcioWrites.contains(ext) || pcioRefuses.contains(ext) || ext == "psdt" {
-            var o = options(services, interrupt: interrupt, jpegQuality: jpeg.map { min(max($0, 1), 100) / 100 })
+            var o = options(services, interrupt: interrupt, jpegQuality: jpeg.map { min(max($0, 1), 100) / 100 }, readLinkedFiles: readLinkedFiles)
             o.tiffLayers = tiffLayers
             o.imagePreviews = imagePreviews
             do {

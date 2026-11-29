@@ -393,4 +393,5 @@ public struct WorkspaceFileSystem: FileSystemService {
     public func read(_ path: String) throws -> Data { try workspace.read(path) }
     public func write(_ path: String, _ data: Data) throws { try workspace.write(path, data) }
     public func exists(_ path: String) -> Bool { workspace.exists(path) }
+    public var readsDocumentPaths: Bool { false }
 }

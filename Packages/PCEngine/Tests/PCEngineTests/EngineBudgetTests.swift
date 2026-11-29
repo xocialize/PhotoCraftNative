@@ -250,6 +250,36 @@ import Testing
         #expect(throws: (any Error).self) { try s.execute("file.scripts.browse", ["path": "/dev/zero"]) }
     }
 
+    /// photocraft `b4d6d3f63`: a gated session's PSD save embeds no file a linked smart object
+    /// names; an ungated one embeds it as before. Render Video's PSD frames follow the same rule.
+    @Test func aGatedSessionsPSDSaveEmbedsNoLinkedFile() throws {
+        let dir = try Self.tmp("linked")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = Session()
+        try s.execute("file.new", ["width": 8, "height": 8, "background": "#336699"])
+        let linked = dir.appendingPathComponent("outside.png").path
+        try FileCommands.saveDoc(s, try #require(s.active).doc, linked)
+        let png = [UInt8](try Data(contentsOf: URL(fileURLWithPath: linked)))
+        try s.execute("layer.smartObjects.convertToSmartObject")
+        try s.edit("link") { doc, _ in
+            guard case .smart(var so) = doc.layers[0].content else { return }
+            so.source = .linked(path: linked)
+            doc.layers[0].content = .smart(so)
+        }
+        let doc = try #require(s.active).doc
+        guard case .smart(let so) = doc.layers[0].content, case .linked = so.source else { Issue.record("no linked smart object"); return }
+        #expect(try FileCommands.encode(s, doc, "x.psd").0.firstRange(of: png) != nil, "a trusted save embeds the linked file")
+        s.authorize = { _, _ in }
+        let (bytes, warnings) = try FileCommands.encode(s, doc, "x.psd")
+        #expect(bytes.firstRange(of: png) == nil, "the linked file is embedded")
+        #expect(warnings.contains { $0.contains("written as pixels") }, "\(warnings)")
+        var frames: [[UInt8]] = []
+        _ = try VideoCommands.renderVideoWith(s, ["dir": "out", "format": "psd"], write: { _, b in frames.append(b) }, progress: { _, _ in true })
+        #expect(frames.count == 1 && frames[0].firstRange(of: png) == nil)
+        // A file system that grants only named files says so itself, gate or not.
+        #expect(!DeniedFileSystem().readsDocumentPaths && LocalFileSystem().readsDocumentPaths)
+    }
+
     /// photocraft `a_path_that_only_starts_with_color_settings_is_not_in_that_section`: the port
     /// validates every path against the defaults' shape, so these were never in the section.
     @Test func aPathThatOnlyStartsWithColorSettingsIsNotInThatSection() throws {

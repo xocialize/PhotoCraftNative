@@ -233,7 +233,10 @@ public final class Headless {
         case .trustedLocal:
             warnings = try FlatFiles.save(doc, path: target, format: format, options: options, renderer: session.services.renderer)
         case .workspace(let w):
-            let (bytes, ws) = try FlatFiles.encode(doc, name: target, format: format, options: options, renderer: session.services.renderer)
+            // Only the target is granted: a linked smart object's stored path is document data,
+            // so PSD export writes that layer as pixels instead of embedding the file.
+            let (bytes, ws) = try FlatFiles.encode(doc, name: target, format: format, options: options, renderer: session.services.renderer,
+                                                   readLinkedFiles: false)
             try w.write(target, bytes)
             warnings = ws
         }

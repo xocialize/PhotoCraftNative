@@ -281,7 +281,7 @@ extension VideoCommands {
         for f in 0..<frames {
             let path = "\(stem)_\(String(format: "%04d", f)).\(format)"
             let bytes: [UInt8]
-            do { bytes = try EngineIO.export(frameDoc(f), as: format, services: s.services).bytes } catch {
+            do { bytes = try EngineIO.export(frameDoc(f), as: format, services: s.services, readLinkedFiles: s.authorize == nil).bytes } catch {
                 throw EngineError.other("render frame \(f): \(EngineError.wrap(error))")
             }
             try write(path, bytes)

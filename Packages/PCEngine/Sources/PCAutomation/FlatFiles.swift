@@ -89,7 +89,7 @@ public enum FlatFiles {
     /// PCIO, the rest through PCPlatform's codecs (a Targa at the bits asked for). Returns the bytes
     /// and what the format could not hold.
     public static func encode(_ doc: Document, name: String, format: String? = nil, options: ExportOptions = ExportOptions(),
-                              renderer: EngineRenderer = .shared) throws -> (Data, [String]) {
+                              renderer: EngineRenderer = .shared, readLinkedFiles: Bool = true) throws -> (Data, [String]) {
         guard let ext = saveExtension(name: name, format: format) else {
             throw AutomationError.badRequest("cannot tell the format of `\(name)`; pass a format")
         }
@@ -102,7 +102,7 @@ public enum FlatFiles {
         if ext == "pcraft", let last = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last { doc.name = String(last) }
         do {
             let r = try EngineIO.export(doc, as: ext, services: services, quality: options.quality.map { Double(min(max($0, 1), 100)) },
-                                        tiffLayers: options.tiffLayers, tgaBits: options.tgaBits)
+                                        tiffLayers: options.tiffLayers, tgaBits: options.tgaBits, readLinkedFiles: readLinkedFiles)
             return (Data(r.bytes), r.warnings)
         } catch let e as EngineError {
             throw e
