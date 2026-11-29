@@ -238,6 +238,10 @@ extension VideoCommands {
         var base = st.doc
         store(&base)
         let frames = max(base.timeline?.duration ?? 1, 1)
+        // A loaded timeline's duration bypasses the validation of timeline.create / setProps.
+        if frames > TimelineCommands.maxDuration {
+            throw EngineError.other("the timeline is \(frames) frames; Render Video is limited to \(TimelineCommands.maxDuration) frames")
+        }
         let fps = max(base.timeline?.fps ?? 30, 1)
         let stem = safeStem(base.name)
         let fmt = base.pixelFormat

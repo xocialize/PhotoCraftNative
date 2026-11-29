@@ -14,6 +14,7 @@
 
 import Foundation
 import PCDocument
+import PCFormat
 import PCFoundation
 import PCPlatform
 
@@ -267,7 +268,9 @@ enum SwatchCommands: CommandModule {
         static func resolveProfile(_ spec: String) -> ICCProfile? {
             if let b = BuiltinProfile.from(id: spec) { return b.profile }
             guard spec.lowercased().hasSuffix(".icc") || spec.lowercased().hasSuffix(".icm") else { return nil }
-            return try? ICCProfile(contentsOf: URL(fileURLWithPath: spec))
+            // Regular files only: the path is a preference, and a device or FIFO never ends.
+            guard let bytes = try? FileRead.readFile(URL(fileURLWithPath: spec)) else { return nil }
+            return try? ICCProfile(data: Data(bytes))
         }
 
         /// The colour in the RGB working space (what the foreground colour holds), 0…1.

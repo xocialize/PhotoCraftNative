@@ -230,6 +230,9 @@ import Testing
         try s.execute("file.new", ["width": 8, "height": 8])
         try s.edit("timeline") { doc, _ in doc.timeline = Timeline(duration: TimelineCommands.maxDuration + 1, fps: 30) }
         #expect(throws: EngineError.self) { try s.execute("layer.videoLayers.newBlankVideoLayer") }
+        #expect(throws: EngineError.self) {
+            try VideoCommands.renderVideoWith(s, ["dir": "out"], write: { _, _ in Issue.record("a frame was written") }, progress: { _, _ in true })
+        }
     }
 
     /// A canvas past the flatten limit is refused before it is rendered.
