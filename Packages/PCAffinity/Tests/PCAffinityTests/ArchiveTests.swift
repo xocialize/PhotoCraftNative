@@ -105,6 +105,39 @@ import PCAffinitySynth
         #expect(isLimit(failure { try a.read("doc.dat") }))
     }
 
+    /// photocraft `allocation_records_are_charged_before_they_are_walked` (#10966).
+    @Test func allocationRecordsAreChargedBeforeTheyAreWalked() throws {
+        var file = Synth.container([("doc.dat", Self.doc(), .stored)])
+        let fat = Int(file[16 ..< 24].enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * UInt64($1.offset)) })
+        // The table's file count sits after its tag, next, date and 24 reserved bytes.
+        let files = fat + 4 + 8 + 8 + 24
+        func setCount(_ n: UInt32) { for k in 0 ..< 4 { file[files + k] = UInt8(truncatingIfNeeded: n >> (8 * UInt32(k))) } }
+        setCount(.max)
+        #expect(failure { _ = try Affinity.Archive(file) } == .limit("too many allocation records"))
+        // A count within the budget still reaches the records (and here fails on missing data).
+        setCount(1_000_000)
+        if case .malformed? = failure({ _ = try Affinity.Archive(file) }) {} else { Issue.record("expected a malformed table") }
+    }
+
+    /// The indexed lookup of an object with many fields finds what a scan finds: the first field
+    /// of a tag for `get`, the last for `getLast`, nothing for a tag it lacks (photocraft #10966).
+    @Test func aLargeObjectsFieldsAreFoundWithoutScanning() {
+        var fields = (0 ..< 200).map { Affinity.Field(Affinity.Tag("F\(String(format: "%03d", $0))"), .int(Int64($0))) }
+        fields.append(Affinity.Field("F007", .int(-7)))
+        fields.insert(Affinity.Field(Affinity.Tag(0), .int(99)), at: 3)
+        let big = Affinity.Object(classTag: "Test", kind: .inline, chain: ["Test"], fields: fields)
+        for f in fields where f.tag != Affinity.Tag(0) {
+            #expect(big.get(f.tag) == fields.first { $0.tag == f.tag }?.value)
+            #expect(big.getLast(f.tag) == fields.last { $0.tag == f.tag }?.value)
+        }
+        #expect(big.get("F007") == .int(7) && big.getLast("F007") == .int(-7))
+        #expect(big.get("None") == nil && big.getLast("None") == nil)
+        // Replacing the fields rebuilds the index.
+        var changed = big
+        changed.fields = fields.reversed()
+        #expect(changed.get("F007") == .int(-7) && changed.getLast("F007") == .int(7))
+    }
+
     @Test func aDeclaredSizeSmallerThanTheDataIsRejectedNotTruncated() throws {
         let big = [UInt8](repeating: 7, count: 1 << 20)
         for method in [Synth.Method.zlib, .zstd] {

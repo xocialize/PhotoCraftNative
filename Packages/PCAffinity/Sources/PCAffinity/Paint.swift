@@ -85,6 +85,8 @@ extension Affinity {
     enum PaintReader {
         /// Gradient stops per gradient.
         static let maxStops = 1024
+        /// Dash and gap lengths per stroke; Affinity's editor offers three pairs (`MAX_DASHES`).
+        static let maxDashes = 64
         /// Spot colours refer to their equivalents; a chain longer than this (or one that loops back
         /// to itself, which photocraft would follow until the stack overflows) is not followed.
         static let maxColorDepth = 8
@@ -216,6 +218,13 @@ extension Affinity {
         }
 
         static func current(_ r: Reader, _ id: ObjID, _ list: Tag, _ index: Tag) -> ObjID? {
+            // Every raw slot, null ones included, is charged before the list is walked: a shared
+            // layer's lists are read again for each occurrence. A list beyond the document's work
+            // budget reads as empty (photocraft #10966).
+            do { try r.chargeSlots(r.arrayLength(id, list)) } catch {
+                r.warn("fill and stroke lists beyond the document work budget (left empty)")
+                return nil
+            }
             let items = r.s.objs(id, list)
             let i = r.s.int(id, index).flatMap { Int(exactly: $0) }.flatMap { $0 >= 0 ? $0 : nil } ?? 0
             return items.indices.contains(i) ? items[i] : items.first
@@ -295,7 +304,13 @@ extension Affinity {
             default: align = .center
             }
             var dash: (lengths: [Double], phase: Double)?
-            if case .array(let a)? = s.field(lsty, "Patn"), byte(10) == 2 || !a.isEmpty {
+            // Each occurrence of a shared style keeps its own scaled copy: long patterns are refused
+            // before they are scanned or copied, and the copies are charged like other shared slots.
+            if case .array(let a)? = s.field(lsty, "Patn"), a.count > maxDashes {
+                r.warn("dash patterns longer than 64 entries (imported as solid strokes)")
+            } else if case .array(let a)? = s.field(lsty, "Patn"), (try? r.chargeSlots(a.count)) == nil {
+                r.warn("dash patterns beyond the document work budget (imported as solid strokes)")
+            } else if case .array(let a)? = s.field(lsty, "Patn"), byte(10) == 2 || !a.isEmpty {
                 var v: [Double] = a.compactMap { if case .float(let f) = $0 { f } else { nil } }
                 while v.count >= 2, v[v.count - 1] == 0, v[v.count - 2] == 0 { v.removeLast(2) }
                 let valid = !v.isEmpty && v.allSatisfy { $0.isFinite && $0 >= 0 } && v.contains { $0 > 0 }

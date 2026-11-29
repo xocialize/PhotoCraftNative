@@ -20,6 +20,8 @@ extension Affinity {
     static let maxEntries = 1 << 22
     /// Bytes of entry names the allocation tables may name (photocraft #9257 `MAX_NAME_BYTES`).
     static let maxEntryNameBytes = 32 << 20
+    /// File and directory records parsed across every allocation table (`MAX_TABLE_RECORDS`).
+    static let maxTableRecords = 1 << 25
 
     /// Decompression budget for one import. Every entry declares its size, which is checked against
     /// these limits before anything is allocated, and the decoded length must match it exactly.
@@ -112,6 +114,7 @@ extension Affinity {
             var latest: [UInt32: (date: UInt64, record: Entry?)] = [:]
             var names: [UInt32: String] = [:]
             var nameBytes = 0
+            var recordsLeft = Affinity.maxTableRecords
             var seen = Set<UInt64>()
             var next = header.fatOffset
             var tables = 0
@@ -134,6 +137,12 @@ extension Affinity {
                 let files = try c.u32()
                 _ = try c.take(8)
                 let dirs = try c.u16()
+                // The declared records are charged before they are walked: tables may start
+                // inside one another and share a long suffix, so the per-table counts do not
+                // bound the work (photocraft #10966).
+                let declared = Int(files) + Int(dirs)
+                guard declared <= recordsLeft else { throw .limit("too many allocation records") }
+                recordsLeft -= declared
                 _ = try c.take(1)
                 for _ in 0..<files {
                     let id = try c.u32()

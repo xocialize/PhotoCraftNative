@@ -15,7 +15,7 @@ extension Affinity {
 
         /// The last value of a tag: a shape changed from one kind to another keeps a stale first block.
         static func last(_ r: Reader, _ id: ObjID, _ tag: Tag) -> Value? {
-            r.s.object(id)?.fields.last { $0.tag == tag }?.value
+            r.s.object(id)?.getLast(tag)
         }
 
         static func num(_ r: Reader, _ id: ObjID, _ tag: Tag) -> Double? {
@@ -62,7 +62,9 @@ extension Affinity {
                 var radius: Double?
                 if case .floats(let v)? = last(r, shape, "ShCR"), let f = v.first, f.isFinite, f > 0 { radius = f }
                 if rounded, let f = radius {
-                    if case .array(let types)? = last(r, shape, "CTyp"),
+                    // Only the four corners are read: a longer array is not scanned for every
+                    // occurrence of a shared shape.
+                    if case .array(let all)? = last(r, shape, "CTyp"), case let types = all.prefix(4),
                        types.contains(where: { if case .enumeration(id: 0, _) = $0 { false } else if case .enumeration(id: 4, _) = $0 { false } else { true } }) {
                         r.warn("rectangles with straight, concave or other corner types (imported with round corners)")
                     }

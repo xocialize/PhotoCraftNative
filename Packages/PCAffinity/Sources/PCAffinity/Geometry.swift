@@ -93,7 +93,9 @@ extension Affinity {
                 guard case .array(let records)? = fields.next() else { return nil }
                 // A shared curve is decoded again for each occurrence, and records that only move
                 // handles add no points: charged across the document before they are decoded.
-                if !r.chargeOutlineRecords(records.count) { return nil }
+                // The subpath itself is charged as well: an empty one adds no records or points, but
+                // a shared curve full of them is still walked for every occurrence.
+                if !r.chargeOutlineRecords(records.count + 1) { return nil }
                 seen += records.count
                 if seen > maxNodes {
                     r.warn("curves with more than four million nodes")

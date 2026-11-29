@@ -181,6 +181,8 @@ extension Affinity {
             // The scan below runs for every occurrence of a shared bitmap, whatever it produces.
             let grid = tw.multipliedReportingOverflow(by: th)
             try r.chargeSlots(Swift.min(states.count, grid.overflow ? Int.max : grid.partialValue))
+            // Every tile slot (null or not) is charged, so a shared bitmap's index is not rescanned for free.
+            try r.chargeSlots(r.arrayLength(bitmap, tag("Idx", c)))
             let tiles = s.objs(bitmap, tag("Idx", c))
             let row = Int(w) * bps
             var out = [UInt8](repeating: 0, count: row * Int(h))

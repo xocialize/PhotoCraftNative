@@ -88,17 +88,49 @@ extension Affinity {
         /// Class chain, most derived first (`ShpN`, `VNod`, `Node`).
         public var chain: [Tag]
         /// Fields in stream order; positional fields have tag 0.
-        public var fields: [Field]
+        public var fields: [Field] { didSet { index = Object.buildIndex(fields) } }
+        /// For objects with more than `scan` fields: each tag's first and last occurrence, so `get`
+        /// and `getLast` do not rescan the fields. A shared object can be referenced by many
+        /// layers, and each reference used to scan all of its fields, which multiplied into work
+        /// far beyond the file's size (photocraft #10966). Smaller objects have no index.
+        private var index: [Tag: Occurrence] = [:]
+
+        struct Occurrence: Hashable, Sendable {
+            var first: Int32
+            var last: Int32
+        }
+
+        /// Objects with at most this many fields are scanned.
+        static let scan = 16
+
+        static func buildIndex(_ fields: [Field]) -> [Tag: Occurrence] {
+            guard fields.count > scan else { return [:] }
+            var index: [Tag: Occurrence] = [:]
+            // Positional fields share tag 0 and are not looked up by tag.
+            for (i, f) in fields.enumerated() where f.tag != Tag(0) {
+                if index[f.tag] == nil { index[f.tag] = Occurrence(first: Int32(i), last: Int32(i)) } else { index[f.tag]!.last = Int32(i) }
+            }
+            return index
+        }
 
         public init(classTag: Tag, kind: Kind, chain: [Tag], fields: [Field]) {
             self.classTag = classTag
             self.kind = kind
             self.chain = chain
             self.fields = fields
+            index = Object.buildIndex(fields)
         }
 
         public func get(_ tag: Tag) -> Value? {
-            fields.first { $0.tag == tag }?.value
+            if fields.count <= Object.scan || tag == Tag(0) { return fields.first { $0.tag == tag }?.value }
+            return index[tag].map { fields[Int($0.first)].value }
+        }
+
+        /// The last field with `tag`, for objects that may repeat a tag (a shape changed from one
+        /// kind to another keeps a stale first block).
+        public func getLast(_ tag: Tag) -> Value? {
+            if fields.count <= Object.scan || tag == Tag(0) { return fields.last { $0.tag == tag }?.value }
+            return index[tag].map { fields[Int($0.last)].value }
         }
     }
 
