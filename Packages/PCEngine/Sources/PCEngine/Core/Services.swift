@@ -85,11 +85,24 @@ public struct DeniedFileSystem: FileSystemService {
     public var readsDocumentPaths: Bool { false }
 }
 
-/// The system clipboard (photocraft's Export Clipboard preference); the session keeps its own
-/// pixel clipboard either way.
+/// The system clipboard; the session keeps its own pixel clipboard either way. With one in `EngineServices`, Copy, Cut
+/// and Copy Merged put their pixels on it (photocraft's Export Clipboard preference), and Paste, Paste in Place and New
+/// from Clipboard take an image another app put there (`Commands/SystemClipboard.swift`). It is read only by those
+/// three commands, and never by a session with a command gate.
 public protocol ClipboardService: Sendable {
-    func writeImage(png: Data)
-    func readImage() -> Data?
+    /// Puts a PNG on the system clipboard. Throws when it could not: the session then knows its copy did not go out.
+    func writeImage(png: Data) throws
+    /// The image on the system clipboard, in any still format `ImageCodecs` reads (PNG, TIFF, …); nil when it holds
+    /// none. Throws when the clipboard could not be read, which says nothing about what it holds.
+    func readImage() throws -> Data?
+    /// A number that changes whenever the clipboard's contents do (`NSPasteboard.changeCount`), read right after a
+    /// write and right before a read; nil when the system has none. With it the session recognises its own image
+    /// without reading it back. Without it, it compares the pixels, which an app that re-encodes them can change.
+    var changeCount: Int? { get }
+}
+
+extension ClipboardService {
+    public var changeCount: Int? { nil }
 }
 
 /// Everything injected into a session.

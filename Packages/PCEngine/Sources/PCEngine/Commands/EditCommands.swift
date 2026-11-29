@@ -143,7 +143,8 @@ enum EditCommands: CommandModule {
     }
 
     /// Paste and New from Clipboard need only a clipboard: with no document open, they make one.
-    static let hasClipOnly: CommandEnabled = { s, _ in clipboard(s) == nil ? "the clipboard is empty" : nil }
+    /// A clipboard service counts as one: what it holds is found out by the paste itself.
+    static let hasClipOnly: CommandEnabled = { s, _ in hasClipOrService(s) ? nil : "the clipboard is empty" }
 
     /// Cut and Layer via Cut edit the pixels, so they need a pixel layer.
     static let hasPixels: CommandEnabled = { s, _ in
@@ -176,7 +177,7 @@ enum EditCommands: CommandModule {
 
     static let hasClip: CommandEnabled = { s, p in
         if let e = Pre.hasDoc(s, p) { return e }
-        return clipboard(s) == nil ? "the clipboard is empty" : nil
+        return hasClipOrService(s) ? nil : "the clipboard is empty"
     }
 
     static func activeId(_ s: Session) throws -> LayerId {
@@ -851,31 +852,45 @@ enum EditCommands: CommandModule {
             guard let doc = s.active?.doc else { throw EngineError.noDocument }
             try LayerOps.checkPixelsUnlocked(doc, id)
             // A targeted colour channel cuts that channel only (#2698).
-            if let k = pasteColorTarget(s, p) { return try channelCut(s, id, k) }
+            if let k = pasteColorTarget(s, p) {
+                let r = try channelCut(s, id, k)
+                exportSystemClipboard(s)
+                return r
+            }
             let r = try copy(s, merged: false)
             let bg = s.tools.background
             try s.edit("Cut Pixels") { doc, _ in try clearSelected(&doc, id, bg) }
+            exportSystemClipboard(s)
             return r
         })
         r.add(CommandSpec("edit.copy", "Copy", menu: ["Edit"], shortcut: "Cmd+C",
                           params: ##"{"target":"mask"? = the targeted mask, copied as grayscale (#2928)} (a targeted colour or alpha channel copies that channel, as grayscale)"##,
                           module: m, enabled: canCopy) { s, p in
-            if LayerOps.isMaskTarget(p) { return try copyMask(s) }
-            if let r = try channelCopy(s) { return r }
-            return try copy(s, merged: false)
+            let r = try LayerOps.isMaskTarget(p) ? copyMask(s) : channelCopy(s) ?? copy(s, merged: false)
+            exportSystemClipboard(s)
+            return r
         })
         r.add(CommandSpec("edit.copyMerged", "Copy Merged", menu: ["Edit"], shortcut: "Cmd+Shift+C", module: m, enabled: Pre.hasDoc) { s, _ in
-            try copy(s, merged: true)
+            let r = try copy(s, merged: true)
+            exportSystemClipboard(s)
+            return r
         })
         r.add(CommandSpec("edit.paste", "Paste", menu: ["Edit"], shortcut: "Cmd+V",
                           params: #"{"center":[x,y]? (view centre; default keeps the position when it overlaps the canvas),"# + pasteTarget + "} (with no document open: a new document from the clipboard)",
-                          module: m, enabled: hasClipOnly) { s, p in try paste(s, p, inPlace: false) })
+                          module: m, enabled: hasClipOnly) { s, p in
+            if let nothing = try beforePaste(s) { return nothing }
+            return try paste(s, centringExternal(s, p), inPlace: false)
+        })
         r.add(CommandSpec("file.newFromClipboard", "New from Clipboard", menu: ["File"],
                           params: "{} (a new document the size of the clipboard image, holding it as one layer)", module: m, enabled: hasClipOnly) { s, _ in
-            try newFromClipboard(s)
+            if let nothing = try beforePaste(s) { return nothing }
+            return try newFromClipboard(s)
         })
         r.add(CommandSpec("edit.pasteSpecial.pasteInPlace", "Paste in Place", menu: ["Edit", "Paste Special"], shortcut: "Cmd+Shift+V",
-                          params: "{" + pasteTarget + "}", module: m, enabled: hasClip) { s, p in try paste(s, p, inPlace: true) })
+                          params: "{" + pasteTarget + "}", module: m, enabled: hasClip) { s, p in
+            if let nothing = try beforePaste(s) { return nothing }
+            return try paste(s, p, inPlace: true)
+        })
         r.add(CommandSpec("layer.new.layerViaCopy", "Layer via Copy", menu: ["Layer", "New"], shortcut: "Cmd+J", module: m, enabled: Pre.hasDoc) { s, _ in
             try layerVia(s, cut: false)
         })

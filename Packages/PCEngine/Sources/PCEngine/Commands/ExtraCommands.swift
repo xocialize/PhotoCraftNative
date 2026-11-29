@@ -464,7 +464,7 @@ enum ExtraCommands: CommandModule {
         }
         let key = stepKey(s, "pasteInto")
         params = params.setting("coalesce", .string(key)).setting("target", "pixels")
-        let r = try s.execute("edit.paste", params)
+        let r = try EditCommands.asInnerPaste(s) { try s.execute("edit.paste", params) }
         let id = try s.layerParam(.null)
         try s.execute("layer.layerMask.revealAll", ["layer": .id(id), "coalesce": .string(key)])
         try coalescing(s, key) {
