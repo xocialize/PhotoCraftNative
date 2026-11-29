@@ -311,6 +311,21 @@ enum ShapeSplit {
     static func fitStroke(fill: Surface, stroke: inout Surface, cache: Surface, canvas: PixelRect) {
         let r = ContentBounds.of(cache).union(ContentBounds.of(stroke)).intersect(canvas)
         if r.isEmpty { return }
+        // Tiles none of the three reaches read as the defaults; with transparent defaults the fit
+        // leaves the stroke's default there, so only the union of their stored tiles is fitted
+        // (two sparse regions on a 300k×300k document would otherwise be read densely). A
+        // non-transparent default is everywhere, so the whole rectangle is walked
+        // (photocraft #8949).
+        let bare = [fill, stroke, cache].allSatisfy { $0.defaultPixelValue.allSatisfy { $0 == 0 } }
+        let tiles = bare ? Array(Set(fill.tileCoords).union(stroke.tileCoords).union(cache.tileCoords)).sorted() : r.tiles
+        for t in tiles {
+            let part = t.rect.intersect(r)
+            if !part.isEmpty { fitStroke(fill: fill, stroke: &stroke, cache: cache, over: part) }
+        }
+    }
+
+    /// `fitStroke` over one rectangle.
+    static func fitStroke(fill: Surface, stroke: inout Surface, cache: Surface, over r: PixelRect) {
         let f = fill.readRGBA(r), s = stroke.readRGBA(r), c = cache.readRGBA(r)
         let float = stroke.format.sample == .f32
         var out = [Float](repeating: 0, count: r.area * 4)

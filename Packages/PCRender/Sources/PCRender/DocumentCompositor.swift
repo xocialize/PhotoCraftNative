@@ -71,6 +71,9 @@ public final class DocumentCompositor: @unchecked Sendable {
         }
     }
 
+    /// Most pixels one render may cover (photocraft `MAX_RENDER_PIXELS`).
+    public static let maxRenderPixels: UInt64 = 1 << 30
+
     /// The composite of `doc` over `region` (straight-alpha RGBA).
     public func render(_ doc: Document, region: PixelRect) throws -> RGBABuffer {
         if region.isEmpty { return RGBABuffer(transparent: region) }
@@ -93,6 +96,11 @@ public final class DocumentCompositor: @unchecked Sendable {
 
     /// Runs `p` (and its black plane) on `backend`, the results in the plan's own space.
     public func runNative(_ p: DocumentPlan, backend: Backend) throws -> NativeResult {
+        // One render is one buffer of the region: past the limit it is refused, not allocated
+        // (photocraft `MAX_RENDER_PIXELS`). Larger areas go through `renderBands`.
+        if UInt64(max(p.region.width, 0)) * UInt64(max(p.region.height, 0)) > Self.maxRenderPixels {
+            throw RenderLimitError.tooLarge(width: p.region.width, height: p.region.height)
+        }
         func one(_ plan: RenderPlan, _ source: DocumentRenderSource) throws -> RGBABuffer {
             if backend != .cpu, let metal, metal.unsupportedReason(plan) == nil {
                 do { return try metal.renderBuffer(plan, region: p.region, source: source) } catch MetalCompositorError.unsupported {
@@ -482,5 +490,16 @@ public enum CompositeOracle {
         let n = got.px.count
         return OracleComparison(name: c.name, backend: backend, pixels: n, maxLevels: maxD, meanLevels: n == 0 ? 0 : Float(sum / Double(n * 4)),
                                 pixelsOff: off, toleranceLevels: toleranceLevels, misses: p.misses)
+    }
+}
+
+/// A render the compositor refuses for its size.
+public enum RenderLimitError: Error, Equatable, CustomStringConvertible {
+    case tooLarge(width: Int, height: Int)
+
+    public var description: String {
+        switch self {
+        case let .tooLarge(w, h): "a \(w)×\(h) area is too large to render in one piece"
+        }
     }
 }

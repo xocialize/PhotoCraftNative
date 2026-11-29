@@ -286,6 +286,20 @@ import Testing
         #expect(!DeniedFileSystem().readsDocumentPaths && LocalFileSystem().readsDocumentPaths)
     }
 
+    /// photocraft `mixing_sparse_surfaces_far_apart_does_not_build_their_union` (#8949): 10¹⁰ px
+    /// between two single pixels would be 160 GB of floats read densely.
+    @Test(.timeLimit(.minutes(1))) func mixingSparseSurfacesFarApartDoesNotBuildTheirUnion() {
+        let fmt = PixelFormat(mode: .rgb, sample: .f32, alpha: true)
+        var base = Surface(format: fmt), filtered = Surface(format: fmt)
+        base.fill(PixelRect(x0: 0, y0: 0, x1: 1, y1: 1), with: [0.2, 0.4, 0.6, 1])
+        let far = PixelRect(x0: 100_000, y0: 100_000, x1: 100_001, y1: 100_001)
+        filtered.fill(far, with: [1, 0, 0, 1])
+        let mixed = SmartCommands.maskMix(base, filtered, LayerMask(surface: Surface(format: .gray8, defaultPixel: [1])))
+        #expect(mixed.readRegion(far) == [1, 0, 0, 1])
+        // The base's pixel is gone where the filtered result is clear, as in one dense pass.
+        #expect(mixed.readRegion(PixelRect(x0: 0, y0: 0, x1: 1, y1: 1))[3] == 0)
+    }
+
     /// photocraft `a_path_that_only_starts_with_color_settings_is_not_in_that_section`: the port
     /// validates every path against the defaults' shape, so these were never in the section.
     @Test func aPathThatOnlyStartsWithColorSettingsIsNotInThatSection() throws {

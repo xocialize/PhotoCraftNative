@@ -442,6 +442,13 @@ final class PlanEmitter {
         }
     }
 
+    /// Blend If groups inside one another whose own colour is still planned separately.
+    static let maxBlendIfGroupDepth = 2
+    /// Most bytes one layer's effect maps and source may take to build, whatever the cache budget.
+    static let maxFxBuildBytes: UInt64 = 4 << 30
+    /// Blend If groups being planned for their own colour.
+    var blendIfGroups = 0
+
     // MARK: Layers
 
     /// `composite_layer`.
@@ -466,9 +473,19 @@ final class PlanEmitter {
     /// colours, or on the result for adjustment layers).
     func finishLayer(_ l: Layer, _ w: SIMD3<Float>?, _ bi: Bool) {
         var hasOwn = false
-        if bi, renderContent(l) {
-            ops.append(.swap)
-            hasOwn = true
+        // A group's own colour plans its children again, which doubles the plan at every level of
+        // Blend If groups inside one another. Past `maxBlendIfGroupDepth` a group is judged by its
+        // result, as adjustment layers are, so nesting costs polynomial work (photocraft #8949).
+        var isGroup = false
+        if case .group = l.content { isGroup = true }
+        if bi, !(isGroup && blendIfGroups >= Self.maxBlendIfGroupDepth) {
+            if isGroup { blendIfGroups += 1 }
+            let own = renderContent(l)
+            if isGroup { blendIfGroups -= 1 }
+            if own {
+                ops.append(.swap)
+                hasOwn = true
+            }
         }
         ops.append(.finishLayer(FinishLayer(channels: w, blendIf: bi ? l.blendIf : nil, hasOwn: hasOwn)))
     }
@@ -594,7 +611,13 @@ final class PlanEmitter {
     /// The EffectsSpec of `src` (an `effects_source` layer).
     func effectsSpec(_ src: Layer, split: (fill: LeafID, stroke: LeafID, mask: MaskSpec?)?) -> EffectsSpec {
         let m = LayerGeometry.margin(src)
-        let region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
+        var region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
+        // Non-local effects keep their whole source region, which a few distant pixels stretch
+        // over the canvas: past the cap the effects are left out instead of allocating it
+        // (photocraft #8949 `MAX_FX_BUILD_BYTES`).
+        let (px, o1) = UInt64(max(region.width, 0)).multipliedReportingOverflow(by: UInt64(max(region.height, 0)))
+        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(src.effects.items.count + 1) * 4)
+        if o1 || o2 || bytes > Self.maxFxBuildBytes { region = .empty }
         let bounds = LayerGeometry.paintBounds(src) ?? LayerGeometry.layerBounds(src, canvas: canvas, pixels: pixels)
         var isShape = false
         if case .shape = src.content { isShape = true }

@@ -284,6 +284,19 @@ extension SmartCommands {
         var out = filtered
         if area.isEmpty { return out }
         let n = fmt.channels
+        // Tile by tile: the union of two sparse surfaces far apart is a rectangle of mostly
+        // nothing, and pixels in tiles neither surface has stay as they are (photocraft #8949).
+        // Where the defaults differ in a format without alpha, every tile of the span counts.
+        let whole = area
+        let tiles: [TileCoord]
+        if fmt.alpha || base.defaultPixelValue == filtered.defaultPixelValue {
+            tiles = Array(Set(base.tileCoords).union(filtered.tileCoords)).sorted()
+        } else {
+            tiles = whole.tiles
+        }
+        for t in tiles {
+        let area = t.rect.intersect(whole)
+        if area.isEmpty { continue }
         let b = base.readRegion(area), f = filtered.readRegion(area)
         var k: [Float] = []
         mask.values(area, into: &k)
@@ -305,6 +318,7 @@ extension SmartCommands {
             }
         }
         out.writeRegion(area, o)
+        }
         out.prune()
         return out
     }
