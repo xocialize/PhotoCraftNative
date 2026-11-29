@@ -16,17 +16,32 @@ enum DeepStack {
     static func run<T>(depth: Int, _ body: () -> T) -> T {
         if depth <= inlineDepth { return body() }
         return withoutActuallyEscaping(body) { body in
-            nonisolated(unsafe) var result: T?
-            nonisolated(unsafe) let work = body
-            let done = DispatchSemaphore(value: 0)
-            let thread = Thread {
-                result = work()
-                done.signal()
+            var result: T?
+            // The thread is joined before this returns, and the box is released here, so nothing
+            // holds the closure afterwards (a `Thread` keeps its block until some time after it
+            // signals, which trips the non-escaping check now and then).
+            let box = Box { result = body() }
+            var attr = pthread_attr_t()
+            pthread_attr_init(&attr)
+            pthread_attr_setstacksize(&attr, stackSize)
+            defer { pthread_attr_destroy(&attr) }
+            var thread: pthread_t?
+            let started = pthread_create(&thread, &attr, { ctx in
+                Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue().work()
+                return nil
+            }, Unmanaged.passUnretained(box).toOpaque())
+            if started == 0, let thread {
+                pthread_join(thread, nil)
+            } else {
+                // No thread to be had: the caller's stack is all there is.
+                box.work()
             }
-            thread.stackSize = stackSize
-            thread.start()
-            done.wait()
-            return result!
+            return withExtendedLifetime(box) { result! }
         }
+    }
+
+    private final class Box {
+        let work: () -> Void
+        init(_ work: @escaping () -> Void) { self.work = work }
     }
 }

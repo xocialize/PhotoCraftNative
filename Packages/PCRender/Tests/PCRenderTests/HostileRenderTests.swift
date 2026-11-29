@@ -104,4 +104,13 @@ import Testing
         let b = DT.render(d)
         #expect(DT.close4(b.get(1, 1), SIMD4(1, 0, 0, 1)), "\(b.get(1, 1))")
     }
+
+    /// The large-stack thread is joined before its work closure is let go. An earlier helper, built
+    /// on `Thread`, tripped the runtime's non-escaping check once in a full suite run; this loop
+    /// did not reproduce that with it, so it guards the helper's results, not that race.
+    @Test func theLargeStackThreadNeverOutlivesItsCall() {
+        var total = 0
+        for i in 0 ..< 3000 { total += DeepStack.run(depth: DeepStack.inlineDepth + 1) { i & 1 } }
+        #expect(total == 1500)
+    }
 }
