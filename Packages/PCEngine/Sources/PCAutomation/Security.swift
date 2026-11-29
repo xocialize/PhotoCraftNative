@@ -88,10 +88,25 @@ public enum ControlSecurity {
     }
 
     static func readTokenFile(_ path: String) throws -> String {
-        let text: String
-        do { text = try String(contentsOfFile: path, encoding: .utf8) } catch {
-            throw TokenFileMissing(path: path, message: AutomationError.io("\(path): \(Self.ioMessage(error))"))
+        // What was opened is checked, not the name: an existing control-token file must be a regular
+        // file no other local account can read. A freshly created one is 0600 (`createTokenFile`); one
+        // the operator supplies is refused when group or others can read it, not trusted as the
+        // control credential (photocraft #5459).
+        let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        if fd < 0 { throw TokenFileMissing(path: path, message: AutomationError.io("\(path): \(OSFailure.current)")) }
+        defer { Darwin.close(fd) }
+        var st = stat()
+        if fstat(fd, &st) != 0 { throw AutomationError.io("\(path): \(OSFailure.current)") }
+        if st.st_mode & S_IFMT != S_IFREG { throw AutomationError.io("\(path): control token file is not a regular file") }
+        if st.st_mode & 0o077 != 0 {
+            throw AutomationError.io(
+                "\(path): control token file is readable by group or others (mode \(String(st.st_mode & 0o777, radix: 8))); restrict it to its owner (e.g. chmod 600)")
         }
+        // A token is 64 characters: anything much longer is not one.
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        let n = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        if n < 0 { throw AutomationError.io("\(path): \(OSFailure.current)") }
+        let text = String(decoding: bytes[..<n], as: UTF8.self)
         let token = text.trimmingCharacters(in: .whitespacesAndNewlines)
         try validateToken(token)
         return token

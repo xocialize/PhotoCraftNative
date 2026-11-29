@@ -59,6 +59,34 @@ import Testing
         #expect(ControlSecurity.repeatAuthReply("{not json") == nil)
     }
 
+    /// photocraft `an_existing_token_file_must_be_owner_only` (#5459).
+    @Test(.timeLimit(.minutes(1))) func anExistingTokenFileMustBeOwnerOnly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pc-token-perm-\(ProcessInfo.processInfo.processIdentifier)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("token.txt").path
+        let token = String(repeating: "0123456789abcdef", count: 4)
+        try Data(token.utf8).write(to: URL(fileURLWithPath: path))
+        // A group- or world-readable token is refused, for the server and for a client, and is not replaced.
+        for mode in [0o644, 0o640, 0o604] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path)
+            #expect(throws: EngineError.self, "mode \(String(mode, radix: 8))") { try ControlSecurity.readTokenFile(path) }
+            #expect(throws: EngineError.self) { try ControlSecurity.serverToken(supplied: nil, tokenFile: path) }
+            #expect(throws: EngineError.self) { try ControlSecurity.clientToken(supplied: nil, tokenFile: path) }
+        }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == token, "the refused file is left as it was")
+        // Owner-only is opened, read and validated.
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        #expect(try ControlSecurity.readTokenFile(path) == token)
+        #expect(try ControlSecurity.serverToken(supplied: nil, tokenFile: path) == token)
+        // A directory or a device is not a token file, and a FIFO does not block the open.
+        #expect(throws: (any Error).self) { try ControlSecurity.readTokenFile(dir.path) }
+        #expect(throws: (any Error).self) { try ControlSecurity.readTokenFile("/dev/zero") }
+        let fifo = dir.appendingPathComponent("fifo").path
+        #expect(mkfifo(fifo, 0o600) == 0)
+        #expect(throws: (any Error).self) { try ControlSecurity.readTokenFile(fifo) }
+    }
+
     @Test func tokenFileRoundTripsBetweenServerAndClient() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("photocraft-control-token-\(getpid())-\(try ControlSecurity.generateToken()).txt").path
         let server = try ControlSecurity.serverToken(supplied: nil, tokenFile: path)
