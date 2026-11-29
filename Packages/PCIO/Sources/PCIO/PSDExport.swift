@@ -89,6 +89,9 @@ public enum PSDExport {
     /// How deep embedded documents are exported inside each other before a smart object is
     /// written as pixels instead.
     static let maxNesting = 8
+    /// Most bytes of one layer's interleaved samples the exporter gathers. The interleaved bytes
+    /// and the channel planes made from them are alive together, so the peak is about twice this.
+    static let maxLayerGatherBytes: UInt64 = 1 << 30
     static let linkKeys: [FourCC] = ["lnk2", "lnk3", "lnkD", "lnkE"]
     static let fxKeys: [FourCC] = ["FEid", "FXid"]
 
@@ -921,6 +924,15 @@ struct Exporter {
         let s = inFormat(s0, fmt, name)
         let r = s.contentBounds
         if r.isEmpty { return (.zero, emptyChannels()) }
+        // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
+        // nothing, gathered and then copied again. Past the cap the layer is saved empty, said so
+        // (photocraft #8955 `MAX_LAYER_GATHER_BYTES`).
+        let (px, o1) = UInt64(r.width).multipliedReportingOverflow(by: UInt64(r.height))
+        let (dense, o2) = px.multipliedReportingOverflow(by: UInt64(s.format.bytesPerPixel))
+        if o1 || o2 || dense > PSDExport.maxLayerGatherBytes {
+            warnings.append("layer \"\(name)\" spans \(r.width)×\(r.height) px, too large to write: saved without its pixels")
+            return (.zero, emptyChannels())
+        }
         var bytes = s.readInterleaved(r)
         if fmt.mode == .lab, fmt.sample == .u16 { PSDPixels.lab16Chroma(&bytes, cc + 1, toDoc: false) }
         var invert = [Bool](repeating: cmyk, count: cc)

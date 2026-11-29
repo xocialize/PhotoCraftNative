@@ -34,6 +34,18 @@ public enum OpenRaster {
     static let maxNodes = 8192
     static let maxStackXML = 16 << 20
     static let maxEntry = 512 << 20
+    /// Most bytes of straight RGBA floats one layer may take while it is written. A layer is one
+    /// PNG of its content's bounding box, so a few pixels far apart make a box of mostly nothing;
+    /// that is refused rather than allocated (photocraft #8955 `MAX_EXPORT_LAYER_BYTES`).
+    static let maxExportLayerBytes: UInt64 = 3 * UInt64(maxEntry) / 2
+
+    static func admitLayer(_ rect: PixelRect) throws {
+        let (px, o1) = UInt64(max(rect.width, 0)).multipliedReportingOverflow(by: UInt64(max(rect.height, 0)))
+        let (bytes, o2) = px.multipliedReportingOverflow(by: 16)
+        if o1 || o2 || bytes > maxExportLayerBytes {
+            throw PCIOError.unsupported("a \(rect.width)×\(rect.height) layer is too large to save to OpenRaster")
+        }
+    }
     static let thumbnailSide = 256
 
     static func invalid(_ message: String) -> PCIOError { .format("OpenRaster", message) }
@@ -563,6 +575,7 @@ public enum OpenRaster {
             var buf: [Float]
             if case .raster(let s) = layer.content {
                 rect = s.contentBounds
+                try OpenRaster.admitLayer(rect)
                 buf = OpenRaster.rgbaFloats(s, rect)
             } else {
                 var solo = layer
@@ -576,6 +589,7 @@ public enum OpenRaster {
                 var soloDoc = doc
                 soloDoc.layers = [solo]
                 rect = canvas
+                try OpenRaster.admitLayer(rect)
                 warnings.layer(layer.name, "\(layer.content.kindName.lowercased()) layers are saved to OpenRaster as pixels")
                 buf = try OpenRaster.compositeRGBA(compositor, soloDoc, rect)
             }

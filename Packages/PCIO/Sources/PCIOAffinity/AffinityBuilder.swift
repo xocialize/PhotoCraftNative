@@ -379,7 +379,19 @@ final class AffinityBuilder {
                                  dashOffset: s.dash.map { Float($0.phase / unit) } ?? 0)
         }
         var sh = ShapeLayer(path: path, fill: fill, stroke: stroke, live: nil, cache: nil, psdRaw: nil)
-        sh.cache = renderer?.renderShape(sh, format: format, canvas: canvas)
+        // The pixel cache is optional (the shape renders from its path without it), so the area it
+        // would cover is charged to the import's pixel budget, and it goes without when that is
+        // spent: geometry across a 300,000 px canvas would otherwise be rasterized for every shape
+        // (photocraft #8955).
+        let reach = Int32(clamping: Int((sh.stroke?.width ?? -1).rounded(.up)) + 1)
+        let area = frame.inflated(by: sh.stroke == nil ? 0 : reach).intersect(canvas)
+        let (px, o1) = UInt64(max(area.width, 0)).multipliedReportingOverflow(by: UInt64(max(area.height, 0)))
+        let (cost, o2) = px.multipliedReportingOverflow(by: UInt64(format.bytesPerPixel))
+        if !o1, !o2, charge(cost) {
+            sh.cache = renderer?.renderShape(sh, format: format, canvas: canvas)
+        } else {
+            warn("shapes covering more pixels than the import's memory allows were left without a pixel cache")
+        }
         return sh
     }
 

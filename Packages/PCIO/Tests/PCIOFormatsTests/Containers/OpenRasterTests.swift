@@ -396,6 +396,20 @@ struct OpenRasterTests {
         #expect(!OpenRaster.isORA(bytes))
     }
 
+    /// photocraft #8955: a layer is one PNG of its content's bounding box, so two pixels far apart
+    /// make a box of mostly nothing; it is refused rather than allocated.
+    @Test(.timeLimit(.minutes(1))) func aLayerSpanningAHugeSparseBoxIsRefused() {
+        var d = Self.doc(.u8)
+        var s = Surface(format: d.pixelFormat)
+        s.fill(PixelRect(x0: 0, y0: 0, x1: 2, y1: 2), with: [1, 0, 0, 1])
+        s.fill(PixelRect(x0: 200_000, y0: 200_000, x1: 200_002, y1: 200_002), with: [1, 0, 0, 1])
+        d.layers = [Layer.raster("far", surface: s)]
+        let e = Kit.error { try OpenRaster.export(d, compositor: Kit.Compositor(), codec: Kit.RawCodec()) }
+        #expect("\(String(describing: e))".contains("too large to save to OpenRaster"), "\(String(describing: e))")
+        // A layer of ordinary size is admitted.
+        #expect(throws: Never.self) { try OpenRaster.admitLayer(PixelRect(x0: 0, y0: 0, x1: 4000, y1: 3000)) }
+    }
+
     @Test func exportedFilesReopenAsEditableSources() throws {
         let out = try OpenRaster.export(Self.doc(.u8), compositor: Kit.Compositor(), codec: Kit.RawCodec())
         #expect(OpenRaster.isORA(out.bytes))

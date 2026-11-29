@@ -228,6 +228,8 @@ struct Importer {
     var txt2: PSDEngineData?
     /// Smart-filter caches from the global `FEid`/`FXid` blocks (filter masks, by placed id).
     var filterEffects: [PSDFilterEffectsItem] = []
+    /// Filter masks already decoded, by placed id.
+    var filterMasks: [String: LayerMask?] = [:]
     /// Placed layers naming the same source share editable contents, not their placement.
     var smartContents: [String: SmartContentsId] = [:]
     var done = 0
@@ -304,13 +306,19 @@ struct Importer {
 
     /// The filter mask of the smart object whose `placed` id is `placed`, from the `FEid` cache.
     mutating func filterMask(_ placed: String, _ stack: SmartMap.FilterStack, _ name: String) -> LayerMask? {
+        // Every layer of a source reads the same item, and a surface clones by sharing its tiles:
+        // decoded once for the import (photocraft #8955).
+        if let done = filterMasks[placed] { return done }
         guard let item = filterEffects.first(where: { $0.id == placed }) else { return nil }
+        let mask: LayerMask?
         do {
-            return try SmartMap.maskFromItem(item, maskFmt.sample, stack)
+            mask = try SmartMap.maskFromItem(item, maskFmt.sample, stack)
         } catch {
             warn("layer \"\(name)\": \(error); the filter mask was ignored")
-            return nil
+            mask = nil
         }
+        filterMasks[placed] = .some(mask)
+        return mask
     }
 
     mutating func applyCommon(_ l: inout Layer, _ rec: PSDLayerRecord, blendOverride: PSDBlendMode?) {

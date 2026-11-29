@@ -98,4 +98,17 @@ import Testing
         try Data([1, 2, 3]).write(to: file)
         #expect(try FileRead.readFile(file) == [1, 2, 3])
     }
+
+    /// photocraft #8955: a PSD layer record is one dense rectangle, so a layer of two pixels far
+    /// apart is not gathered as the box around them. Past the cap it is saved empty, said so.
+    @Test(.timeLimit(.minutes(2))) func aLayerSpanningAHugeSparseBoxIsSavedWithoutItsPixels() throws {
+        var d = Document(name: "sparse", size: PixelSize(width: 64, height: 64), mode: .rgb, depth: .u8)
+        var s = Surface(format: d.pixelFormat)
+        s.fill(PixelRect(x0: 0, y0: 0, x1: 2, y1: 2), with: [1, 0, 0, 1])
+        s.fill(PixelRect(x0: 200_000, y0: 200_000, x1: 200_002, y1: 200_002), with: [1, 0, 0, 1])
+        d.layers = [Layer.raster("far", surface: s)]
+        let out = try Kit.export(d, "x.psb")
+        #expect(out.warnings.contains { $0.contains("too large to write") && $0.contains("far") }, "\(out.warnings)")
+        #expect(out.bytes.count < 4 << 20, "the file holds no 160 GB layer: \(out.bytes.count) bytes")
+    }
 }
