@@ -35,8 +35,21 @@ extension AffinityBuilder {
             w > 0 && h > 0 && w <= AffinityImport.maxEmbeddedSide && h <= AffinityImport.maxEmbeddedSide
                 && UInt64(w) * UInt64(h) <= AffinityImport.maxPixels
         }
-        if let (w, h) = Self.headerSize(bytes), !fits(w, h) { return nil }
+        let header = Self.headerSize(bytes)
+        if let (w, h) = header {
+            if !fits(w, h) { return nil }
+            // Charged from the header, before any pixel is decoded.
+            if !charge(UInt64(w) * UInt64(h) * 4) {
+                warn("the document's embedded images need more pixel memory than the import allows; the rest were left out")
+                return nil
+            }
+        }
         guard let img = try? codec.decode(bytes), fits(img.width, img.height) else { return nil }
+        // A file whose header ImageIO could not read is charged by what it decoded to.
+        if header == nil, !charge(UInt64(img.width) * UInt64(img.height) * 4) {
+            warn("the document's embedded images need more pixel memory than the import allows; the rest were left out")
+            return nil
+        }
         return (UInt32(img.width), UInt32(img.height), Self.rgba8(img.surface, img.width, img.height))
     }
 
@@ -129,6 +142,10 @@ extension AffinityBuilder {
         let exact = m.a == 1 && m.d == 1 && m.b == 0 && m.c == 0 && Self.fract(m.e) == 0 && Self.fract(m.f) == 0
         guard let inv = m.inverse else { return nil }
         let (rw, rh) = (r.width, r.height)
+        if !charge(UInt64(rw) * UInt64(rh) * UInt64(channels)) {
+            warn("the document's images need more pixel memory than the import allows; the rest were left out")
+            return nil
+        }
         let (sw, sh) = (Int64(w), Int64(h))
         var buf = [UInt8](repeating: 0, count: rw * rh * channels)
         src.withUnsafeBufferPointer { s in

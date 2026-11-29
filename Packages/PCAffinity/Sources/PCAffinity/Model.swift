@@ -279,7 +279,7 @@ extension Affinity {
         var archive = try Archive(bytes, limits: limits)
         let doc = try archive.read("doc.dat")
         let s = try Stream.parse(doc)
-        return try Reader(s, archive).document()
+        return try Reader(s, archive, limits).document()
     }
 
     final class Reader {
@@ -327,9 +327,23 @@ extension Affinity {
             if !outlineBudgetWarned { outlineBudgetWarned = true; warn("compound outlines exceeding the geometry work limit") }
         }
 
-        init(_ s: Stream, _ archive: Archive) {
+        /// Decoded pixels still available (`Limits.maxPixelBytes` less what the layers read so far hold).
+        private var pixelsLeft: Int
+
+        init(_ s: Stream, _ archive: Archive, _ limits: Limits = .default) {
             self.s = s
             self.archive = archive
+            pixelsLeft = limits.maxPixelBytes
+        }
+
+        /// Admits a layer's decoded pixels before they are allocated (photocraft #5266). `rgba` is
+        /// the layer's output, which stays with the document; `planes` is the working set it
+        /// decodes through and releases. Every layer read so far is still live while this one
+        /// decodes, so the peak is all three together.
+        func admitPixels(rgba: Int, planes: Int) throws(AffinityError) {
+            let (peak, over) = rgba.addingReportingOverflow(planes)
+            if over || peak > pixelsLeft { throw .limit("decoded pixel layers exceed the pixel budget") }
+            pixelsLeft -= rgba
         }
 
         func warn(_ what: String) {

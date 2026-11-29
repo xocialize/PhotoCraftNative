@@ -27,6 +27,19 @@ final class AffinityBuilder {
     let canvas: PixelRect
     let renderer: (any LayerContentRenderer)?
     let codec: any FlatImageCodec
+    /// Decoded pixel bytes left for embedded images and their resampled surfaces: the size caps
+    /// are per image, so a small container of embedded images could still decode (and keep) a
+    /// surface each (photocraft #5599 `MAX_PIXEL_BYTES`).
+    var pixelBudget: UInt64 = AffinityBuilder.maxPixelBytes
+    static let maxPixelBytes: UInt64 = 1 << 30
+
+    /// Deducts `cost` bytes from the decoded-pixel budget; false (leaving the budget alone) when it
+    /// cannot cover them.
+    func charge(_ cost: UInt64) -> Bool {
+        guard cost <= pixelBudget else { return false }
+        pixelBudget -= cost
+        return true
+    }
 
     init(_ name: String, _ d: Affinity.Document, renderer: (any LayerContentRenderer)?, codec: any FlatImageCodec) throws {
         // Spreads (Publisher pages) side by side, 64 px apart.

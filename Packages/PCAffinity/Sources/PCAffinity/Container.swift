@@ -23,10 +23,15 @@ extension Affinity {
         public var maxEntry: Int
         /// Total bytes extracted over the whole import.
         public var maxTotal: Int
+        /// Bytes of decoded pixels one import may hold: every layer's RGBA together, plus the
+        /// temporary planes the layer being read decodes through. The entry limits bound what is
+        /// extracted, not what the layers materialized out of it cost (photocraft #5266).
+        public var maxPixelBytes: Int
 
-        public init(maxEntry: Int = 256 << 20, maxTotal: Int = 1 << 30) {
+        public init(maxEntry: Int = 256 << 20, maxTotal: Int = 1 << 30, maxPixelBytes: Int = 1 << 30) {
             self.maxEntry = maxEntry
             self.maxTotal = maxTotal
+            self.maxPixelBytes = maxPixelBytes
         }
 
         public static let `default` = Limits()

@@ -105,6 +105,10 @@ extension Affinity {
                 r.warn("pixel layers in grey, Lab or 32-bit formats")
                 return nil
             }
+            // A layer is materialized from its declared size, whatever the tiles hold: admit the
+            // output and the planes it decodes through before either is allocated.
+            let count = Int(w) * Int(h)
+            try r.admitPixels(rgba: count * 4, planes: count * channels * bps)
             var planes: [[UInt8]] = []
             var cache: [String: [UInt8]] = [:]
             for c in 1...channels {
