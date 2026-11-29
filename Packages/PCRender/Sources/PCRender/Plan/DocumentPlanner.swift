@@ -402,6 +402,8 @@ final class PlanEmitter {
 
     /// `composite_stack_at`.
     func stack(_ layers: ArraySlice<Layer>, scope: PlanScope) {
+        // A layer whose effects would cost too much to build is planned without them.
+        let layers = layers.contains(where: effectsOverBuildCap) ? ArraySlice(layers.map(withoutEffectsOverCap)) : layers
         let floor = !scope.root && LayerGeometry.needsFloor(layers)
         if floor { ops.append(.saveFloor) }
         var i = layers.startIndex
@@ -446,6 +448,42 @@ final class PlanEmitter {
     static let maxBlendIfGroupDepth = 2
     /// Most bytes one layer's effect maps and source may take to build, whatever the cache budget.
     static let maxFxBuildBytes: UInt64 = 4 << 30
+    /// Region-sized maps a layer's enabled effects build, an upper bound in the shape of
+    /// photocraft's `effects::map_count`: one per shadow, glow and satin, two for a bevel, up to
+    /// five for strokes (the stroke, its two outside forms and a vector outline for each).
+    static func fxMapCount(_ l: Layer) -> Int {
+        var n = 0, stroke = false
+        for e in l.effects.items where e.isEnabled {
+            switch e {
+            case .dropShadow, .innerShadow, .outerGlow, .innerGlow, .satin: n += 1
+            case .bevelEmboss: n += 2
+            case .stroke: stroke = true
+            default: break
+            }
+        }
+        return n + (stroke ? 5 : 0)
+    }
+
+    /// Non-local effects keep their whole source region, which a few distant pixels stretch over
+    /// the canvas: past the cap the layer's effects are left out instead of allocating it
+    /// (photocraft #8949 `MAX_FX_BUILD_BYTES`).
+    func effectsOverBuildCap(_ l: Layer) -> Bool {
+        guard LayerGeometry.hasEffects(l) else { return false }
+        let src = LayerGeometry.effectsSource(l)
+        let m = LayerGeometry.margin(src)
+        let region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
+        let (px, o1) = UInt64(max(region.width, 0)).multipliedReportingOverflow(by: UInt64(max(region.height, 0)))
+        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(Self.fxMapCount(src) + 1) * 4)
+        return o1 || o2 || bytes > Self.maxFxBuildBytes
+    }
+
+    func withoutEffectsOverCap(_ l: Layer) -> Layer {
+        guard effectsOverBuildCap(l) else { return l }
+        var out = l
+        out.effects.enabled = false
+        return out
+    }
+
     /// Blend If groups being planned for their own colour.
     var blendIfGroups = 0
 
@@ -611,13 +649,7 @@ final class PlanEmitter {
     /// The EffectsSpec of `src` (an `effects_source` layer).
     func effectsSpec(_ src: Layer, split: (fill: LeafID, stroke: LeafID, mask: MaskSpec?)?) -> EffectsSpec {
         let m = LayerGeometry.margin(src)
-        var region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
-        // Non-local effects keep their whole source region, which a few distant pixels stretch
-        // over the canvas: past the cap the effects are left out instead of allocating it
-        // (photocraft #8949 `MAX_FX_BUILD_BYTES`).
-        let (px, o1) = UInt64(max(region.width, 0)).multipliedReportingOverflow(by: UInt64(max(region.height, 0)))
-        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(src.effects.items.count + 1) * 4)
-        if o1 || o2 || bytes > Self.maxFxBuildBytes { region = .empty }
+        let region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
         let bounds = LayerGeometry.paintBounds(src) ?? LayerGeometry.layerBounds(src, canvas: canvas, pixels: pixels)
         var isShape = false
         if case .shape = src.content { isShape = true }

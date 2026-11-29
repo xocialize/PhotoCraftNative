@@ -56,8 +56,11 @@ import Testing
         l.effects.items = [.dropShadow(DT.shadow(5, 90))]
         l.effects.enabled = true
         d.layers.append(l)
-        let b = try DT.cpu.render(d, region: DT.rect(0, 0, 4, 4))
+        // CPU, compared with Metal: the effects are left out, the layer's own pixel is still drawn.
+        let b = DT.render(d, DT.rect(0, 0, 4, 4))
         #expect(b.px.count == 16)
+        #expect(DT.close4(b.get(0, 0), SIMD4(1, 0, 0, 1)), "\(b.get(0, 0))")
+        #expect(b.get(2, 2).w == 0, "no shadow is drawn: \(b.get(2, 2))")
     }
 
     /// A split shape's stroke is fitted over the stored tiles of its three surfaces, not over the
