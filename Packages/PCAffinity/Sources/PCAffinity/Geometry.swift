@@ -77,7 +77,14 @@ extension Affinity {
             guard case .uint(let n)? = fields.next() else { return nil }
             // Each subpath takes at least two fields, so a count beyond the fields present ends early.
             let count = Int(clamping: n)
-            let corners = s.obj(crvs, "CnrD").flatMap { cornerRadii(s.positional($0)) }
+            // The corner arrays are scanned for every occurrence of a shared curve, so they are
+            // charged like records before they are walked (photocraft #9257).
+            var corners: [(Int, Double)]?
+            if let c = s.obj(crvs, "CnrD") {
+                let cf = s.positional(c)
+                if cf.count > 1, case .array(let idx) = cf[1], !r.chargeOutlineRecords(idx.count) { return nil }
+                corners = cornerRadii(cf)
+            }
             var path = Path()
             var seen = 0
             var index = 0

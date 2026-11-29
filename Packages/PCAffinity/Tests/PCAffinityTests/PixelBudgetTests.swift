@@ -75,4 +75,30 @@ import PCAffinitySynth
         for _ in 0 ..< 64 { try r.chargeName(name) }
         #expect(throws: AffinityError.self) { try r.chargeName("x") }
     }
+
+    static func reader() throws -> Affinity.Reader {
+        var archive = try Affinity.Archive(document([]), limits: .default)
+        return Affinity.Reader(try Affinity.Stream.parse(try archive.read("doc.dat")), archive)
+    }
+
+    /// The document-wide charges of photocraft #9257: raw array slots, page rectangles, font names.
+    @Test func slotsPagesAndFontNamesAreChargedAcrossTheDocument() throws {
+        let r = try Self.reader()
+        try r.chargeSlots(Affinity.Reader.maxChildSlots)
+        #expect(throws: AffinityError.self) { try r.chargeSlots(1) }
+        try r.chargePages(Affinity.Reader.maxPages)
+        #expect(throws: AffinityError.self) { try r.chargePages(1) }
+        #expect(r.chargeFontName(Affinity.Reader.maxFontNameBytes))
+        #expect(!r.chargeFontName(1))
+    }
+
+    /// A page listed in a spread is charged; a document within the limits still reads its pages.
+    @Test func aSpreadsPagesAreReadWithinTheBudget() throws {
+        let page: F = .def(30, ["PagR"], [("rctp", .f64s([0, 0, 100, 100]))])
+        let data = Synth.stream([("DocR", .def(1, ["DocN"], [("Chld", .shared([
+            .def(2, ["Sprd"], [("SprB", .f64s([0, 0, 200, 100])), ("SpMd", .def(3, ["SpMD"], [("PagR", .shared([page]))])), ("Chld", .shared([]))]),
+        ]))]))])
+        let d = try Affinity.read(Synth.container([("doc.dat", data, .zlib)]))
+        #expect(d.spreads.first?.pages.count == 1, "\(d.spreads.first?.pages ?? [])")
+    }
 }

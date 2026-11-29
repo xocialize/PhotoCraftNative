@@ -178,6 +178,9 @@ extension Affinity {
             if case .array(let a)? = s.field(bitmap, tag("Sta", c)) {
                 states = a.map { if case .uint(let u) = $0 { UInt8(exactly: u) ?? 255 } else { 255 } }
             }
+            // The scan below runs for every occurrence of a shared bitmap, whatever it produces.
+            let grid = tw.multipliedReportingOverflow(by: th)
+            try r.chargeSlots(Swift.min(states.count, grid.overflow ? Int.max : grid.partialValue))
             let tiles = s.objs(bitmap, tag("Idx", c))
             let row = Int(w) * bps
             var out = [UInt8](repeating: 0, count: row * Int(h))

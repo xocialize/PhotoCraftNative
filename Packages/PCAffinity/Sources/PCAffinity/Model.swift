@@ -351,6 +351,70 @@ extension Affinity {
             if nameBytes > Reader.maxNameBytes || nameBytes < 0 { throw .limit("layer names too large") }
         }
 
+        /// Raw array slots inspected across the whole traversal, null slots and slots reached through
+        /// repeated references to a shared object included. The node limit only counts produced
+        /// nodes, so a shared group holding a large null-filled array could still be rescanned many
+        /// times (photocraft `MAX_CHILD_SLOTS`).
+        static let maxChildSlots = 8_000_000
+        private var childSlots = 0
+        /// Page rectangles the model may retain across all spreads (`MAX_PAGES`).
+        static let maxPages = 1 << 18
+        private var pageCount = 0
+        /// Bytes of font names the text runs may retain across the document (`MAX_FONT_NAME_BYTES`).
+        static let maxFontNameBytes = 16 << 20
+        private var fontNameBytes = 0
+
+        /// Length of the array stored in `tag` of `id`, null slots included (0 when it is not one).
+        func arrayLength(_ id: ObjID, _ tag: Tag) -> Int {
+            if case .array(let a)? = s.field(id, tag) { return a.count }
+            return 0
+        }
+
+        /// Counts raw array slots (null ones included) against `maxChildSlots`.
+        func chargeSlots(_ n: Int) throws(AffinityError) {
+            childSlots = childSlots.addingReportingOverflow(n).partialValue
+            if childSlots > Reader.maxChildSlots || childSlots < 0 { throw .limit("too many child slots in the layer tree") }
+        }
+
+        /// Counts retained page rectangles against `maxPages`.
+        func chargePages(_ n: Int) throws(AffinityError) {
+            pageCount += n
+            if pageCount > Reader.maxPages { throw .limit("too many pages") }
+        }
+
+        /// Counts retained font-name bytes against `maxFontNameBytes`; false once it is spent.
+        func chargeFontName(_ n: Int) -> Bool {
+            fontNameBytes = fontNameBytes.addingReportingOverflow(n).partialValue
+            return fontNameBytes >= 0 && fontNameBytes <= Reader.maxFontNameBytes
+        }
+
+        /// Page rectangles: `SpMd.PagR[].rctp` (Publisher 2, Affinity 3) or `SprB` split into `PagC`
+        /// equal pages (Publisher 1 facing spreads). A spread listed several times, or sharing one
+        /// large page array, is expanded into a new array each time, so the slots scanned and the
+        /// rectangles retained are charged across the document (photocraft #9257).
+        func pages(_ spread: ObjID) throws(AffinityError) -> [Rect] {
+            if let md = s.obj(spread, "SpMd") {
+                try chargeSlots(arrayLength(md, "PagR"))
+                let remaining = Swift.max(Reader.maxPages - pageCount, 0)
+                var v: [Rect] = []
+                for p in s.objs(md, "PagR") {
+                    guard let r = s.floats(p, "rctp", count: 4).map(Affinity.rect), r.x1 > r.x0, r.y1 > r.y0 else { continue }
+                    v.append(r)
+                    if v.count > remaining { break }
+                }
+                if !v.isEmpty {
+                    try chargePages(v.count)
+                    return v
+                }
+            }
+            if let b = s.floats(spread, "SprB", count: 4).map(Affinity.rect), let n = s.int(spread, "PagC"), (2...16).contains(n) {
+                try chargePages(Int(n))
+                let w = (b.x1 - b.x0) / Double(n)
+                return (0..<Int(n)).map { i in Rect(x0: b.x0 + w * Double(i), y0: b.y0, x1: b.x0 + w * Double(i + 1), y1: b.y1) }
+            }
+            return []
+        }
+
         /// Decoded pixels still available (`Limits.maxPixelBytes` less what the layers read so far hold).
         private var pixelsLeft: Int
 
@@ -391,7 +455,7 @@ extension Affinity {
                     warn("an unknown kind of page")
                     continue
                 }
-                let pages = Affinity.pages(s, spread)
+                let pages = try self.pages(spread)
                 let defaultSize = s.floats(doc, "DfSz", count: 2).flatMap { v in
                     v[0] > 0 && v[1] > 0 ? Rect(x0: 0, y0: 0, x1: v[0], y1: v[1]) : nil
                 }
@@ -430,6 +494,8 @@ extension Affinity {
 
         /// The children of `parent` (a spread), and the pixel mask a mask layer among them puts on it.
         func tree(_ parent: ObjID, _ world: Affine) throws(AffinityError) -> ([Node], Image?) {
+            // Every raw child slot (null slots included) is charged before filtering.
+            try chargeSlots(arrayLength(parent, "Chld"))
             var stack = [Pending(node: nil, id: parent, world: world, depth: 0, children: s.objs(parent, "Chld"))]
             while var top = stack.popLast() {
                 if top.next < top.children.count {
@@ -455,6 +521,7 @@ extension Affinity {
                     stack.append(top)
                     if let (node, world) = try begin(c, parentWorld, depth) {
                         // A compound's children are its operands, already merged into its outline.
+                        if node.classTag != "Comp" { try chargeSlots(arrayLength(c, "Chld")) }
                         let children = node.classTag == "Comp" ? [] : s.objs(c, "Chld")
                         stack.append(Pending(node: node, id: c, world: world, depth: depth, children: children))
                     }
@@ -497,6 +564,7 @@ extension Affinity {
             let cls = s.classTag(id) ?? Tag(0)
             let name = s.str(id, "Desc") ?? ""
             try chargeName(name)
+            try chargeSlots(arrayLength(id, "FiEf"))
             let visible = s.bool(id, "Visi") ?? true
             let locked = s.bool(id, "Edtb").map { !$0 } ?? false
             let opacity = s.f64(id, "Opac").map { Affinity.clamp($0, 0, 1) } ?? 1
@@ -582,6 +650,8 @@ extension Affinity {
         func attachedMasks(_ id: ObjID, _ world: Affine) throws(AffinityError) -> (Path?, Image?) {
             var mask: Path?
             var pixels: Image?
+            // Every occurrence of a shared layer scans its whole attachment array, null slots included.
+            try chargeSlots(arrayLength(id, "AdCh"))
             for a in s.objs(id, "AdCh") {
                 let cls = s.classTag(a) ?? Tag(0)
                 if s.bool(a, "Visi") == false { continue }
@@ -623,20 +693,6 @@ extension Affinity {
             let background = PaintReader.fills(self, id, world, "BFFl")
             return .artboard(rect: rect, background: background)
         }
-    }
-
-    /// Page rectangles: `SpMd.PagR[].rctp` (Publisher 2, Affinity 3) or `SprB` split into `PagC`
-    /// equal pages (Publisher 1 facing spreads).
-    static func pages(_ s: Stream, _ spread: ObjID) -> [Rect] {
-        if let md = s.obj(spread, "SpMd") {
-            let v = s.objs(md, "PagR").compactMap { s.floats($0, "rctp", count: 4).map(rect) }.filter { $0.x1 > $0.x0 && $0.y1 > $0.y0 }
-            if !v.isEmpty { return v }
-        }
-        if let b = s.floats(spread, "SprB", count: 4).map(rect), let n = s.int(spread, "PagC"), (2...16).contains(n) {
-            let w = (b.x1 - b.x0) / Double(n)
-            return (0..<Int(n)).map { i in Rect(x0: b.x0 + w * Double(i), y0: b.y0, x1: b.x0 + w * Double(i + 1), y1: b.y1) }
-        }
-        return []
     }
 
     static func union(_ a: Rect, _ b: Rect) -> Rect {

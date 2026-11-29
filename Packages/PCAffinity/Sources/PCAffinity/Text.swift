@@ -7,6 +7,8 @@ extension Affinity {
     enum TextReader {
         /// Characters read per text node (stories are split into blocks; this caps hostile ones).
         static let maxChars = 1 << 20
+        /// Longest font name kept; real PostScript and family names are far shorter.
+        static let maxFontName = 256
         static let objectReplacement: Unicode.Scalar = "\u{FFFC}"
 
         static func read(_ r: Reader, _ id: ObjID, _ world: Affine) -> Text? {
@@ -115,7 +117,20 @@ extension Affinity {
                 r.warn("horizontally scaled text")
             }
             let font = s.obj(attrs, "DFnt")
-            func get(_ tag: Tag) -> String { font.flatMap { s.str($0, tag) } ?? "" }
+            // Runs repeat the same shared string, so its copies are charged against a document-wide
+            // byte budget; an overlong name or an exhausted budget leaves it empty (photocraft #9257).
+            func get(_ tag: Tag) -> String {
+                let name = font.flatMap { s.str($0, tag) } ?? ""
+                if name.utf8.count > maxFontName {
+                    r.warn("font names longer than 256 bytes (left empty)")
+                    return ""
+                }
+                if !r.chargeFontName(name.utf8.count) {
+                    r.warn("font names beyond the document metadata budget (left empty)")
+                    return ""
+                }
+                return name
+            }
             return TextRun(
                 text: text,
                 postscript: get("Post"),

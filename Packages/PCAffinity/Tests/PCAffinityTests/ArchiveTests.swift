@@ -92,6 +92,19 @@ import PCAffinitySynth
         #expect(failure { try a.read("doc.dat") } == .malformed("archive entry checksum mismatch"))
     }
 
+    /// photocraft `a_failed_read_still_spends_the_extraction_allowance` (#9257): room for exactly
+    /// one read; the failed attempt uses it up, so a caller that recovers from the checksum error
+    /// cannot make the same entry decode again.
+    @Test func aFailedReadStillSpendsTheExtractionAllowance() throws {
+        let d = Self.doc()
+        var broken = Synth.container([("doc.dat", d, .zstd)])
+        broken[90] ^= 0x55
+        var a = try Affinity.Archive(broken, limits: Affinity.Limits(maxEntry: Int.max, maxTotal: d.count))
+        #expect(failure { try a.read("doc.dat") } != nil)
+        #expect(a.extracted == d.count)
+        #expect(isLimit(failure { try a.read("doc.dat") }))
+    }
+
     @Test func aDeclaredSizeSmallerThanTheDataIsRejectedNotTruncated() throws {
         let big = [UInt8](repeating: 7, count: 1 << 20)
         for method in [Synth.Method.zlib, .zstd] {

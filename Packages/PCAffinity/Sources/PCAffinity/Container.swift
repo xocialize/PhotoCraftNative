@@ -18,6 +18,8 @@ extension Affinity {
     /// Distinct ids the allocation tables may name; each costs a map slot even when only deleted
     /// (photocraft #8938 `MAX_ENTRIES`).
     static let maxEntries = 1 << 22
+    /// Bytes of entry names the allocation tables may name (photocraft #9257 `MAX_NAME_BYTES`).
+    static let maxEntryNameBytes = 32 << 20
 
     /// Decompression budget for one import. Every entry declares its size, which is checked against
     /// these limits before anything is allocated, and the decoded length must match it exactly.
@@ -109,6 +111,7 @@ extension Affinity {
             // Newest record per id: (table date, record).
             var latest: [UInt32: (date: UInt64, record: Entry?)] = [:]
             var names: [UInt32: String] = [:]
+            var nameBytes = 0
             var seen = Set<UInt64>()
             var next = header.fatOffset
             var tables = 0
@@ -166,8 +169,14 @@ extension Affinity {
                     }
                     if flag == 0 {
                         let len = Int(try c.u16())
-                        let name = Affinity.lossy(try c.take(len))
-                        if names[id] == nil { names[id] = name }
+                        let raw = try c.take(len)
+                        // Only the first name per id is kept: charge and copy just that one.
+                        if names[id] == nil {
+                            let name = Affinity.lossy(raw)
+                            nameBytes = nameBytes.addingReportingOverflow(name.utf8.count).partialValue
+                            if nameBytes > Affinity.maxEntryNameBytes || nameBytes < 0 { throw .limit("archive entry names too large") }
+                            names[id] = name
+                        }
                     }
                     // Equal dates: the first table in the chain (the newest) wins, as in afread.
                     // Deletion records are five bytes each: cap what distinct ids may retain.
@@ -218,6 +227,10 @@ extension Affinity {
             }
             let (total, overflow) = extracted.addingReportingOverflow(size)
             guard !overflow, total <= limits.maxTotal else { throw .limit("document too large") }
+            // Charged before decoding: a corrupt entry that fails its checksum has already cost the
+            // decompression, and an importer that recovers must not get it again for free
+            // (photocraft #9257).
+            extracted = total
             var c = ByteCursor(bytes, at: try offset(e.offset))
             guard try c.take(4).elementsEqual("#Fil".utf8) else { throw .malformed("archive entry has no data block") }
             let method = e.compression & 3
@@ -232,7 +245,6 @@ extension Affinity {
             guard out.count == size else { throw .malformed("archive entry size mismatch") }
             try unpredict(&out, e.compression)
             guard Checksum.crc32(out) == e.crc else { throw .malformed("archive entry checksum mismatch") }
-            extracted = total
             return out
         }
     }

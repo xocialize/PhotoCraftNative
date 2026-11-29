@@ -188,9 +188,15 @@ extension Affinity {
                     kind = .linear
                 }
                 guard let grad = s.obj(fill, "Grad") else { return nil }
+                // A shared gradient is decoded again for every occurrence: charge the arrays scanned
+                // and copy only as many positions as there are stops to keep (photocraft #9257).
+                do { try r.chargeSlots(r.arrayLength(grad, "Cols") + r.arrayLength(grad, "Posn")) } catch {
+                    r.warn("gradients beyond the document work budget (left empty)")
+                    return Paint.none
+                }
                 let cols = s.objs(grad, "Cols")
                 var posn: [[Double]] = []
-                if case .array(let a)? = s.field(grad, "Posn") { posn = a.compactMap(floats) }
+                if case .array(let a)? = s.field(grad, "Posn") { posn = Array(a.lazy.compactMap(floats).prefix(maxStops)) }
                 var stops: [Gradient.Stop] = []
                 for (c, p) in zip(cols, posn).prefix(maxStops) {
                     guard let color = color(r, c) else { return nil }
