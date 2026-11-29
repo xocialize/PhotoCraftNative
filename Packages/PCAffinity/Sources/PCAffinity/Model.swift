@@ -327,6 +327,30 @@ extension Affinity {
             if !outlineBudgetWarned { outlineBudgetWarned = true; warn("compound outlines exceeding the geometry work limit") }
         }
 
+        /// Curve records decoded across the document (photocraft #8938 `MAX_OUTLINE_RECORDS`).
+        static let maxOutlineRecords = 8_000_000
+        var outlineRecordsLeft = Reader.maxOutlineRecords
+        /// Bytes of layer names the model may retain across all occurrences (`MAX_NAME_BYTES`).
+        static let maxNameBytes = 64 << 20
+        private var nameBytes = 0
+
+        /// Charges curve records before they are decoded; false once the document's budget is spent.
+        func chargeOutlineRecords(_ n: Int) -> Bool {
+            guard n <= outlineRecordsLeft else {
+                outlineRecordsLeft = 0
+                warn("curve geometry budget exhausted")
+                return false
+            }
+            outlineRecordsLeft -= n
+            return true
+        }
+
+        /// A shared layer's name is copied for every occurrence, so its bytes are charged first.
+        func chargeName(_ name: String) throws(AffinityError) {
+            nameBytes = nameBytes.addingReportingOverflow(name.utf8.count).partialValue
+            if nameBytes > Reader.maxNameBytes || nameBytes < 0 { throw .limit("layer names too large") }
+        }
+
         /// Decoded pixels still available (`Limits.maxPixelBytes` less what the layers read so far hold).
         private var pixelsLeft: Int
 
@@ -472,6 +496,7 @@ extension Affinity {
             let world = local.then(parent)
             let cls = s.classTag(id) ?? Tag(0)
             let name = s.str(id, "Desc") ?? ""
+            try chargeName(name)
             let visible = s.bool(id, "Visi") ?? true
             let locked = s.bool(id, "Edtb").map { !$0 } ?? false
             let opacity = s.f64(id, "Opac").map { Affinity.clamp($0, 0, 1) } ?? 1

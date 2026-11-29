@@ -15,6 +15,9 @@ extension Affinity {
     static let maxTables = 4096
     /// zstd window ceiling: real documents use a few MiB; this stops a header from reserving gigabytes.
     static let maxZstdWindow: UInt64 = 64 << 20
+    /// Distinct ids the allocation tables may name; each costs a map slot even when only deleted
+    /// (photocraft #8938 `MAX_ENTRIES`).
+    static let maxEntries = 1 << 22
 
     /// Decompression budget for one import. Every entry declares its size, which is checked against
     /// these limits before anything is allocated, and the decoded length must match it exactly.
@@ -167,6 +170,8 @@ extension Affinity {
                         if names[id] == nil { names[id] = name }
                     }
                     // Equal dates: the first table in the chain (the newest) wins, as in afread.
+                    // Deletion records are five bytes each: cap what distinct ids may retain.
+                    if latest.count >= Affinity.maxEntries && latest[id] == nil { throw .limit("too many archive entries") }
                     if let current = latest[id], date <= current.date {
                         // keep the newer record
                     } else {

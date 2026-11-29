@@ -26,11 +26,15 @@ extension Affinity {
                 } else {
                     // Inline objects (page numbers, anchors) each take one index before the segment text.
                     chars = []
+                    // One past the allowance is enough to trip the check below; shared segments
+                    // repeated by reference must not expand beyond it first (photocraft #8938).
+                    let room = Swift.max(maxChars - total, 0) + 1
                     for seg in s.objs(glyphs, "Mixd") {
+                        if chars.count >= room { break }
                         let inline = s.objs(seg, "Glys").count
-                        chars.append(contentsOf: repeatElement(objectReplacement, count: inline))
+                        chars.append(contentsOf: repeatElement(objectReplacement, count: Swift.min(inline, room - chars.count)))
                         placeholders = placeholders || inline > 0
-                        chars.append(contentsOf: (s.str(seg, "Utf8") ?? "").unicodeScalars)
+                        chars.append(contentsOf: (s.str(seg, "Utf8") ?? "").unicodeScalars.prefix(Swift.max(room - chars.count, 0)))
                     }
                 }
                 total += chars.count

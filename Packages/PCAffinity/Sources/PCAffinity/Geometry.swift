@@ -84,6 +84,9 @@ extension Affinity {
             while index < count {
                 guard case .bool(let closed)? = fields.next() else { return nil }
                 guard case .array(let records)? = fields.next() else { return nil }
+                // A shared curve is decoded again for each occurrence, and records that only move
+                // handles add no points: charged across the document before they are decoded.
+                if !r.chargeOutlineRecords(records.count) { return nil }
                 seen += records.count
                 if seen > maxNodes {
                     r.warn("curves with more than four million nodes")

@@ -58,4 +58,21 @@ import PCAffinitySynth
     @Test func aDeclaredSizeLargerThanTheBudgetIsRejectedOnItsOwn() {
         #expect(throws: AffinityError.self) { try Affinity.read(Self.document([(2048, 2048)]), limits: Affinity.Limits(maxPixelBytes: 1 << 20)) }
     }
+
+    /// photocraft `curve_records_are_charged_across_the_document` (#8938).
+    @Test func curveRecordsAreChargedAcrossTheDocument() throws {
+        var archive = try Affinity.Archive(Self.document([]), limits: .default)
+        let r = Affinity.Reader(try Affinity.Stream.parse(try archive.read("doc.dat")), archive)
+        #expect(r.chargeOutlineRecords(Affinity.Reader.maxOutlineRecords))
+        #expect(!r.chargeOutlineRecords(1))
+    }
+
+    /// A shared layer's name is copied for every occurrence: its bytes are charged across the document.
+    @Test func layerNamesAreChargedAcrossTheDocument() throws {
+        var archive = try Affinity.Archive(Self.document([]), limits: .default)
+        let r = Affinity.Reader(try Affinity.Stream.parse(try archive.read("doc.dat")), archive)
+        let name = String(repeating: "n", count: 1 << 20)
+        for _ in 0 ..< 64 { try r.chargeName(name) }
+        #expect(throws: AffinityError.self) { try r.chargeName("x") }
+    }
 }
