@@ -124,7 +124,7 @@ extension FileCommands {
         let opts = try SaveOpts.from(s, p, cmd)
         if p["layers"]?.boolValue == false {
             // "Layers" unchecked in Save a Copy: write the flattened image.
-            let px = try flattened(s, doc, doc.pixelFormat)
+            let px = try flattenedChecked(s, doc, doc.pixelFormat, cmd)
             doc.layers = [Layer(name: "Background", content: .raster(px))]
         }
         let warnings = try saveDoc(s, doc, path, opts)
@@ -215,7 +215,7 @@ extension FileCommands {
         var center = (cw / 2, ch / 2)
         if let c = p["center"]?.arrayValue, c.count == 2 { center = (c[0].doubleValue ?? cw / 2, c[1].doubleValue ?? ch / 2) }
         let dx = (center.0 - w * scale / 2).rounded(), dy = (center.1 - h * scale / 2).rounded()
-        var px = try flattened(s, src, fmt)
+        var px = try flattenedChecked(s, src, fmt, "file.place")
         if abs(scale - 1) > 1e-9 { px = Resample.resizeSurface(px, sx: scale, sy: scale, filter: .bicubic) }
         px = Resample.translateSurface(px, dx: clampI32(dx), dy: clampI32(dy))
         // Preferences ▸ General ▸ Always Create Smart Objects When Placing (on by default): off, an

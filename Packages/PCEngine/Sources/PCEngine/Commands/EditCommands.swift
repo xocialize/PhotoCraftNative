@@ -687,7 +687,7 @@ enum EditCommands: CommandModule {
         let label = kind == "contrast" ? "Auto Contrast" : kind == "color" ? "Auto Color" : "Auto Tone"
         try s.edit(label) { doc, _ in
             let sel = doc.selection, mode = doc.mode
-            try LayerOps.withPaintSurface(&doc, id, .null) { Pixels.adjustSurface(&$0, adj, selection: sel, mode: mode) }
+            try LayerOps.withPaintSurface(&doc, id, .null) { try Pixels.adjustSurface(&$0, adj, selection: sel, mode: mode) }
         }
         return .null
     }

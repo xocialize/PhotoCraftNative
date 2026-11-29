@@ -890,7 +890,7 @@ enum CoreCommands: CommandModule {
                 var failure: EngineError?
                 doc.updateLayer(id) { l in
                     guard var m = l.mask else { failure = .other("layer has no mask"); return }
-                    Pixels.adjustMask(&m.surface, adj, selection: sel)
+                    do { try Pixels.adjustMask(&m.surface, adj, selection: sel) } catch { failure = EngineError.wrap(error); return }
                     l.mask = m
                 }
                 if let failure { throw failure }
@@ -902,7 +902,7 @@ enum CoreCommands: CommandModule {
                 let sel = doc.selection, b = doc.bounds
                 try Channels.withTargetSurface(&doc, layer: nil, p) { surf, _ in
                     Channels.materialize(&surf, b)
-                    Pixels.adjustSurface(&surf, adj, selection: sel, mode: .grayscale)
+                    try Pixels.adjustSurface(&surf, adj, selection: sel, mode: .grayscale)
                     surf.prune()
                 }
             }
@@ -911,7 +911,7 @@ enum CoreCommands: CommandModule {
         let id = try s.layerParam(.null)
         try s.edit(label) { doc, _ in
             let sel = doc.selection, mode = doc.mode
-            try LayerOps.withPaintSurface(&doc, id, .null) { surf in Pixels.adjustSurface(&surf, adj, selection: sel, mode: mode) }
+            try LayerOps.withPaintSurface(&doc, id, .null) { surf in try Pixels.adjustSurface(&surf, adj, selection: sel, mode: mode) }
         }
         return .null
     }

@@ -189,20 +189,54 @@ extension FileCommands {
             }
             if list.count > 4096 { throw EngineError.bad(cmd, #""calledActions" holds more than 4096 actions"#) }
         }
+        // Batches run in scratch sessions, each of which could run a batch of its own.
+        if current.batchDepth >= ActionsCommands.maxBatchDepth {
+            throw EngineError.bad(cmd, "batches are nested more than \(ActionsCommands.maxBatchDepth) deep")
+        }
+        // A batch inside a played action charges its inputs × steps (at least one each: an input
+        // is read, decoded and saved even with no steps) to the playback tree it is in and hands
+        // the count on, so a batch of batches can't multiply past the limit. A top-level batch is
+        // not limited by it (photocraft #8954).
+        var playbackSteps: UInt64 = 0
+        if current.playing > 0 {
+            let (work, o1) = UInt64(max(steps.count, 1)).multipliedReportingOverflow(by: UInt64(inputs.count))
+            let (total, o2) = current.playbackSteps.addingReportingOverflow(work)
+            if o1 || o2 || total > ActionsCommands.maxPlaybackSteps {
+                throw EngineError.bad(cmd, "this batch would exceed the playback step limit of the action that runs it")
+            }
+            playbackSteps = total
+            s.state[ActionsCommands.ActionStateKey.self].playbackSteps = total
+        }
         var actions = ActionsCommands.ActionState(list: list)
         actions.playing = current.playing
         actions.playbackStack = current.playbackStack
+        actions.scriptDepth = current.scriptDepth
+        actions.batchDepth = current.batchDepth + 1
         let save = try SaveOpts.from(s, p, cmd)
         let run = steps
         let state = actions
-        return processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
-            scratch.state[ActionsCommands.ActionStateKey.self] = state
+        // Each input runs in its own scratch session, so what the played steps spend is carried
+        // from one input to the next (failed or not) and back to this session.
+        var carried = playbackSteps
+        var scriptSteps = current.scriptSteps
+        let result = processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
+            var st = state
+            st.playbackSteps = carried
+            st.scriptSteps = scriptSteps
+            scratch.state[ActionsCommands.ActionStateKey.self] = st
+            defer {
+                carried = scratch.state[ActionsCommands.ActionStateKey.self].playbackSteps
+                scriptSteps = scratch.state[ActionsCommands.ActionStateKey.self].scriptSteps
+            }
             for step in run {
                 let r = try scratch.execute(step.id, step.params)
                 // A failed step inside a called action makes this file an error, not a saved result.
                 if let error = ActionsCommands.nestedFailure(step.id, r) { throw EngineError.other(error) }
             }
         }
+        if current.playing > 0 { s.state[ActionsCommands.ActionStateKey.self].playbackSteps = carried }
+        if current.scriptDepth > 0 { s.state[ActionsCommands.ActionStateKey.self].scriptSteps = scriptSteps }
+        return result
     }
 
     // MARK: Image Processor
@@ -246,7 +280,7 @@ extension FileCommands {
         stack.iccProfile = first.iccProfile
         let fmt = stack.pixelFormat
         // First file at the bottom, like Photoshop's script.
-        for (name, d) in docs { stack.layers.append(Layer(name: name, content: .raster(try flattened(s, d, fmt)))) }
+        for (name, d) in docs { stack.layers.append(Layer(name: name, content: .raster(try flattenedChecked(s, d, fmt, cmd)))) }
         let n = stack.layers.count
         if p["createSmartObject"]?.boolValue ?? false {
             // "Create Smart Object after Loading Layers": the layers go inside one smart object,

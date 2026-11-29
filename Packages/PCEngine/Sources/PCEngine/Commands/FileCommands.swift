@@ -202,6 +202,21 @@ public enum FileCommands: CommandModule {
         try s.services.renderer.compositeToSurface(doc, rect: doc.bounds, format: fmt)
     }
 
+    /// The compositor's per-render limit in photocraft (`MAX_RENDER_PIXELS`); PCRender has none
+    /// of its own yet (photocraft #8949).
+    static let maxFlattenPixels: UInt64 = 1 << 30
+
+    /// `flattened` for documents that came from a file (Save a Copy, Place, Load Files into
+    /// Stack, footage): a sparse bundle declares its canvas, and one the size the format allows
+    /// would be rendered in full, however little it holds (photocraft `flattened_checked`).
+    static func flattenedChecked(_ s: Session, _ doc: Document, _ fmt: PixelFormat, _ cmd: String) throws -> Surface {
+        let b = doc.bounds
+        if UInt64(max(b.width, 0)) * UInt64(max(b.height, 0)) > maxFlattenPixels {
+            throw EngineError.bad(cmd, "the document's \(b.width)×\(b.height) canvas is too large to flatten")
+        }
+        return try flattened(s, doc, fmt)
+    }
+
     // MARK: Params
 
     static func strParam(_ p: JSONValue, _ key: String, _ cmd: String) throws -> String {

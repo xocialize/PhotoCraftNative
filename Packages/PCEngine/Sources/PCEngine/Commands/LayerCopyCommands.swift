@@ -259,6 +259,9 @@ enum LayerCopyCommands: CommandModule {
                     new.append(id)
                 }
                 active = above
+                // Copied groups keep their own depth: repeated copies would otherwise nest
+                // without end (photocraft #8954).
+                try LayerOps.checkGroupDepth(doc, "Copy Layers")
                 return new
             }
         } catch {

@@ -116,13 +116,30 @@ public enum AutomateCommands: CommandModule {
         if let st = steps.first(where: { s.registry.spec($0.id) == nil }) { throw bad(cmd, "unknown command `\(st.id)` in the script") }
     }
 
+    /// Scripts nested in scripts, and steps one top-level script (with everything it calls) may
+    /// run: a script can name others, so a graph that calls each of the previous ones twice is
+    /// exponential (photocraft #8954).
+    static let maxScriptDepth = 16
+    static let maxScriptSteps: UInt64 = ActionsCommands.maxPlaybackSteps
+
+    /// A script run from a script reports its own failure inside a success; it stops the caller too.
+    static func nestedScriptFailure(_ id: String, _ r: JSONValue) -> String? {
+        id == "file.scripts.browse" && r["ok"] == .bool(false) ? "a script it runs failed" : nil
+    }
+
     static func runSteps(_ s: Session, _ steps: [CommandInvocation]) -> [JSONValue] {
         var results: [JSONValue] = []
         for st in steps {
+            let (count, over) = s.state[ActionsCommands.ActionStateKey.self].scriptSteps.addingReportingOverflow(1)
+            s.state[ActionsCommands.ActionStateKey.self].scriptSteps = over ? .max : count
+            if over || count > maxScriptSteps {
+                results.append(["command": .string(st.id), "error": .string("the script ran more than \(maxScriptSteps) steps in all (scripts calling scripts)")])
+                break
+            }
             do {
                 let r = try s.execute(st.id, st.params)
                 // A called action reports a failed step inside a success; it stops the script too.
-                if let error = ActionsCommands.nestedFailure(st.id, r) {
+                if let error = ActionsCommands.nestedFailure(st.id, r) ?? nestedScriptFailure(st.id, r) {
                     results.append(["command": .string(st.id), "result": r, "error": .string(error)])
                     break
                 }
@@ -149,7 +166,13 @@ public enum AutomateCommands: CommandModule {
             throw bad(cmd, #"give "path" (a script file), "script" (its text) or "steps""#)
         }
         try checkKnown(s, steps, cmd)
+        if s.state[ActionsCommands.ActionStateKey.self].scriptDepth >= maxScriptDepth {
+            throw bad(cmd, "scripts are nested more than \(maxScriptDepth) deep")
+        }
+        if s.state[ActionsCommands.ActionStateKey.self].scriptDepth == 0 { s.state[ActionsCommands.ActionStateKey.self].scriptSteps = 0 }
+        s.state[ActionsCommands.ActionStateKey.self].scriptDepth += 1
         let results = runSteps(s, steps)
+        s.state[ActionsCommands.ActionStateKey.self].scriptDepth -= 1
         let ok = results.allSatisfy { $0["error"] == nil }
         return ["steps": .int(steps.count), "ok": .bool(ok), "results": .array(results)]
     }
@@ -284,6 +307,8 @@ public enum AutomateCommands: CommandModule {
                 } else {
                     steps = []
                 }
+                // An event's script is a top-level script when none is running: its count starts over.
+                if s.state[ActionsCommands.ActionStateKey.self].scriptDepth == 0 { s.state[ActionsCommands.ActionStateKey.self].scriptSteps = 0 }
                 entry = ["event": .string(event), "binding": .string(b.name), "results": .array(runSteps(s, steps))]
             } catch {
                 entry = ["event": .string(event), "binding": .string(b.name), "error": .string(EngineError.wrap(error).description)]

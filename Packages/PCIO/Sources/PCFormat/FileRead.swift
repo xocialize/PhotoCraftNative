@@ -95,7 +95,11 @@ public enum FileRead {
         var buf = try bufferFor(sizeHint)
         let chunk = max(chunk, 1)
         while UInt64(buf.count) < limit {
-            let want = Int(min(UInt64(chunk), limit - UInt64(buf.count)))
+            // No more than the file is expected to hold (and a megabyte past it, for one that
+            // grew): a reader zeroes what it is asked for, so asking a small file for a whole
+            // chunk cost 64 MB of memory writes per read.
+            let expected = max(sizeHint > UInt64(buf.count) ? sizeHint - UInt64(buf.count) : 0, 1 << 20)
+            let want = Int(min(UInt64(chunk), limit - UInt64(buf.count), expected))
             let part = try reader.read(want)
             if part.isEmpty { break }
             buf += part

@@ -92,6 +92,15 @@ public enum ActionsCommands: CommandModule {
         public var playing = 0
         /// Active action names, for cycle detection in engine and desktop playback.
         public var playbackStack: [String] = []
+        /// Steps charged by the current top-level playback tree: every stored step of each call,
+        /// run, disabled or skipped (photocraft `playback_steps`).
+        public var playbackSteps: UInt64 = 0
+        /// How many scripts (`file.scripts.browse`) are running inside one another.
+        public var scriptDepth = 0
+        /// Steps run by the current top-level script and everything it calls.
+        public var scriptSteps: UInt64 = 0
+        /// How many batches are running inside one another (each in its own scratch session).
+        public var batchDepth = 0
         /// Bumped whenever `list` changes, so a preset store can skip unchanged writes.
         public var rev: UInt64 = 0
 
@@ -203,6 +212,38 @@ public enum ActionsCommands: CommandModule {
         return i
     }
 
+    /// Steps one top-level playback tree may charge (photocraft `MAX_PLAYBACK_STEPS`).
+    public static let maxPlaybackSteps: UInt64 = 100_000
+    /// How deep batches may run inside one another (photocraft `MAX_BATCH_DEPTH`).
+    public static let maxBatchDepth = 4
+
+    static func stepLimitMessage() -> String { "action playback exceeded the \(maxPlaybackSteps)-step limit" }
+
+    /// Charges one step against the complete nested playback tree, and against the script the
+    /// playback runs in: each top-level playback restarts its own count, so a script playing
+    /// actions in a row would otherwise never reach a limit (photocraft `consume_playback_step`).
+    public static func consumePlaybackStep(_ s: Session) -> Bool {
+        var st = s.state[ActionStateKey.self]
+        if st.scriptDepth > 0 {
+            if st.scriptSteps >= AutomateCommands.maxScriptSteps { return false }
+            st.scriptSteps += 1
+        }
+        if st.playbackSteps >= maxPlaybackSteps {
+            s.state[ActionStateKey.self] = st
+            return false
+        }
+        st.playbackSteps += 1
+        s.state[ActionStateKey.self] = st
+        return true
+    }
+
+    /// Steps of `action` playback walks past without running them: the ones before `from` and
+    /// the disabled ones after it (photocraft `skipped_steps`).
+    static func skippedSteps(_ action: Action, _ from: Int) -> UInt64 {
+        let from = min(max(from, 0), action.steps.count)
+        return UInt64(from + action.disabled.filter { $0 >= from && $0 < action.steps.count }.count)
+    }
+
     /// Shared validation for headless and shell playback. Does not start playback.
     public static func playbackPlan(_ s: Session, _ p: JSONValue) throws -> (Action, Int) {
         let st = state(s)
@@ -210,6 +251,13 @@ public enum ActionsCommands: CommandModule {
         let idx = try resolve(st.list, p, "actions.play")
         guard idx < st.list.count else { throw bad("actions.play", "no such action") }
         let action = st.list[idx]
+        // Every stored step of the call is charged to the playback tree (run, disabled or
+        // skipped), so a call whose steps no longer fit is refused before it is walked: repeated
+        // calls to a large action of disabled steps would otherwise each be free.
+        let used = st.playing > 0 ? st.playbackSteps : 0
+        if used.addingReportingOverflow(UInt64(action.steps.count)).partialValue > maxPlaybackSteps {
+            throw bad("actions.play", stepLimitMessage())
+        }
         if st.playbackStack.contains(action.name) || st.recording?.index == idx {
             throw bad("actions.play", "recursive action call to `\(action.name)`")
         }
@@ -272,8 +320,21 @@ public enum ActionsCommands: CommandModule {
 
     /// Suspends recording while a called action executes: its commands stay in the journal for
     /// diagnostics, but the parent action records just the named call.
-    public static func beginPlayback(_ s: Session, _ action: Action) throws -> Recording? {
+    public static func beginPlayback(_ s: Session, _ action: Action, from: Int = 0) throws -> Recording? {
         try flushRecording(s)
+        // The steps that run are charged as they run; the ones walked past are charged here
+        // (`playbackPlan` checked that the whole action fits).
+        let skipped = skippedSteps(action, from)
+        var st = s.state[ActionStateKey.self]
+        if st.scriptDepth > 0 {
+            if st.scriptSteps + skipped > AutomateCommands.maxScriptSteps {
+                throw bad("actions.play", "the script ran more than \(AutomateCommands.maxScriptSteps) steps in all")
+            }
+            st.scriptSteps += skipped
+        }
+        if st.playing == 0 { st.playbackSteps = 0 }
+        st.playbackSteps += skipped
+        s.state[ActionStateKey.self] = st
         let recording = s.state[ActionStateKey.self].recording
         s.state[ActionStateKey.self].recording = nil
         s.state[ActionStateKey.self].playing += 1
@@ -370,6 +431,7 @@ public enum ActionsCommands: CommandModule {
         var ran = 0
         for (i, step) in action.enabledSteps where i >= from {
             func failure(_ error: String) -> JSONValue { ["step": .int(i), "id": .string(step.id), "error": .string(error)] }
+            if !consumePlaybackStep(s) { return (ran, failure(stepLimitMessage())) }
             if let auth = s.authorize {
                 do { try auth(step.id, step.params) } catch { return (ran, failure(EngineError.wrap(error).description)) }
             }
@@ -386,7 +448,7 @@ public enum ActionsCommands: CommandModule {
 
     static func play(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let (action, from) = try playbackPlan(s, p)
-        let recording = try beginPlayback(s, action)
+        let recording = try beginPlayback(s, action, from: from)
         let (ran, failed) = runRecorded(s, action, from: from)
         finishPlayback(s, recording, action, from)
         var out: JSONValue = ["action": .string(action.name), "ran": .int(ran)]

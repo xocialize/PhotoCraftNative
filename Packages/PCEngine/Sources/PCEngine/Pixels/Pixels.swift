@@ -31,7 +31,11 @@ public enum Pixels {
 
     /// Runs `body` over the tiles of `r` in parallel and writes each tile's output back.
     static func perTile(_ s: inout Surface, _ r: PixelRect, _ body: @Sendable (PixelRect, [Float]) -> [Float]?) {
-        let tiles = r.tiles
+        perTile(&s, r, r.tiles, body)
+    }
+
+    /// `perTile` over the given tiles only, each cut to `r`.
+    static func perTile(_ s: inout Surface, _ r: PixelRect, _ tiles: [TileCoord], _ body: @Sendable (PixelRect, [Float]) -> [Float]?) {
         let src = s
         let results = Mutex<[(PixelRect, [Float])]>([])
         DispatchQueue.concurrentPerform(iterations: tiles.count) { i in
@@ -44,14 +48,42 @@ public enum Pixels {
 
     /// Applies `adj` destructively to a surface (any model and depth, via straight RGBA) through
     /// the selection; `mode` is the document's (photocraft `adjust_surface`).
-    public static func adjustSurface(_ s: inout Surface, _ adj: Adjustment, selection: Surface?, mode: ColorMode) {
+    /// Most bytes of tiles an adjustment may materialize beyond the ones a surface stores: two
+    /// distant tiles make the content bounds a grid of millions of tiles that hold nothing
+    /// (photocraft #8954 `MAX_UNSTORED_BYTES`).
+    static let maxUnstoredBytes: UInt64 = 1 << 30
+
+    /// Bytes the tiles of the grid over `r` take beyond the `stored` ones, in format `fmt`.
+    static func unstoredBytes(_ r: PixelRect, stored: UInt64, _ fmt: PixelFormat) -> UInt64 {
+        let tiles = r.tileCount >= stored ? r.tileCount - stored : 0
+        let perTile = UInt64(tileSize) * UInt64(tileSize) * UInt64(fmt.bytesPerPixel)
+        let (bytes, over) = tiles.multipliedReportingOverflow(by: perTile)
+        return over ? .max : bytes
+    }
+
+    public static let tooSparse = "the adjustment would have to fill too large an area around the pixels the layer holds"
+
+    /// The surface's stored tiles that reach into `r`.
+    static func storedTiles(_ s: Surface, in r: PixelRect) -> [TileCoord] {
+        s.tileCoords.filter { !$0.rect.intersect(r).isEmpty }
+    }
+
+    public static func adjustSurface(_ s: inout Surface, _ adj: Adjustment, selection: Surface?, mode: ColorMode) throws {
         var r = s.contentBounds
         // Pixels outside the selection keep their tiles (shared with history).
         if let sel = selection { r = r.intersect(sel.contentBounds) }
         if r.isEmpty { return }
         let fmt = s.format
+        // Two distant tiles make the content bounds a grid of millions of tiles that hold nothing.
+        // Past a budget a transparent default needs only the stored tiles adjusted (the gaps stay
+        // transparent); an opaque default would change under the adjustment everywhere in that
+        // grid, so the adjustment is refused rather than left half applied.
+        let stored = storedTiles(s, in: r)
+        let transparent = fmt.alpha && (s.defaultPixelValue.last ?? 1) <= 0
+        let over = unstoredBytes(r, stored: UInt64(stored.count), fmt) > maxUnstoredBytes
+        if over && !transparent { throw EngineError.other(tooSparse) }
         let prepared = prepare(adj, fmt, mode)
-        perTile(&s, r) { tr, raw in
+        perTile(&s, r, over ? stored : r.tiles) { tr, raw in
             let out = adjusted(raw, tr, fmt, prepared, selection)
             return out == raw ? nil : out
         }
@@ -59,22 +91,34 @@ public enum Pixels {
 
     /// Applies `adj` to a layer mask through the selection. Without a selection the default pixel
     /// changes too (a mask reaches past the canvas): Invert turns reveal-all into hide-all (#780).
-    public static func adjustMask(_ s: inout Surface, _ adj: Adjustment, selection: Surface?) {
+    public static func adjustMask(_ s: inout Surface, _ adj: Adjustment, selection: Surface?) throws {
         let fmt = s.format
         let prepared = prepare(adj, fmt, .grayscale)
         if let sel = selection {
             let r = sel.contentBounds
-            if !r.isEmpty {
-                s.writeRegion(r, adjusted(s.readRegion(r), r, fmt, prepared, sel))
-                s.prune()
+            if r.isEmpty { return }
+            // Tile by tile, and only where the selection stores something (it is unselected, so
+            // unchanged, elsewhere): its content bounds can span a grid of mostly nothing.
+            let sparse = sel.defaultPixelValue.allSatisfy { $0 == 0 }
+            let tiles: [PixelRect]
+            if sparse {
+                tiles = storedTiles(sel, in: r).map { $0.rect.intersect(r) }
+            } else {
+                // Unselected pixels count too, so every tile of the span is adjusted, one at a
+                // time, and the span is bounded by what that writes.
+                if unstoredBytes(r, stored: 0, fmt) > maxUnstoredBytes { throw EngineError.other(tooSparse) }
+                tiles = r.tiles.map { $0.rect.intersect(r) }
             }
+            for t in tiles where !t.isEmpty { s.writeRegion(t, adjusted(s.readRegion(t), t, fmt, prepared, sel)) }
+            if !tiles.isEmpty { s.prune() }
             return
         }
         let unit = PixelRect(x: 0, y: 0, width: 1, height: 1)
         let def = adjusted(s.defaultPixelValue, unit, fmt, prepared, nil)
         var out = Surface.withDefault(fmt, def)
-        let r = s.tileBounds
-        if !r.isEmpty { out.writeRegion(r, adjusted(s.readRegion(r), r, fmt, prepared, nil)) }
+        // Everything the mask doesn't store reads as its default, which `out` already holds
+        // adjusted. So only the stored tiles are adjusted, not the rectangle around them.
+        for c in s.tileCoords { out.writeRegion(c.rect, adjusted(s.readRegion(c.rect), c.rect, fmt, prepared, nil)) }
         out.prune()
         s = out
     }

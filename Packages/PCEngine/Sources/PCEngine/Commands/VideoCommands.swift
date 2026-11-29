@@ -94,6 +94,10 @@ public enum VideoCommands: CommandModule {
             if doc.timeline == nil { doc.timeline = Timeline(duration: 1, fps: 30) }
             let fps = doc.timeline?.fps ?? 30
             let n = max(doc.timeline?.duration ?? 1, 1)
+            // A loaded timeline's duration bypasses the validation of timeline.create / setProps.
+            if n > TimelineCommands.maxDuration {
+                throw EngineError.other("the timeline is \(n) frames; a video layer is limited to \(TimelineCommands.maxDuration) frames")
+            }
             let frames = (0..<n).map { _ in Surface(format: fmt) }
             var l = Layer.raster(doc.nextLayerName("Video Layer"), format: fmt)
             l.video = VideoData(frames: frames, fps: fps)

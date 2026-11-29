@@ -62,6 +62,19 @@ extension VideoCommands {
         doc.channels.removeAll()
     }
 
+    /// Frame storage one footage import may keep (whole tiles, all frames together).
+    static let maxFootageBytes: UInt64 = 2 << 30
+
+    /// The document's name without its extension, as a file name: a native document keeps
+    /// whatever name its file declares, parent-directory components included, and the frames are
+    /// written in the chosen folder, not wherever the name leads (photocraft `safe_stem`).
+    static func safeStem(_ name: String) -> String {
+        let leaf = name.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? name
+        let cut = leaf.lastIndex(of: ".").map { String(leaf[..<$0]) } ?? leaf
+        let stem = cut.trimmingCharacters(in: .whitespaces)
+        return stem.isEmpty || stem.allSatisfy { $0 == "." } ? "video" : stem
+    }
+
     /// Loads frames from `path`: a single image (1 frame, or every frame of an animated GIF), or
     /// a folder of images (sorted = an image sequence). Each becomes a full raster frame in `fmt`.
     static func loadFrames(_ s: Session, _ path: String, _ fmt: PixelFormat) throws -> Footage {
@@ -80,6 +93,20 @@ extension VideoCommands {
         var frames: [Surface] = []
         frames.reserveCapacity(files.count)
         var delays: [UInt32] = []
+        // Each frame stores whole tiles however little it draws, so count the tiles kept so far.
+        var keptBytes: UInt64 = 0
+        func keep(_ surface: Surface) throws {
+            // A frame of fully transparent pixels stores no tiles, so the count needs its own limit.
+            if frames.count >= TimelineCommands.maxDuration {
+                throw EngineError.other("the footage has more than \(TimelineCommands.maxDuration) frames")
+            }
+            let tile = UInt64(tileSize) * UInt64(tileSize) * UInt64(surface.format.bytesPerPixel)
+            let (add, o1) = tile.multipliedReportingOverflow(by: UInt64(surface.tileCount))
+            let (sum, o2) = keptBytes.addingReportingOverflow(add)
+            keptBytes = o1 || o2 ? .max : sum
+            if keptBytes > maxFootageBytes { throw EngineError.other("the footage needs more than \(maxFootageBytes >> 20) MiB of frames") }
+            frames.append(surface)
+        }
         for f in files {
             let data: Data
             do { data = try fs.read(f) } catch { throw EngineError.other("read `\(f)`: \(EngineError.wrap(error))") }
@@ -93,7 +120,7 @@ extension VideoCommands {
                         let img = try ImageCodecs.decode(data, options: o)
                         var doc = Document(name: FileCommands.fileName(f), size: img.size, mode: .rgb, depth: .u8)
                         doc.layers = [Layer.raster("Layer 0", surface: img.surface.convertedAny(to: doc.pixelFormat))]
-                        frames.append(try FileCommands.flattened(s, doc, fmt))
+                        try keep(try FileCommands.flattened(s, doc, fmt))
                         delays.append(UInt32(min(max(((fr.delay ?? 0) * 1000).rounded(), 0), Double(UInt32.max))))
                     }
                 } catch {
@@ -104,7 +131,9 @@ extension VideoCommands {
             var doc = try FileCommands.import(s, f, [UInt8](data))
             // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
             if EngineIO.fileExtension(f) == "tga" { tgaAlphaChannelToTransparency(&doc) }
-            frames.append(try FileCommands.flattened(s, doc, fmt))
+            do { try keep(try FileCommands.flattenedChecked(s, doc, fmt, "layer.videoLayers.newVideoLayerFromFile")) } catch {
+                throw EngineError.other("`\(f)`: \(EngineError.wrap(error))")
+            }
         }
         // Only a lone GIF says how fast it plays; a sequence mixing files has no single rate.
         return Footage(frames: frames, fps: files.count == 1 ? fpsFromDelays(delays) : nil)
@@ -210,7 +239,7 @@ extension VideoCommands {
         store(&base)
         let frames = max(base.timeline?.duration ?? 1, 1)
         let fps = max(base.timeline?.fps ?? 30, 1)
-        let stem = base.name.lastIndex(of: ".").map { String(base.name[..<$0]) } ?? base.name
+        let stem = safeStem(base.name)
         let fmt = base.pixelFormat
         let bounds = base.bounds
         let (w, h) = (bounds.width, bounds.height)

@@ -38,8 +38,11 @@ extension FileSystemService {
 public struct LocalFileSystem: FileSystemService {
     public init() {}
     public func read(_ path: String) throws -> Data {
-        do { return try Data(contentsOf: URL(fileURLWithPath: path)) } catch {
-            throw EngineError.other("\(path): \(error.localizedDescription)")
+        // Regular files only: a device or FIFO path (a profile, script or footage path a
+        // document or caller names) would be read until it ends, which it never does.
+        do { return Data(try FileRead.readFile(URL(fileURLWithPath: path))) } catch {
+            let why = "\(error)"
+            throw EngineError.other(why.hasPrefix(path) ? why : "\(path): \(why)")
         }
     }
     /// Written atomically and durably (temporary file, full sync, rename: photocraft-format's
