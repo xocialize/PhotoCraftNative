@@ -18,6 +18,8 @@ enum Store {
     /// photocraft's optional full-size composite (its manifest names it in `full_composite`). Never written here: a save
     /// writes no such member, and removes the file from a directory bundle so no stale picture of the document stays.
     static let fullComposite = "composite/full.png"
+    /// The file a directory save holds an OS lock on (photocraft `SAVE_LOCK`): empty, and left in the bundle.
+    static let saveLock = "save.lock"
 
     static func tilePath(_ h: String) -> String { "tiles/\(h).zst" }
     static func blobPath(_ h: String) -> String { "blobs/\(h).zst" }
@@ -514,6 +516,9 @@ public final class PcraftWriter {
     /// Writes every ZIP64 field even when classic ZIP fits: tests of ZIP64 without multi-gigabyte
     /// documents.
     var forceZip64 = false
+    /// How long a directory save waits for another save of the same bundle, by this writer's process or another
+    /// (photocraft included), before it fails without writing anything (photocraft `set_lock_wait`; 10 s there too).
+    public var lockWait: TimeInterval = 10
     var verified: DirectoryVerificationCache?
     var reverifyBudget = defaultReverifyBudget
 
@@ -744,6 +749,10 @@ public final class PcraftWriter {
     @discardableResult
     public func saveDir(_ doc: Document, _ dir: URL, _ opts: SaveOptions = SaveOptions()) throws(FormatError) -> SaveStats {
         let root = try DirBundle.root(dir.path)
+        // Held to the end: listing the objects, writing this save's, publishing the manifest and removing what it doesn't
+        // name must not interleave with another save's (photocraft #4957).
+        let lock = try DirBundle.lock(root, wait: lockWait)
+        defer { lock?.release() }
         let existing = try DirBundle.listObjects(root)
         // Reject a hostile existing entry before writing any object or manifest. This also covers
         // entries that this save would otherwise leave untouched or garbage-collect.
@@ -968,6 +977,46 @@ enum DirBundle {
             if try canonical(path) != path { throw unsafeEntry(path) }
         }
         return root
+    }
+
+    /// A held save lock. Releasing it (or the process ending) frees the bundle for the next save.
+    final class SaveLock {
+        private var fd: Int32
+        init(fd: Int32) { self.fd = fd }
+        func release() {
+            if fd >= 0 { close(fd) }
+            fd = -1
+        }
+        deinit { release() }
+    }
+
+    /// Holds `root`'s `save.lock` for a directory save, as photocraft does (craft-pcraft-bundle's directory writer;
+    /// Rust's `File::try_lock`, which is `flock` with `LOCK_EX | LOCK_NB`), so two writers, here or in photocraft, take
+    /// turns: each lists the existing objects, writes its own, publishes its manifest and removes what that manifest
+    /// doesn't name, and interleaved one writer's cleanup removes an object the other's manifest needs. The lock is the
+    /// OS's advisory one, gone when the descriptor closes or the process ends, so a crash leaves no stale lock. Another
+    /// save holding it is waited for up to `wait`; after that this save fails without writing anything. On a file system
+    /// without file locks the save goes on unlocked (nil), as photocraft's does.
+    static func lock(_ root: String, wait: TimeInterval) throws(FormatError) -> SaveLock? {
+        let path = FS.join(root, Store.saveLock)
+        try validateFile(root, path)
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o666)
+        guard fd >= 0 else { throw .io(IOError.last(path)) }
+        let start = DispatchTime.now().uptimeNanoseconds
+        while true {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return SaveLock(fd: fd) }
+            let code = errno
+            if code == EINTR { continue }
+            guard code == EWOULDBLOCK else {
+                close(fd)
+                return nil
+            }
+            if Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9 >= wait {
+                close(fd)
+                throw .io(IOError(.other, "another save of \(root) is in progress; nothing was written"))
+            }
+            usleep(20_000)
+        }
     }
 
     static func validateFile(_ root: String, _ path: String) throws(FormatError) {

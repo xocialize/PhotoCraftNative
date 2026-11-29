@@ -1,6 +1,7 @@
 // make <base.pcraft> <upstream.pcraft>: open a native file in photocraft, add what only photocraft writes, save.
 // check <upstream.pcraft> <resaved>:   open both in photocraft (the second a file or a directory bundle) and compare.
 // open <file>...:                      what photocraft says to each file.
+// hold <dir> <ms>, savedir <file> <dir> <wait ms>: the save lock, from photocraft's side.
 use photocraft_doc::{Document, Layer, LayerContent, Path, Subpath};
 use photocraft_format::*;
 use serde_json::{Value, json};
@@ -202,6 +203,27 @@ fn main() {
                 }
             }
         }
-        _ => panic!("make | check | open"),
+        // hold <dir> <ms>: take the bundle's save lock as a photocraft save does (the same call) and keep it that long.
+        "hold" => {
+            let dir = std::path::Path::new(&args[2]);
+            std::fs::create_dir_all(dir).unwrap();
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("save.lock")).unwrap();
+            match file.try_lock() {
+                Ok(()) => println!("held"),
+                Err(e) => println!("not held: {e:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(args[3].parse().unwrap()));
+        }
+        // savedir <file> <dir> <wait ms>: photocraft's own directory save of <file>'s document, waiting that long.
+        "savedir" => {
+            let doc = open(&args[2]);
+            let mut writer = PcraftWriter::new();
+            writer.set_lock_wait(std::time::Duration::from_millis(args[4].parse().unwrap()));
+            match writer.save_dir(&doc, std::path::Path::new(&args[3]), &SaveOptions::default()) {
+                Ok(_) => println!("photocraft saved"),
+                Err(e) => println!("photocraft refused: {e}"),
+            }
+        }
+        _ => panic!("make | check | open | hold | savedir"),
     }
 }

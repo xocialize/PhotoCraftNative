@@ -51,3 +51,16 @@ above.
 
 2026-11-29: every difference was an edit the test made. One loss was found and fixed on the way: `layer.setAdjustment`
 dropped a Gradient Map's `source` when only Reverse changed.
+
+## The save lock (AB-T-0694)
+
+A directory save holds an OS lock on the bundle's `save.lock`, photocraft's and the port's alike. From photocraft's side:
+`pcraft-oracle hold DIR/lock-bundle 25000` takes it as a photocraft save does and keeps it 25 s;
+`pcraft-oracle savedir DIR/upstream.pcraft DIR/lock-bundle 300` is photocraft's own directory save, waiting 300 ms. From
+the port's side, `PCRAFT_ORACLE_DIR=DIR PCRAFT_ORACLE_LOCK=save swift test --filter PhotocraftCarryOracle/lock` saves
+once (outcome in `native-lock.txt`), and `PCRAFT_ORACLE_LOCK=hold` holds the lock for 8 s (`native-holding` appears when
+it is held).
+
+2026-11-29, photocraft 610c86b96, all four as expected: the native save is refused while photocraft holds the lock and
+goes through once it is free; photocraft's save is refused while the port holds it, and with a longer wait goes through
+when the port lets go.

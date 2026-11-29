@@ -52,6 +52,28 @@ func carryBaseDoc() -> Document {
         try Data(w.saveZip(richDoc(.rgb, .u8)).0).write(to: dir.appendingPathComponent("zip64.pcraft"))
     }
 
+    /// The save lock against photocraft (AB-T-0694), in the folder `lock-bundle`. With `PCRAFT_ORACLE_LOCK=save`: one
+    /// directory save waiting half a second, its outcome written to `native-lock.txt` (run while `pcraft-oracle hold`
+    /// holds the lock, and again after). With `PCRAFT_ORACLE_LOCK=hold`: the lock taken here, `native-holding` written,
+    /// and kept for eight seconds (run `pcraft-oracle savedir` meanwhile).
+    @Test func lock() throws {
+        guard let dir = Self.dir, let mode = ProcessInfo.processInfo.environment["PCRAFT_ORACLE_LOCK"] else { return }
+        let bundle = dir.appendingPathComponent("lock-bundle")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        if mode == "hold" {
+            let hold = try SaveLockTests.Hold(bundle)
+            try Data().write(to: dir.appendingPathComponent("native-holding"))
+            Thread.sleep(forTimeInterval: 8)
+            hold.release()
+            return
+        }
+        let w = PcraftWriter()
+        w.lockWait = 0.5
+        var outcome = "native saved"
+        do { try w.saveDir(SaveLockTests.smallDoc("Native"), bundle) } catch { outcome = "native refused: \(error)" }
+        try Data(outcome.utf8).write(to: dir.appendingPathComponent("native-lock.txt"))
+    }
+
     @Test func resave() throws {
         guard let dir = Self.dir else { return }
         let source = dir.appendingPathComponent("upstream.pcraft")
