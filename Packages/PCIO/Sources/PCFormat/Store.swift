@@ -749,15 +749,17 @@ public final class PcraftWriter {
     @discardableResult
     public func saveDir(_ doc: Document, _ dir: URL, _ opts: SaveOptions = SaveOptions()) throws(FormatError) -> SaveStats {
         let root = try DirBundle.root(dir.path)
+        // Reject a hostile existing entry before writing any object or manifest. This also covers
+        // entries that this save would otherwise leave untouched or garbage-collect.
+        for path in [Store.manifest, Store.thumb, Store.composite] { try DirBundle.validateFile(root, FS.join(root, path)) }
+        // Hashing and encoding the document comes first, as in photocraft (`save_dir` prepares, then its directory writer
+        // locks): the slow part of a first save is not time another writer spends waiting.
+        let p = try prepare(doc, opts)
         // Held to the end: listing the objects, writing this save's, publishing the manifest and removing what it doesn't
         // name must not interleave with another save's (photocraft #4957).
         let lock = try DirBundle.lock(root, wait: lockWait)
         defer { lock?.release() }
         let existing = try DirBundle.listObjects(root)
-        // Reject a hostile existing entry before writing any object or manifest. This also covers
-        // entries that this save would otherwise leave untouched or garbage-collect.
-        for path in [Store.manifest, Store.thumb, Store.composite] { try DirBundle.validateFile(root, FS.join(root, path)) }
-        let p = try prepare(doc, opts)
         var stats = p.stats
         if verified?.directory != root { verified = DirectoryVerificationCache(directory: root) }
         verified?.generation += 1
@@ -995,7 +997,8 @@ enum DirBundle {
     /// turns: each lists the existing objects, writes its own, publishes its manifest and removes what that manifest
     /// doesn't name, and interleaved one writer's cleanup removes an object the other's manifest needs. The lock is the
     /// OS's advisory one, gone when the descriptor closes or the process ends, so a crash leaves no stale lock. Another
-    /// save holding it is waited for up to `wait`; after that this save fails without writing anything. On a file system
+    /// save holding it is waited for up to `wait`; after that this save fails having written no object and no manifest
+    /// (the bundle's folders and the lock file itself may have been created). Readers take no lock. On a file system
     /// without file locks the save goes on unlocked (nil), as photocraft's does.
     static func lock(_ root: String, wait: TimeInterval) throws(FormatError) -> SaveLock? {
         let path = FS.join(root, Store.saveLock)

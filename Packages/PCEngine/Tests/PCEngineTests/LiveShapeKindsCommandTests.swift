@@ -141,3 +141,53 @@ import Testing
         #expect(Adjustment.invert.carryingRecords(from: .colorLookup(lookup)) == .invert)
     }
 }
+
+/// A package saved through a session holds photocraft's `save.lock` on the package itself (AB-T-0694): `file.save` writes
+/// a package in place, so the lock the writer takes is the one another app would wait for.
+@Suite struct PackageSaveLockTests {
+    /// Another app's hold: an exclusive `flock` on the package's `save.lock`.
+    final class Hold: @unchecked Sendable {
+        let fd: Int32
+        init(_ package: String) {
+            fd = open(package + "/save.lock", O_RDWR | O_CREAT, 0o666)
+            precondition(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+        }
+        func release() { close(fd) }
+    }
+
+    @Test func aSessionsPackageSaveWaitsForTheLockAndIsRefusedWhenItStaysHeld() throws {
+        let dir = try ioDir("package-lock")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("doc.pcraft").path
+        let s = Session()
+        try s.execute("file.new", ["width": 32, "height": 32, "background": "white"])
+        try s.execute("file.saveAs", ["path": .string(path), "form": "package"])
+        #expect(FileManager.default.fileExists(atPath: path + "/save.lock"))
+        let manifest = try Data(contentsOf: URL(fileURLWithPath: path + "/manifest.json"))
+
+        // Held briefly: the save waits and goes through.
+        try s.execute("layer.new.layer")
+        var hold = Hold(path)
+        let held = hold
+        // On a thread of its own: the shared queues can be busy for seconds when every suite runs at once.
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.5)
+            held.release()
+        }
+        let started = Date()
+        try s.execute("file.save")
+        #expect(Date().timeIntervalSince(started) >= 0.4)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path + "/manifest.json")) != manifest)
+
+        // Held throughout (the writer's 10 s wait): the save is refused, and the package is as the last save left it.
+        let saved = try Data(contentsOf: URL(fileURLWithPath: path + "/manifest.json"))
+        try s.execute("layer.new.layer")
+        hold = Hold(path)
+        #expect { try s.execute("file.save") } throws: { "\($0)".contains("another save") }
+        hold.release()
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path + "/manifest.json")) == saved)
+        #expect(s.active?.isDirty == true)
+        try s.execute("file.save")
+        #expect(s.active?.isDirty == false)
+    }
+}

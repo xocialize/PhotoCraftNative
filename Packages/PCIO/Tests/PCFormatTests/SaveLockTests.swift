@@ -64,7 +64,11 @@ import Testing
         #expect(try PcraftFormat.load(contentsOf: dir) == first)
 
         // Released while a save waits: the save goes through.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { hold.release() }
+        // On a thread of its own: the shared queues can be busy for seconds when every suite runs at once.
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.3)
+            hold.release()
+        }
         w.lockWait = 10
         let waited = Date()
         try w.saveDir(second, dir)
