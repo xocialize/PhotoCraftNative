@@ -43,6 +43,9 @@ extension Session {
             historyGroup?.depth += 1
         } else {
             historyGroup = HistoryGroup(name: name)
+            // The active document's boundary is the moment the group opens: the layers targeted now are the ones undo
+            // restores, whatever a host targets before its first command. Other documents are taken when first changed.
+            captureForHistoryGroup()
         }
     }
 
