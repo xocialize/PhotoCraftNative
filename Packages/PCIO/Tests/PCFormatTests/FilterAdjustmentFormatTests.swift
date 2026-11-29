@@ -1,5 +1,5 @@
-// Filter adjustment layers in `.pcraft` (AB-T-0258): the four kinds round-trip in both containers,
-// and a document holding one is written as format 3, which a format 2 reader refuses as too new.
+// Filter adjustment layers in `.pcraft` (AB-T-0258): the four kinds round-trip in both containers, and a document
+// holding one stays photocraft's format 1 and names the layer kind in `x-xocialize.requires` (AB-D-0304).
 
 import Foundation
 @testable import PCFormat
@@ -30,11 +30,12 @@ import Testing
         return d
     }
 
-    @Test func roundTripsInBothContainersAsFormat3() throws {
+    @Test func roundTripsInBothContainersAsFormat1NamingTheKind() throws {
         let d = Self.doc()
         let bytes = try save(d)
         #expect(try load(bytes) == d)
-        #expect(try Format2Tests.manifestText(bytes).contains("\"format_version\": 3,"))
+        #expect(try Format2Tests.manifestText(bytes).contains("\"format_version\": 1,"))
+        #expect(try Format2Tests.manifestText(bytes).contains("\"x-xocialize.requires\": [\n    \"filter_adjustment\"\n  ]"))
         #expect(try Format2Tests.manifestText(bytes).contains("\"GaussianBlur\""))
         // A package, and a single file streamed to disk, read back the same.
         let dir = tempDir("filters")
@@ -44,25 +45,26 @@ import Testing
             _ = try PcraftWriter().save(d, to: url, as: container)
             #expect(try PcraftFormat.load(contentsOf: url) == d, "\(container)")
         }
-        // ZIP64 too: still format 3 (which allows it).
+        // ZIP64 too: the same manifest.
         let w = PcraftWriter()
         w.forceZip64 = true
         let (big, _) = try w.saveZip(d)
         #expect(try ZipReader(big).isZip64)
-        #expect(try Format2Tests.manifestText(big).contains("\"format_version\": 3,"))
+        #expect(try Format2Tests.manifestText(big) == Format2Tests.manifestText(bytes))
         #expect(try load(big) == d)
     }
 
-    /// Without a filter adjustment layer a save stays photocraft's format 1; with one, a reader of
-    /// format 2 (PhotoCraftNative 0.3) refuses the file as too new rather than failing on the kind.
-    @Test func onlyFilterDocumentsAreFormat3() throws {
-        #expect(try Format2Tests.manifestText(try save(richDoc(.rgb, .u8))).contains("\"format_version\": 1,"))
+    /// Without a filter adjustment layer a save names nothing, and its manifest has no such member: what photocraft
+    /// writes for the document.
+    @Test func onlyFilterDocumentsNameTheKind() throws {
+        let plain = try Format2Tests.manifestText(try save(richDoc(.rgb, .u8)))
+        #expect(plain.contains("\"format_version\": 1,") && !plain.contains("x-xocialize"))
         #expect(Convert.holdsFilterAdjustment(Self.doc().layers))
         #expect(!Convert.holdsFilterAdjustment(richDoc(.rgb, .u8).layers))
-        var tree = try JSONTree.parse(try ZipReader(try save(Self.doc())).read(named: "manifest.json", max: .max))
-        #expect { try Migrate.migrateWith(&tree, Array(Migrate.steps.prefix(1)), target: 2) } throws: { e in
-            if case FormatError.tooNew(found: 3, supported: 2) = e { return true }
-            return false
-        }
+        let dir = tempDir("requires")
+        defer { remove(dir) }
+        _ = try PcraftWriter().saveDir(Self.doc(), dir)
+        let text = String(decoding: try Data(contentsOf: dir.appendingPathComponent("manifest.json")), as: UTF8.self)
+        #expect(text.contains("\"format_version\": 1,") && text.contains("\"filter_adjustment\""))
     }
 }

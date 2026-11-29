@@ -40,6 +40,18 @@ func carryBaseDoc() -> Document {
         try Data(save(carryBaseDoc())).write(to: dir.appendingPathComponent("base.pcraft"))
     }
 
+    /// Three files for `pcraft-oracle open` (AB-D-0304): a plain document whose manifest carries the `x-xocialize.requires`
+    /// member, a document with a filter adjustment layer, and a ZIP64 archive.
+    @Test func versions() throws {
+        guard let dir = Self.dir else { return }
+        let plain = try save(richDoc(.rgb, .u8))
+        try Data(try withManifest(plain) { $0[Manifest.requiresKey] = ["something_native"] }).write(to: dir.appendingPathComponent("member.pcraft"))
+        try Data(save(FilterAdjustmentFormatTests.doc())).write(to: dir.appendingPathComponent("filter.pcraft"))
+        let w = PcraftWriter()
+        w.forceZip64 = true
+        try Data(w.saveZip(richDoc(.rgb, .u8)).0).write(to: dir.appendingPathComponent("zip64.pcraft"))
+    }
+
     @Test func resave() throws {
         guard let dir = Self.dir else { return }
         let source = dir.appendingPathComponent("upstream.pcraft")

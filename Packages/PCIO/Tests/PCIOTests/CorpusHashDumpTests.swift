@@ -39,9 +39,7 @@ import Testing
             try Self.record("\(name).export", p.manifest, bytes)
             w.forceZip64 = true
             let (forced, _) = try w.saveZip(doc)
-            var model = model0
-            model.formatVersion = max(model.formatVersion, pcraftZip64FormatVersion)
-            try Self.record("\(name).zip64", try ManifestJSON.encode(model), forced)
+            try Self.record("\(name).zip64", try ManifestJSON.encode(model0), forced)
             n += 1
         }
         print("MEASURE corpus hash dump: \(n) files")

@@ -65,7 +65,7 @@ import Testing
             #expect(try [UInt8](Data(contentsOf: url)) == bytes, "\(k)")
             #expect(stats == expected)
             #expect(try ZipReader(bytes).isZip64 == forceZip64)
-            #expect(try Self.manifestText(bytes).contains("\"format_version\": \(forceZip64 ? 2 : 1),"))
+            #expect(try Self.manifestText(bytes).contains("\"format_version\": 1,"))
             #expect(try PcraftFormat.load(contentsOf: url) == doc)
             #expect(try load(bytes) == doc)
         }
@@ -121,9 +121,9 @@ import Testing
         #expect(try PcraftCodec.decompress(z, expected: tile.count, what: "t") == tile)
     }
 
-    /// More than 65,535 entries make the archive ZIP64 only once most of it is written: the
-    /// manifest, written first as format 1, is rewritten in place as format 2.
-    @Test func anArchiveThatOutgrowsClassicZipSaysFormat2() throws {
+    /// More than 65,535 entries make the archive ZIP64 only once most of it is written: the manifest, written first,
+    /// stays as it is (format 1; AB-D-0304).
+    @Test func anArchiveThatOutgrowsClassicZipKeepsItsManifest() throws {
         var doc = Document(name: "many", size: PixelSize(width: 8, height: 8), mode: .rgb, depth: .u8)
         var layer = Layer.raster("blocks", format: doc.pixelFormat)
         layer.psdBlocks = (0 ..< 66_000).map { i in PSDLayerBlock(key: "lnsr", data: withUnsafeBytes(of: UInt32(i).littleEndian) { Array($0) }) }
@@ -136,7 +136,7 @@ import Testing
         let zip = try ZipReader(bytes)
         #expect(zip.isZip64 && zip.entries.count == 66_001)
         #expect(zip.entries.first?.name == "manifest.json")
-        #expect(try Self.manifestText(bytes).contains("\"format_version\": 2,"))
+        #expect(try Self.manifestText(bytes).contains("\"format_version\": 1,"))
         #expect(try PcraftFormat.save(doc) == bytes)
         #expect(try PcraftFormat.load(contentsOf: url) == doc)
         #expect(try Self.unzipTests(url) != false)

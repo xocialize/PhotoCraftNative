@@ -152,8 +152,8 @@ final class MemorySampler: Sendable {
         let zip64 = size > 1 << 32
         if tilesPerSide >= 96 { #expect(zip64, "\(size) bytes") }
 
-        // The manifest first (its local header gives its length), saying format 2 exactly when
-        // the file is ZIP64; ZIP64 end records last.
+        // The manifest first (its local header gives its length), photocraft's format 1 whether or not the file is
+        // ZIP64 (AB-D-0304); ZIP64 end records last.
         let handle = try FileHandle(forReadingFrom: url)
         let header = [UInt8](try handle.read(upToCount: 30) ?? Data())
         func le(_ at: Int, _ n: Int) -> Int { (0 ..< n).reduce(0) { $0 | Int(header[at + $1]) << (8 * $1) } }
@@ -163,7 +163,7 @@ final class MemorySampler: Sendable {
         let tail = [UInt8](try handle.readToEnd() ?? Data())
         try handle.close()
         #expect(manifest.utf8.count == manifestLength)
-        #expect(manifest.contains("\"format_version\": \(zip64 ? 2 : 1),"))
+        #expect(manifest.contains("\"format_version\": 1,"))
         #expect((Array(tail[0 ..< 4]) == [0x50, 0x4B, 0x06, 0x07]) == zip64, "ZIP64 locator")
 
         // Load: the peak beyond the memory held once both documents are in memory.

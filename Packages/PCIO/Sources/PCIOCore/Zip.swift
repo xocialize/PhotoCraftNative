@@ -14,7 +14,7 @@
 // Two readers parse the same way: `ZipReader` over bytes in memory, `ZipFileReader` over an open
 // file, reading the end records, the central directory and each entry as it is asked for.
 // Port of photocraft-format (crates/format/src/zip.rs), MIT OR Apache-2.0, © ArtCraft Team and the
-// PhotoCraft contributors; ZIP64 and streaming are this port's (`.pcraft` format 2). DEFLATE
+// PhotoCraft contributors; ZIP64 and streaming are this port's. DEFLATE
 // through Apple's Compression framework (`Deflate`).
 
 import Foundation

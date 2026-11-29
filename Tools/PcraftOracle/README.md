@@ -30,3 +30,13 @@ With photocraft checked out beside this repository (`../photocraft` from the rep
 2026-11-29, photocraft 610c86b96: PhotoCraftNative 0.15.3 lost 23 values across 21 fields in step 4; with the change
 for AB-T-0684 it loses none. When photocraft adds a field, add it to `patched` or `make` in `src/main.rs`, and the
 check shows whether a native save keeps it.
+
+## Versions (AB-D-0304)
+
+`PCRAFT_ORACLE_DIR=DIR swift test --filter PhotocraftCarryOracle` also writes `member.pcraft` (a plain document whose
+manifest carries `x-xocialize.requires`), `filter.pcraft` (a filter adjustment layer) and `zip64.pcraft` (a ZIP64
+archive). `pcraft-oracle open DIR/member.pcraft DIR/filter.pcraft DIR/zip64.pcraft` prints what photocraft says to each.
+
+2026-11-29, photocraft 610c86b96: the first and the third open (9 layers each); the second is refused with
+``manifest JSON: unknown variant `Filter`, expected one of `BrightnessContrast`, …``. The ZIP64 file is a small one with
+every ZIP64 field forced; a real one over 4 GiB was not tried.

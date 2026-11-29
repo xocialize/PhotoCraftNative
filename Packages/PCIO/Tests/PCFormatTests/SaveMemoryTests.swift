@@ -21,19 +21,6 @@ import Testing
         #expect(PcraftCodec.digest(Array("abc".utf8)).hex == PcraftCodec.hash(Array("abc".utf8)))
     }
 
-    /// The version patched into the text is what encoding the model again with that version writes, even when a
-    /// document's own strings hold something like the member.
-    @Test(arguments: allModes, allDepths) func formatVersionPatchIsTheEncodersText(_ mode: ColorMode, _ depth: SampleType) throws {
-        var doc = richDoc(mode, depth)
-        doc.name = "x\n  \"format_version\": 1,\n"
-        var m = try PcraftWriter().prepareWithModel(doc, SaveOptions()).model
-        let text = try ManifestJSON.encode(m)
-        m.formatVersion = pcraftZip64FormatVersion
-        #expect(ManifestJSON.withFormatVersion(text, pcraftZip64FormatVersion) == (try ManifestJSON.encode(m)))
-        #expect(ManifestJSON.withFormatVersion(text, 10) == nil, "a longer number changes the length")
-        #expect(ManifestJSON.formatVersionRange(Array("{\n  \"generator\": \"g\"\n}".utf8)) == nil)
-    }
-
     /// Objects come out in path order (blobs, then tiles, each by hash), named by their content's hash.
     @Test func objectsAreInPathOrder() throws {
         let p = try PcraftWriter().prepare(richDoc(.rgb, .u8), SaveOptions())

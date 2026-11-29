@@ -41,7 +41,7 @@ enum Convert {
     }
 
     /// Whether any layer of `layers` (groups included, hidden or not) is a filter adjustment layer:
-    /// a manifest holding one is format 3 (`pcraftFilterFormatVersion`).
+    /// a manifest holding one names it in `Manifest.requires`.
     static func holdsFilterAdjustment(_ layers: [Layer]) -> Bool {
         layers.contains { l in
             if case .adjustment(.filter) = l.content { return true }

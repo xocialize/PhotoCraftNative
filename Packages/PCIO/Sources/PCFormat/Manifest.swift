@@ -15,28 +15,24 @@
 import PCDocument
 import PCFoundation
 
-/// Newest manifest version this build reads and writes.
+/// The manifest version this build reads and writes: photocraft's own `format_version`, and nothing else (AB-D-0304).
+/// The number space is photocraft's. A file saying more is one photocraft changed the format for, and is refused as
+/// too new until its migration is ported; the two exceptions are the legacy native numbers below.
 ///
-/// - 1: photocraft's format. Every directory bundle (package) and every single-file bundle that
-///   fits classic ZIP is written as version 1, so photocraft keeps opening them.
-/// - 2: the same document schema in a single file that needs ZIP64 (over 4 GiB, or over 65,535
-///   entries; AB-T-0240). Written only then: a reader without ZIP64 can't open the archive, and the
-///   version tells one that gets past it (an unzipped copy) what it holds. Version 1 manifests
-///   migrate to 2 unchanged.
-/// - 3: a document holding a filter adjustment layer (`Adjustment.filter`: Grain, Add Noise,
-///   Gaussian Blur, Motion Blur; AB-T-0258), in either container. Written only then: a reader
-///   without the kind can't decode the layer, and the version has it refuse the file as too new
-///   (photocraft and PhotoCraftNative 0.3 do) instead of failing on an unknown adjustment. Version
-///   2 manifests migrate to 3 unchanged.
-public let pcraftFormatVersion: UInt32 = 3
+/// What the port adds to the format does not change this number. A document that needs something photocraft's reader
+/// lacks names it in the manifest's `x-xocialize.requires` member (`Manifest.requires`), which photocraft skips.
+public let pcraftFormatVersion: UInt32 = 1
 
-/// The manifest version photocraft reads and writes, written whenever a bundle doesn't need more.
+/// The manifest version photocraft reads and writes (the same number; kept for callers that named it).
 public let pcraftPhotocraftFormatVersion: UInt32 = 1
 
-/// The manifest version of a single file that needs ZIP64 (and nothing newer).
+/// Legacy, no longer written: PhotoCraftNative up to 0.16.0 wrote 2 for a single file that needed ZIP64 (AB-D-0137).
+/// Such a file, recognised by its generator, still opens. A ZIP64 archive now says format 1: the container says what
+/// it is, and its manifest is one photocraft reads.
 public let pcraftZip64FormatVersion: UInt32 = 2
 
-/// The manifest version of a document holding a filter adjustment layer.
+/// Legacy, no longer written: PhotoCraftNative up to 0.16.0 wrote 3 for a document holding a filter adjustment layer
+/// (AB-D-0142). Such a file, recognised by its generator, still opens. The layer is now named in `Manifest.requires`.
 public let pcraftFilterFormatVersion: UInt32 = 3
 
 /// Hex-encoded BLAKE3 hash (64 chars).
@@ -117,6 +113,18 @@ public struct Manifest: Codable, Hashable, Sendable {
     /// Optional previews present in the bundle.
     public var thumbnail: String?
     public var composite: String?
+    /// What a reader must understand beyond photocraft's format to open this document, by name
+    /// (`"x-xocialize.requires"`; left out when empty). photocraft's reader skips members it does not name, so the
+    /// member never stops it; a reader here refuses a name it does not know. Advisory: a writer that does not know the
+    /// member drops it, so nothing is decided from its absence.
+    public var requires: [String] = []
+
+    /// The member's name. Prefixed, so it cannot meet a member photocraft adds (its own are plain snake_case).
+    public static let requiresKey = "x-xocialize.requires"
+    /// A filter adjustment layer (`Adjustment.filter`; AB-T-0258), which photocraft has no kind for.
+    public static let filterAdjustmentFeature = "filter_adjustment"
+    /// The names this build understands.
+    public static let knownFeatures: Set<String> = [filterAdjustmentFeature]
 
     public init(formatVersion: UInt32, generator: String, document: DocM, thumbnail: String? = nil, composite: String? = nil) {
         self.formatVersion = formatVersion; self.generator = generator; self.document = document
@@ -130,6 +138,7 @@ public struct Manifest: Codable, Hashable, Sendable {
         document = try c.req("document")
         thumbnail = try c.opt("thumbnail")
         composite = try c.opt("composite")
+        requires = try c.def(Manifest.requiresKey, [])
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -139,6 +148,7 @@ public struct Manifest: Codable, Hashable, Sendable {
         try c.put("document", document)
         try c.putOpt("thumbnail", thumbnail)
         try c.putOpt("composite", composite)
+        if !requires.isEmpty { try c.put(Manifest.requiresKey, requires) }
     }
 }
 

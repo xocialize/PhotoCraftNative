@@ -511,8 +511,8 @@ public final class PcraftWriter {
     /// Compressed objects by name (ZIP mode), costing at most `zipCacheBudget`.
     var compressedObjects: [ObjectName: StoredObject] = [:]
     var zipCacheBudget = defaultZipCacheBudget
-    /// Writes every ZIP64 field (and a format 2 manifest) even when classic ZIP fits: tests of
-    /// format 2 without multi-gigabyte documents.
+    /// Writes every ZIP64 field even when classic ZIP fits: tests of ZIP64 without multi-gigabyte
+    /// documents.
     var forceZip64 = false
     var verified: DirectoryVerificationCache?
     var reverifyBudget = defaultReverifyBudget
@@ -572,11 +572,11 @@ public final class PcraftWriter {
         var previews: [(String, [UInt8])] = []
         if let t = opts.thumbnail { previews.append((Store.thumb, try png(Store.thumb, t))) }
         if let t = opts.composite { previews.append((Store.composite, try png(Store.composite, t))) }
-        // photocraft's version unless the document (a filter adjustment layer) or the container
-        // (`saveZip` decides that) needs more.
-        let version = Convert.holdsFilterAdjustment(doc.layers) ? pcraftFilterFormatVersion : pcraftPhotocraftFormatVersion
-        let manifest = Manifest(formatVersion: version, generator: PcraftWriter.generator, document: document,
+        // Always photocraft's version (AB-D-0304). A filter adjustment layer, which photocraft has no kind for, is named
+        // in `requires`; a ZIP64 container says what it is itself.
+        var manifest = Manifest(formatVersion: pcraftFormatVersion, generator: PcraftWriter.generator, document: document,
                                 thumbnail: opts.thumbnail == nil ? nil : Store.thumb, composite: opts.composite == nil ? nil : Store.composite)
+        if Convert.holdsFilterAdjustment(doc.layers) { manifest.requires = [Manifest.filterAdjustmentFeature] }
         // JSON can't hold NaN or the infinities (they would load as errors): refuse the save
         // instead, naming the value (photocraft #1101).
         do throws(Finite.Problem) {
@@ -634,7 +634,7 @@ public final class PcraftWriter {
     }
 
     /// Saves as a ZIP bundle in memory: classic ZIP with a format 1 manifest when it fits (what
-    /// photocraft reads), ZIP64 with a format 2 manifest when it doesn't (over 4 GiB or 65,535
+    /// photocraft reads), ZIP64 with the same manifest when it doesn't (over 4 GiB or 65,535
     /// entries). `save(_:to:as:)` writes a single file without holding it.
     public func saveZip(_ doc: Document, _ opts: SaveOptions = SaveOptions()) throws(FormatError) -> ([UInt8], SaveStats) {
         let p = try prepare(doc, opts)
@@ -652,30 +652,14 @@ public final class PcraftWriter {
     static let zipBatchBytes = 32 << 20
 
     /// Writes prepared bundle `p` as a ZIP archive into `sink`, entry by entry: manifest, previews,
-    /// then the objects in path order, compressed a batch at a time. A format 1 manifest is
-    /// rewritten in place as format 2 (the same length) if the archive turns out to need ZIP64; a
-    /// format 3 one (a filter adjustment layer) already allows it. Holds the central directory and
+    /// then the objects in path order, compressed a batch at a time. The manifest is the
+    /// same whether or not the archive turns out to need ZIP64 (AB-D-0304). Holds the central directory and
     /// at most two batches beyond the document: not the manifest, once it is written, when `p` is
     /// handed over (AB-T-0328).
     func writeZip<Sink: ZipSink>(_ p: consuming Prepared, into sink: Sink) throws(FormatError) -> (Sink, SaveStats) {
-        var manifest = p.manifest, version = p.formatVersion
+        var manifest = p.manifest
         p.manifest = []
         var stats = p.stats
-        if forceZip64 && version < pcraftZip64FormatVersion {
-            manifest = try Self.manifest(manifest, saying: pcraftZip64FormatVersion)
-            version = pcraftZip64FormatVersion
-        }
-        // Format 2 differs from 1 only in the version's digits: where they are and the format 2 text's CRC are worked
-        // out now, so the text isn't kept while the objects stream.
-        var zip64Patch: (offset: Int, digits: [UInt8], crc: UInt32)?
-        let digits = Array(String(pcraftZip64FormatVersion).utf8)
-        if version < pcraftZip64FormatVersion, let range = ManifestJSON.formatVersionRange(manifest), range.count == digits.count {
-            // In place and back, not in a copy of the text.
-            let old = Array(manifest[range])
-            manifest.replaceSubrange(range, with: digits)
-            zip64Patch = (range.lowerBound, digits, CRC32.checksum(manifest))
-            manifest.replaceSubrange(range, with: old)
-        }
         var z = ZipStreamWriter(sink, forceZip64: forceZip64)
         do {
             try z.add(Store.manifest, manifest)
@@ -739,25 +723,12 @@ public final class PcraftWriter {
             batch.objects = []
         }
         do {
-            if z.usesZip64 && version < pcraftZip64FormatVersion {
-                guard let patch = zip64Patch else { throw FormatError.unsupported("manifest: format \(pcraftZip64FormatVersion) changes its length") }
-                try z.patchStored(0, at: patch.offset, patch.digits, crc: patch.crc)
-            }
             let out = try z.finish()
             compressedObjects = next
             return (out, stats)
         } catch {
             throw FormatError.wrap(error)
         }
-    }
-
-    /// Manifest text `json` saying format `version`, the same length: its `format_version` rewritten in place
-    /// (`ManifestJSON.withFormatVersion`), as encoding its model again with that version would write it.
-    static func manifest(_ json: [UInt8], saying version: UInt32) throws(FormatError) -> [UInt8] {
-        guard let out = ManifestJSON.withFormatVersion(json, version) else {
-            throw FormatError.unsupported("manifest: format \(version) changes its length")
-        }
-        return out
     }
 
     /// Saves into a directory bundle: reuses only valid existing objects, rewrites missing or

@@ -45,9 +45,7 @@ enum SaveHashDump {
         let z64 = PcraftWriter()
         z64.forceZip64 = true
         let (forced, _) = try z64.saveZip(doc)
-        var model = model0
-        model.formatVersion = max(model.formatVersion, pcraftZip64FormatVersion)
-        try SaveHashDump.record("\(name).zip64", manifest: try ManifestJSON.encode(model), file: forced)
+        try SaveHashDump.record("\(name).zip64", manifest: try ManifestJSON.encode(model0), file: forced)
         let dir = tempDir("hash-dump")
         defer { remove(dir) }
         let single = dir.appendingPathComponent("single.pcraft"), package = dir.appendingPathComponent("package.pcraft")

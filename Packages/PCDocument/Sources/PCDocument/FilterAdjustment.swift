@@ -12,7 +12,7 @@ import Foundation
 /// fixed in document space by their seed, so every tile, band and level of detail draws the same one.
 ///
 /// Photoshop has no such layer (only the destructive filters and smart filters of the same names):
-/// a PSD keeps none of them, and `.pcraft` writes a document holding one as format 3.
+/// a PSD keeps none of them, and `.pcraft` names the kind in its manifest's `x-xocialize.requires` (AB-D-0304).
 public enum FilterAdjustment: Hashable, Sendable, Codable {
     case grain(Grain)
     case addNoise(AddNoise)

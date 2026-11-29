@@ -1,5 +1,6 @@
-// `.pcraft` format 2 (AB-T-0240): ZIP64 single files, the version each form writes, the v1 → v2
-// migration, the package form's type declarations and incremental saves.
+// `.pcraft` containers (AB-T-0240) and versions (AB-D-0304): ZIP64 single files, photocraft's format version in every
+// form, the legacy native numbers 2 and 3, the `x-xocialize.requires` member, the package form's type declarations and
+// incremental saves.
 
 import Foundation
 @testable import PCFormat
@@ -20,9 +21,9 @@ import Testing
         #expect(try Self.manifestText(bytes).contains("\"format_version\": 1,"))
     }
 
-    /// A single file that needs ZIP64 says format 2 and reopens equal (forced here; the real
-    /// thing is `Zip64BigTests`).
-    @Test func zip64SingleFilesAreFormat2AndRoundTrip() throws {
+    /// A single file that needs ZIP64 still says photocraft's format 1 (the container says what it is) and reopens
+    /// equal (forced here; the real thing is `Zip64BigTests`).
+    @Test func zip64SingleFilesStayFormat1AndRoundTrip() throws {
         let doc = richDoc(.cmyk, .u16)
         let w = PcraftWriter()
         w.forceZip64 = true
@@ -31,49 +32,100 @@ import Testing
         let zip = try ZipReader(bytes)
         #expect(zip.isZip64)
         #expect(zip.entries.first?.name == "manifest.json")
-        #expect(try Self.manifestText(bytes).contains("\"format_version\": 2,"))
+        #expect(try Self.manifestText(bytes).contains("\"format_version\": 1,"))
+        // The manifest is the one a classic archive of the document holds.
+        #expect(try Self.manifestText(bytes) == Self.manifestText(try save(doc)))
         #expect(PcraftFormat.isPcraft(bytes))
         #expect(try load(bytes) == doc)
-        // Read back migrated to the newest format.
-        #expect(try PcraftFormat.readManifest(bytes).formatVersion == PcraftFormat.formatVersion)
-        // An incremental resave reuses every object (and its CRC) and stays format 2.
+        #expect(try PcraftFormat.readManifest(bytes).formatVersion == 1)
+        // An incremental resave reuses every object (and its CRC).
         let (again, s2) = try w.saveZip(doc)
         #expect(s2.tilesWritten == 0 && s2.tilesReused == s2.tilesTotal)
         #expect(again == bytes)
     }
 
-    /// Format 1 bundles (photocraft's, and every earlier save) open, migrated to the newest
-    /// format (3) without a change to the document; a format newer than 3 is refused.
-    @Test func format1OpensAndFormat4IsRefused() throws {
+    /// The number space is photocraft's: this build reads what photocraft reads (1). The 2 and 3 PhotoCraftNative wrote
+    /// up to 0.16.0 open only with its generator; the same number from photocraft is its own newer format.
+    @Test func format1OpensAndANewerPhotocraftFormatIsRefused() throws {
+        #expect(PcraftFormat.formatVersion == 1)
         let doc = richDoc(.rgb, .f32)
         let v1 = try save(doc)
         #expect(try Self.manifestText(v1).contains("\"format_version\": 1,"))
         #expect(try load(v1) == doc)
         let m = try PcraftFormat.readManifest(v1)
-        #expect(m.formatVersion == PcraftFormat.formatVersion)
-        // The same manifest saying 2, in a classic archive, loads the same: the version describes
-        // what the container may be, not the document.
-        let v2 = try withManifest(v1) { $0["format_version"] = 2 }
-        #expect(try load(v2) == doc)
-        #expect(try PcraftFormat.readManifest(v2).document == m.document)
-        let v3 = try withManifest(v1) { $0["format_version"] = 3 }
-        #expect(try load(v3) == doc)
+        #expect(m.formatVersion == 1 && m.requires.isEmpty)
+        // Written by this port, 2 and 3 are the legacy native numbers: the same document.
+        for legacy in [2, 3] {
+            let old = try withManifest(v1) { $0["format_version"] = legacy }
+            #expect(try load(old) == doc)
+            #expect(try PcraftFormat.readManifest(old).document == m.document)
+        }
+        // Written by photocraft, they are formats this build has no migration for.
+        for version in [2, 3] {
+            let theirs = try withManifest(v1) { $0["format_version"] = version; $0["generator"] = "photocraft-format 0.30.0" }
+            #expect { try load(theirs) } throws: { e in
+                if case FormatError.tooNew(found: UInt32(version), supported: 1) = e { return true }
+                return false
+            }
+        }
         let v4 = try withManifest(v1) { $0["format_version"] = 4 }
         #expect { try load(v4) } throws: { e in
-            if case FormatError.tooNew(found: 4, supported: 3) = e { return true }
+            if case FormatError.tooNew(found: 4, supported: 1) = e { return true }
             return false
         }
     }
 
-    /// 1 → 2 → 3 (the newest) change nothing but the version.
-    @Test func v1ToV2MigrationChangesOnlyTheVersion() throws {
+    /// The files 0.16.0 wrote, as they were on disk, still open.
+    @Test func filesWrittenAsFormat2And3StillOpen() throws {
+        #expect(try Self.manifestText(LegacyNativeFormat.format3).contains("\"format_version\": 3,"))
+        let three = try load(LegacyNativeFormat.format3)
+        #expect(three.layers.map(\.name) == ["Background", "Paint", "Blur"])
+        guard case .adjustment(.filter(.gaussianBlur(let blur))) = three.layers[2].content else {
+            Issue.record("the filter adjustment layer")
+            return
+        }
+        #expect(blur.radius == 7.25)
+        let m3 = try PcraftFormat.readManifest(LegacyNativeFormat.format3)
+        #expect(m3.formatVersion == 1 && m3.requires == [Manifest.filterAdjustmentFeature])
+
+        #expect(try Self.manifestText(LegacyNativeFormat.format2Zip64).contains("\"format_version\": 2,"))
+        #expect(try ZipReader(LegacyNativeFormat.format2Zip64).isZip64)
+        let two = try load(LegacyNativeFormat.format2Zip64)
+        #expect(two.layers.map(\.name) == ["Background", "Paint"])
+        #expect(try PcraftFormat.readManifest(LegacyNativeFormat.format2Zip64).requires.isEmpty)
+        // Saved again they are format 1, and the same documents.
+        #expect(try Self.manifestText(try save(three)).contains("\"format_version\": 1,"))
+        #expect(try load(try save(three)) == three && (try load(try save(two))) == two)
+    }
+
+    /// `x-xocialize.requires` names what a reader must understand beyond photocraft's format. A name this build does
+    /// not know refuses the file; the member's absence decides nothing.
+    @Test func anUnknownRequirementIsRefusedAndAMissingMemberIsNot() throws {
+        let doc = FilterAdjustmentFormatTests.doc()
+        let bytes = try save(doc)
+        #expect(try PcraftFormat.readManifest(bytes).requires == ["filter_adjustment"])
+        let future = try withManifest(bytes) { $0["x-xocialize.requires"] = ["filter_adjustment", "something_later"] }
+        #expect { try load(future) } throws: { e in
+            if case FormatError.unsupported(let m) = e { return m.contains("something_later") }
+            return false
+        }
+        // A writer that does not know the member drops it (photocraft would): the document still opens.
+        let dropped = try withManifest(bytes) { $0["x-xocialize.requires"] = nil }
+        #expect(try load(dropped) == doc)
+        for junk: Any in [7, "filter_adjustment", [1], ["a": 1]] {
+            let bad = try withManifest(bytes) { $0["x-xocialize.requires"] = junk }
+            #expect(throws: FormatError.self, "\(junk)") { _ = try load(bad) }
+        }
+    }
+
+    /// There are no migration steps, as in photocraft: reading changes nothing in a manifest.
+    @Test func readingAManifestChangesNothingInIt() throws {
         let text = #"{"format_version":1,"generator":"photocraft-format 0.1.0","document":{"id":18446744073709551615,"x":0.30000001192092896}}"#
         var v = try JSONTree.parse(Array(text.utf8))
         let before = v
         #expect(try Migrate.migrate(&v) == 1)
-        #expect(v["format_version"] == .number("3"))
-        v["format_version"] = .number("1")
         #expect(v == before)
+        #expect(Migrate.steps.isEmpty)
     }
 
     @Test func packageAndSingleFileFormsSaveAndReopen() throws {

@@ -1,5 +1,6 @@
 // make <base.pcraft> <upstream.pcraft>: open a native file in photocraft, add what only photocraft writes, save.
 // check <upstream.pcraft> <resaved>:   open both in photocraft (the second a file or a directory bundle) and compare.
+// open <file>...:                      what photocraft says to each file.
 use photocraft_doc::{Document, Layer, LayerContent, Path, Subpath};
 use photocraft_format::*;
 use serde_json::{Value, json};
@@ -181,6 +182,15 @@ fn main() {
     match args[1].as_str() {
         "make" => make(&args[2], &args[3]),
         "check" => check(&args[2], &args[3]),
-        _ => panic!("make | check"),
+        // open <file>...: what photocraft says to each.
+        "open" => {
+            for path in &args[2..] {
+                match load_from_bytes(&std::fs::read(path).unwrap()) {
+                    Ok(doc) => println!("{path}: opens, {} layers", doc.layers.len()),
+                    Err(e) => println!("{path}: {e}"),
+                }
+            }
+        }
+        _ => panic!("make | check | open"),
     }
 }
