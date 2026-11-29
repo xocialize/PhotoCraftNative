@@ -381,7 +381,7 @@ enum VectorCommands: CommandModule {
     static func liveFromParams(_ cmd: String, _ kind: String, _ p: JSONValue, _ prev: LiveShape?) throws -> LiveShape {
         var prevRect: SIMD4<Double>?
         switch prev {
-        case .rect(let r, _)?, .ellipse(let r)?, .polygon(let r, _, _)?: prevRect = r
+        case .rect(let r, _)?, .ellipse(let r)?, .polygon(let r, _, _, _)?, .triangle(let r, _)?: prevRect = r
         default: prevRect = nil
         }
         func rect() throws -> SIMD4<Double> {
@@ -400,18 +400,32 @@ enum VectorCommands: CommandModule {
             return .rect(rect: try rect(), radii: radii(p) ?? r)
         case "ellipse":
             return .ellipse(rect: try rect())
+        case "triangle":
+            // An opened triangle keeps its kind and rounding through a geometry edit (photocraft #13350); the radius
+            // itself has no parameter here yet.
+            var pc = 0.0
+            if case .triangle(_, let c)? = prev { pc = c }
+            return .triangle(rect: try rect(), cornerRadius: pc)
         case "polygon", "star":
-            var (ps, pr): (UInt32, Double) = (5, kind == "star" ? 0.5 : 1)
-            if case .polygon(_, let sides, let ratio)? = prev { (ps, pr) = (sides, ratio) }
+            var (ps, pr, pc): (UInt32, Double, Double) = (5, kind == "star" ? 0.5 : 1, 0)
+            if case .polygon(_, let sides, let ratio, let c)? = prev { (ps, pr, pc) = (sides, ratio, c) }
             let sides = f64(p, "sides").map { UInt32(min(max($0.rounded(), 3), 100)) } ?? ps
             let ratio = f64(p, "starRatio").map { min(max($0, 0.01), 1) } ?? (kind == "star" && pr >= 1 ? 0.5 : pr)
-            return .polygon(rect: try rect(), sides: sides, starRatio: kind == "polygon" && f64(p, "starRatio") == nil ? 1 : ratio)
+            return .polygon(rect: try rect(), sides: sides, starRatio: kind == "polygon" && f64(p, "starRatio") == nil ? 1 : ratio,
+                            cornerRadius: pc)
         case "line":
             var (pf, pto, pw): (SIMD2<Double>?, SIMD2<Double>?, Double) = (nil, nil, 1)
             if case .line(let from, let to, let weight)? = prev { (pf, pto, pw) = (from, to, weight) }
+            if case .arrowLine(let from, let to, let weight, _, _, _, _, _)? = prev { (pf, pto, pw) = (from, to, weight) }
             guard let from = nums(p, "from", 2).map({ SIMD2($0[0], $0[1]) }) ?? pf else { throw EngineError.bad(cmd, "`from`: [x, y] is required") }
             guard let to = nums(p, "to", 2).map({ SIMD2($0[0], $0[1]) }) ?? pto else { throw EngineError.bad(cmd, "`to`: [x, y] is required") }
-            return .line(from: from, to: to, weight: max(f64(p, "weight") ?? pw, 0))
+            let weight = max(f64(p, "weight") ?? pw, 0)
+            // An opened arrow keeps its heads through a geometry edit (photocraft #6408); the heads have no parameters
+            // here yet.
+            if case .arrowLine(_, _, _, let start, let end, let width, let length, let concavity)? = prev {
+                return .arrowLine(from: from, to: to, weight: weight, start: start, end: end, width: width, length: length, concavity: concavity)
+            }
+            return .line(from: from, to: to, weight: weight)
         default:
             throw EngineError.bad(cmd, "unknown kind `\(kind)`")
         }
@@ -426,8 +440,9 @@ enum VectorCommands: CommandModule {
         switch l {
         case .rect(_, let radii): (0..<4).contains(where: { radii[$0] > 0 }) ? "roundedRect" : "rect"
         case .ellipse: "ellipse"
-        case .polygon(_, _, let ratio): ratio < 1 ? "star" : "polygon"
-        case .line: "line"
+        case .polygon(_, _, let ratio, _): ratio < 1 ? "star" : "polygon"
+        case .triangle: "triangle"
+        case .line, .arrowLine: "line"
         }
     }
 
@@ -481,8 +496,16 @@ enum VectorCommands: CommandModule {
         sh.path = sh.path.transform(a)
         let (m0, m1, m2, m3, tx, ty) = (a.a, a.b, a.c, a.d, a.e, a.f)
         let axisAligned = abs(m1) < 1e-12 && abs(m2) < 1e-12 && m0 > 0 && m3 > 0
-        let live = sh.live
+        var live = sh.live
         sh.live = nil
+        // An arrow with a head stays live only where regenerating it gives the transformed path: an even scale, or a
+        // shaft along an axis (narrower than photocraft's `arrow_axis_scales`; a dropped live shape keeps its path).
+        if case .arrowLine(let from, let to, let weight, let start, let end, let width, let length, _)? = live, start || end {
+            let d = to - from, span = hypot(d.x, d.y)
+            let sound = weight.isFinite && weight >= 0.1 && width.isFinite && width >= 1 && length.isFinite && length >= 1 && span.isFinite && span >= 1
+            let fits = abs(m0 - m3) < 1e-12 || abs(d.x) < 1e-12 || abs(d.y) < 1e-12
+            if !sound || !fits { live = nil }
+        }
         if let l = live, axisAligned {
             func r(_ r: SIMD4<Double>) -> SIMD4<Double> { SIMD4(r.x * m0 + tx, r.y * m3 + ty, r.z * m0, r.w * m3) }
             func pt(_ p: SIMD2<Double>) -> SIMD2<Double> { SIMD2(p.x * m0 + tx, p.y * m3 + ty) }
@@ -491,14 +514,22 @@ enum VectorCommands: CommandModule {
                 sh.live = .rect(rect: r(rect), radii: radii * min(m0, m3))
             case .ellipse(let rect):
                 sh.live = .ellipse(rect: r(rect))
-            case .polygon(let rect, let sides, let ratio):
-                sh.live = .polygon(rect: r(rect), sides: sides, starRatio: ratio)
+            case .polygon(let rect, let sides, let ratio, let cornerRadius):
+                sh.live = .polygon(rect: r(rect), sides: sides, starRatio: ratio, cornerRadius: cornerRadius * min(m0, m3))
+            case .triangle(let rect, let cornerRadius):
+                sh.live = .triangle(rect: r(rect), cornerRadius: cornerRadius * min(m0, m3))
             case .line(let from, let to, let weight):
                 // A line's width scales perpendicular to its direction (#3063).
                 let dx = to.x - from.x, dy = to.y - from.y
                 let oldLength = hypot(dx, dy), newLength = hypot(dx * m0, dy * m3)
                 let widthScale = oldLength > 0 && newLength > 0 ? m0 * m3 * oldLength / newLength : min(m0, m3)
                 sh.live = .line(from: pt(from), to: pt(to), weight: weight * widthScale)
+            case .arrowLine(let from, let to, let weight, let start, let end, let width, let length, let concavity):
+                let dx = to.x - from.x, dy = to.y - from.y
+                let oldLength = hypot(dx, dy), newLength = hypot(dx * m0, dy * m3)
+                let across = oldLength > 0 && newLength > 0 ? m0 * m3 * oldLength / newLength : min(m0, m3)
+                sh.live = .arrowLine(from: pt(from), to: pt(to), weight: weight * across, start: start, end: end, width: width * across,
+                                     length: length * (oldLength > 0 ? newLength / oldLength : min(m0, m3)), concavity: concavity)
             }
         } else if let l = live, (abs(m1) < 1e-12 && abs(m2) < 1e-12) || (abs(m0) < 1e-12 && abs(m3) < 1e-12) {
             // Flips and 90° turns keep rectangles, ellipses and lines live (Image Rotation).

@@ -15,6 +15,9 @@ enum Store {
     static let manifest = "manifest.json"
     static let thumb = "thumb.png"
     static let composite = "composite/preview.png"
+    /// photocraft's optional full-size composite (its manifest names it in `full_composite`). Never written here: a save
+    /// writes no such member, and removes the file from a directory bundle so no stale picture of the document stays.
+    static let fullComposite = "composite/full.png"
 
     static func tilePath(_ h: String) -> String { "tiles/\(h).zst" }
     static func blobPath(_ h: String) -> String { "blobs/\(h).zst" }
@@ -838,7 +841,7 @@ public final class PcraftWriter {
             }
         }
         for (name, data) in p.previews { try DirBundle.writeFile(root, FS.join(root, name), data, durability: .drive) }
-        for stale in [Store.thumb, Store.composite] where !p.previews.contains(where: { $0.name == stale }) {
+        for stale in [Store.thumb, Store.composite, Store.fullComposite] where !p.previews.contains(where: { $0.name == stale }) {
             let path = FS.join(root, stale)
             try DirBundle.validateFile(root, path)
             do throws(IOError) {

@@ -115,8 +115,12 @@ extension LiveShape {
         switch self {
         case .rect(let r, let radii): Self.roundedRect(r.x, r.y, r.z, r.w, radii)
         case .ellipse(let r): Self.ellipse(r.x, r.y, r.z, r.w)
-        case .polygon(let r, let sides, let ratio): Self.polygon(r.x, r.y, r.z, r.w, Int(sides), ratio)
+        case .polygon(let r, let sides, let ratio, let cornerRadius):
+            Self.roundCorners(Self.polygon(r.x, r.y, r.z, r.w, Int(sides), ratio), cornerRadius) { Self.polygonRoundsVertex(ratio, $0) }
+        case .triangle(let r, let cornerRadius): Self.roundCorners(Self.triangle(r.x, r.y, r.z, r.w), cornerRadius) { _ in true }
         case .line(let a, let b, let weight): Self.line(a, b, weight)
+        case .arrowLine(let a, let b, let weight, let start, let end, let width, let length, let concavity):
+            Self.arrowLine(a, b, weight, start: start, end: end, width: width, length: length, concavity: concavity)
         }
     }
 
@@ -184,5 +188,113 @@ extension LiveShape {
         let d = b - a, l = (d * d).sum().squareRoot(), hw = max(weight, 0) / 2
         let (nx, ny) = l > 0 ? (-d.y / l * hw, d.x / l * hw) : (0, hw)
         return VectorPath([.polygon([(a.x + nx, a.y + ny), (b.x + nx, b.y + ny), (b.x - nx, b.y - ny), (a.x - nx, a.y - ny)])])
+    }
+
+    /// Isosceles triangle filling the box: apex at the centre of the top edge, then bottom right and bottom left
+    /// (photocraft `triangle`, #13350).
+    static func triangle(_ x0: Double, _ y0: Double, _ w0: Double, _ h0: Double) -> VectorPath {
+        let (x, w) = w0 < 0 ? (x0 + w0, -w0) : (x0, w0)
+        let (y, h) = h0 < 0 ? (y0 + h0, -h0) : (y0, h0)
+        return VectorPath([.polygon([(x + w / 2, y), (x + w, y + h), (x, y + h)])])
+    }
+
+    /// Does vertex `i` of `polygon` with `starRatio` take the corner radius? Every vertex of a plain polygon; only a
+    /// star's outer points (photocraft `polygon_rounds_vertex`).
+    static func polygonRoundsVertex(_ starRatio: Double, _ i: Int) -> Bool {
+        !(starRatio > 0 && starRatio < 1) || i % 2 == 0
+    }
+
+    /// A rounded vertex: the arc's centre, its tangent points on the edges to the previous and next vertex, the radius
+    /// used and half the vertex's angle (photocraft `fillet`). nil for `r <= 0` or a degenerate vertex.
+    static func fillet(_ prev: SIMD2<Double>, _ v: SIMD2<Double>, _ next: SIMD2<Double>, _ r0: Double)
+        -> (centre: SIMD2<Double>, from: SIMD2<Double>, to: SIMD2<Double>, radius: Double, halfAngle: Double)? {
+        func unit(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> (SIMD2<Double>, Double)? {
+            let d = b - a, l = hypot(d.x, d.y)
+            return l > 1e-9 ? (d / l, l) : nil
+        }
+        if r0.isNaN || r0 <= 0 { return nil }
+        guard let (u1, l1) = unit(v, prev), let (u2, l2) = unit(v, next) else { return nil }
+        let cosine = min(max(u1.x * u2.x + u1.y * u2.y, -1), 1)
+        let half = acos(cosine) / 2
+        guard half >= 1e-6, half <= Double.pi / 2 - 1e-6 else { return nil }
+        let r = min(r0, min(l1, l2) / 2 * tan(half))
+        let t = r / tan(half)
+        let b = u1 + u2, bl = hypot(b.x, b.y)
+        if bl < 1e-9 { return nil }
+        return (v + b / bl * (r / sin(half)), v + u1 * t, v + u2 * t, r, half)
+    }
+
+    /// `path` (closed subpaths of corner knots) with the vertices `rounds` picks rounded by a circular arc of radius `r`
+    /// tangent to both edges (photocraft `round_corners_where`). `r <= 0` leaves it sharp.
+    static func roundCorners(_ path: VectorPath, _ r: Double, _ rounds: (Int) -> Bool) -> VectorPath {
+        if r.isNaN || r <= 0 { return path }
+        var out = path
+        out.subpaths = path.subpaths.map { sp in
+            let n = sp.knots.count
+            if n < 3 || !sp.closed { return sp }
+            func pt(_ i: Int) -> SIMD2<Double> { SIMD2(sp.knots[i % n].anchor.x, sp.knots[i % n].anchor.y) }
+            var knots: [Knot] = []
+            knots.reserveCapacity(n * 2)
+            for i in 0 ..< n {
+                let prev = pt(i + n - 1), v = pt(i), next = pt(i + 1)
+                guard rounds(i), let f = fillet(prev, v, next, r) else {
+                    knots.append(.corner(v.x, v.y))
+                    continue
+                }
+                // The arc as one cubic: handles 4/3·tan(sweep/4)·r long, along the tangents towards the vertex.
+                let sweep = Double.pi - 2 * f.halfAngle
+                let h = 4.0 / 3.0 * tan(sweep / 4) * f.radius
+                func toward(_ a: SIMD2<Double>) -> PCPoint {
+                    let d = v - a, l = max(hypot(d.x, d.y), 1e-12)
+                    return PCPoint(a.x + d.x / l * h, a.y + d.y / l * h)
+                }
+                let from = PCPoint(f.from.x, f.from.y), to = PCPoint(f.to.x, f.to.y)
+                knots.append(Knot(anchor: from, inCtrl: from, outCtrl: toward(f.from), smooth: false))
+                knots.append(Knot(anchor: to, inCtrl: toward(f.to), outCtrl: to, smooth: false))
+            }
+            var s = sp
+            s.knots = knots
+            return s
+        }
+        return out
+    }
+
+    /// A filled line with optional arrowheads at its ends (photocraft `arrow_line`, #6408). `width` and `length` measure
+    /// a head in document pixels; `concavity` is −50…50 percent of `length`. An empty path for non-finite geometry.
+    static func arrowLine(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ weight: Double, start: Bool, end: Bool, width: Double, length: Double,
+                          concavity: Double) -> VectorPath {
+        let d = b - a
+        let distance = hypot(d.x, d.y)
+        if !distance.isFinite || !weight.isFinite { return VectorPath() }
+        if !start && !end { return line(a, b, weight) }
+        if distance < 1 { return VectorPath() }
+        let u = d / distance, v = SIMD2(-u.y, u.x)
+        let size = min(length.isFinite ? max(length, 1) : 1, distance * (start && end ? 0.49 : 0.9))
+        let half = (width.isFinite ? max(width, 1) : 1) / 2
+        let notch = concavity.isFinite ? min(max(concavity, -50), 50) / 100 : 0
+        let hw = max(weight, 0.1) / 2
+        let inner = min(size * (1 - notch * (1 - min(hw / half, 1))), start && end ? distance / 2 : distance)
+        let shaftA = start ? a + u * inner : a
+        let shaftB = end ? b - u * inner : b
+        func side(_ p: SIMD2<Double>, _ dist: Double) -> SIMD2<Double> { p + v * dist }
+        // A head's tip, both outer corners and its rear edge's bent middle; positive `sign` points away from the tip.
+        func head(_ tip: SIMD2<Double>, _ sign: Double) -> [SIMD2<Double>] {
+            let base = tip + u * (sign * size)
+            let rearMiddle = base - u * (sign * size * notch)
+            return [tip, side(base, half), rearMiddle, side(base, -half)]
+        }
+        let startHead = start ? head(a, 1) : nil, endHead = end ? head(b, -1) : nil
+        func wedge(_ h: [SIMD2<Double>], _ from: Int, _ to: Int) -> [SIMD2<Double>] {
+            if notch <= 0 { return [] }
+            let corners = hw > half
+            return (corners ? [h[from]] : []) + [h[2]] + (corners ? [h[to]] : [])
+        }
+        var shaft = [side(shaftA, hw), side(shaftB, hw)]
+        if let h = endHead { shaft += wedge(h, 1, 3) }
+        shaft += [side(shaftB, -hw), side(shaftA, -hw)]
+        if let h = startHead { shaft += wedge(h, 3, 1) }
+        let pieces = [shaft] + [startHead, endHead].compactMap { $0 }
+        if pieces.contains(where: { $0.contains { !$0.x.isFinite || !$0.y.isFinite } }) { return VectorPath() }
+        return VectorPath(pieces.map { Subpath.polygon($0.map { ($0.x, $0.y) }) })
     }
 }

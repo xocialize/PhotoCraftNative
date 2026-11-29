@@ -24,6 +24,9 @@ public struct Pattern: Equatable, Sendable {
     public var width: UInt32
     public var height: UInt32
     public var surface: Surface
+    /// The colour mode Edit › Define Pattern took this pattern from (photocraft `source_mode`); nil where none was
+    /// recorded. Kept through a load and save.
+    public var sourceMode: ColorMode?
 
     /// A pattern with an explicit id (e.g. read from a file).
     public init(id: String, name: String, width: UInt32, height: UInt32, surface: Surface) {

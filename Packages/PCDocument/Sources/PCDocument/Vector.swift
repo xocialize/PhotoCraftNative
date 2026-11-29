@@ -347,12 +347,25 @@ public enum LiveShape: Hashable, Sendable, Codable {
     /// Rectangle `[x, y, w, h]` with corner radii `[tl, tr, br, bl]` (all zero = sharp).
     case rect(rect: SIMD4<Double>, radii: SIMD4<Double>)
     case ellipse(rect: SIMD4<Double>)
-    /// Regular polygon or star inscribed in `rect`; `starRatio` = inner/outer radius (1 = polygon).
-    case polygon(rect: SIMD4<Double>, sides: UInt32, starRatio: Double)
+    /// Regular polygon or star inscribed in `rect`; `starRatio` = inner/outer radius (1 = polygon). `cornerRadius` rounds
+    /// every vertex of a polygon and the outer points of a star (0 = sharp), each within what its edges allow
+    /// (photocraft #13308).
+    case polygon(rect: SIMD4<Double>, sides: UInt32, starRatio: Double, cornerRadius: Double = 0)
+    /// Isosceles triangle filling `rect`: the apex at the centre of the top edge, then the bottom right and the bottom
+    /// left corner. `cornerRadius` rounds all three corners (photocraft #13350). Triangles saved before this kind
+    /// existed are 3-sided polygons and keep that geometry.
+    case triangle(rect: SIMD4<Double>, cornerRadius: Double = 0)
     /// Line from `from` to `to` drawn as a filled bar `weight` px thick.
     case line(from: SIMD2<Double>, to: SIMD2<Double>, weight: Double)
+    /// A line with arrowheads (photocraft #6408): `width` and `length` measure a head in document pixels; `concavity`
+    /// is −50…50 percent of `length`.
+    case arrowLine(from: SIMD2<Double>, to: SIMD2<Double>, weight: Double, start: Bool, end: Bool, width: Double, length: Double,
+                   concavity: Double)
 
-    enum CodingKeys: String, CodingKey { case kind, rect, radii, sides, starRatio = "star_ratio", from, to, weight }
+    enum CodingKeys: String, CodingKey {
+        case kind, rect, radii, sides, starRatio = "star_ratio", cornerRadius = "corner_radius", from, to, weight
+        case start, end, width, length, concavity
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -362,10 +375,19 @@ public enum LiveShape: Hashable, Sendable, Codable {
         case "ellipse": self = .ellipse(rect: try c.decode(SIMD4<Double>.self, forKey: .rect))
         case "polygon":
             self = .polygon(rect: try c.decode(SIMD4<Double>.self, forKey: .rect), sides: try c.decode(UInt32.self, forKey: .sides),
-                            starRatio: try c.decode(Double.self, forKey: .starRatio))
+                            starRatio: try c.decode(Double.self, forKey: .starRatio),
+                            cornerRadius: try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0)
+        case "triangle":
+            self = .triangle(rect: try c.decode(SIMD4<Double>.self, forKey: .rect),
+                             cornerRadius: try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 0)
         case "line":
             self = .line(from: try c.decode(SIMD2<Double>.self, forKey: .from), to: try c.decode(SIMD2<Double>.self, forKey: .to),
                          weight: try c.decode(Double.self, forKey: .weight))
+        case "arrowLine":
+            self = .arrowLine(from: try c.decode(SIMD2<Double>.self, forKey: .from), to: try c.decode(SIMD2<Double>.self, forKey: .to),
+                              weight: try c.decode(Double.self, forKey: .weight), start: try c.decode(Bool.self, forKey: .start),
+                              end: try c.decode(Bool.self, forKey: .end), width: try c.decode(Double.self, forKey: .width),
+                              length: try c.decode(Double.self, forKey: .length), concavity: try c.decode(Double.self, forKey: .concavity))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown live shape \(kind)")
         }
     }
@@ -377,14 +399,32 @@ public enum LiveShape: Hashable, Sendable, Codable {
             try c.encode("rect", forKey: .kind); try c.encode(rect, forKey: .rect); try c.encode(radii, forKey: .radii)
         case .ellipse(let rect):
             try c.encode("ellipse", forKey: .kind); try c.encode(rect, forKey: .rect)
-        case .polygon(let rect, let sides, let ratio):
+        case .polygon(let rect, let sides, let ratio, let cornerRadius):
             try c.encode("polygon", forKey: .kind); try c.encode(rect, forKey: .rect)
             try c.encode(sides, forKey: .sides); try c.encode(ratio, forKey: .starRatio)
+            // photocraft always writes it; left out at 0 here so journals and files from before it are unchanged.
+            if cornerRadius != 0 { try c.encode(cornerRadius, forKey: .cornerRadius) }
+        case .triangle(let rect, let cornerRadius):
+            try c.encode("triangle", forKey: .kind); try c.encode(rect, forKey: .rect); try c.encode(cornerRadius, forKey: .cornerRadius)
         case .line(let from, let to, let weight):
             try c.encode("line", forKey: .kind); try c.encode(from, forKey: .from)
             try c.encode(to, forKey: .to); try c.encode(weight, forKey: .weight)
+        case .arrowLine(let from, let to, let weight, let start, let end, let width, let length, let concavity):
+            try c.encode("arrowLine", forKey: .kind); try c.encode(from, forKey: .from)
+            try c.encode(to, forKey: .to); try c.encode(weight, forKey: .weight)
+            try c.encode(start, forKey: .start); try c.encode(end, forKey: .end); try c.encode(width, forKey: .width)
+            try c.encode(length, forKey: .length); try c.encode(concavity, forKey: .concavity)
         }
     }
+}
+
+/// A Photoshop Frame's placeholder geometry (photocraft `Frame`): an outline normalized to the unit square and its
+/// placement, with an optional stroke. Kept through a load and save; the native engine does not draw or edit frames.
+public struct Frame: Hashable, Sendable, Codable {
+    public var path: VectorPath
+    public var transform: PCAffine
+    public var stroke: ShapeStroke?
+    public init(path: VectorPath, transform: PCAffine, stroke: ShapeStroke? = nil) { self.path = path; self.transform = transform; self.stroke = stroke }
 }
 
 /// A shape layer: a filled and/or stroked path.
@@ -399,6 +439,14 @@ public struct ShapeLayer: Equatable, Sendable {
     /// Data of the PSD vector mask block (`vsms`, else `vmsk`). On export it replaces that entry in
     /// `Layer.psdBlocks` while it still decodes to `path`.
     public var psdRaw: [UInt8]?
+    /// Align Edges (photocraft `use_aligned_rendering`, PSD `sn2P`). Kept through a load and save; the native renderer
+    /// does not fit the shape to whole pixels yet.
+    public var useAlignedRendering = false
+    /// Density `0…1` of the path as the fill's mask (photocraft `density`). Kept through a load and save; the native
+    /// renderer draws every shape at 1.
+    public var density: Float = 1
+    /// The path's feather in px (photocraft `feather`). Kept through a load and save; not rendered natively yet.
+    public var feather: Float = 0
 
     public init(path: VectorPath = VectorPath(), fill: Fill? = nil, stroke: ShapeStroke? = nil, live: LiveShape? = nil,
                 cache: Surface? = nil, psdRaw: [UInt8]? = nil) {

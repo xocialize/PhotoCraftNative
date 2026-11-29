@@ -25,6 +25,9 @@ enum Convert {
     /// Deepest group nesting a bundle may hold: the one nesting limit every consumer of the layer
     /// tree shares (PCDocument's `maxGroupDepthLimit`).
     static let maxGroupDepth = maxGroupDepthLimit
+    /// Most attachments and bytes an import report may hold (photocraft `MAX_CONVERSION_ATTACHMENTS`, `MAX_CONVERSION_BYTES`).
+    static let maxConversionAttachments = 4_096
+    static let maxConversionBytes = 32 << 20
 
     static func tooDeep() -> FormatError { .limitExceeded("layer groups nested deeper than \(maxGroupDepth)") }
 
@@ -150,7 +153,9 @@ enum Convert {
         case .raster(let s):
             content = .raster(surface: surfaceM(s, sink))
         case .group(let g):
-            content = .group(.init(children: children, expanded: g.expanded, artboard: g.artboard))
+            var gm = ContentM.GroupM(children: children, expanded: g.expanded, artboard: g.artboard)
+            gm.frameStroke = g.frameStroke
+            content = .group(gm)
         case .adjustment(let a):
             content = .adjustment(a)
         case .fill(let f):
@@ -166,8 +171,12 @@ enum Convert {
             m.warp = t.warp
             content = .text(m)
         case .shape(let s):
-            content = .shape(.init(fill: s.fill, cache: s.cache.map { surfaceM($0, sink) }, psdRaw: optBlob(s.psdRaw, sink), path: s.path,
-                                   stroke: s.stroke, live: s.live))
+            var m = ContentM.ShapeM(fill: s.fill, cache: s.cache.map { surfaceM($0, sink) }, psdRaw: optBlob(s.psdRaw, sink), path: s.path,
+                                    stroke: s.stroke, live: s.live)
+            m.useAlignedRendering = s.useAlignedRendering
+            m.density = s.density
+            m.feather = s.feather
+            content = .shape(m)
         case .smart(let s):
             let source: SmartSourceM
             switch s.source {
@@ -181,14 +190,18 @@ enum Convert {
             m.warp = s.warp
             m.stackMode = s.stackMode
             m.perspective = s.perspective
+            m.vectorPreview = s.vectorPreview.map { VectorPreviewM(sourceHash: $0.sourceHash, svg: sink.blob($0.svg)) }
             content = .smart(m)
         }
-        return LayerM(
+        var lm = LayerM(
             id: l.id.rawValue, name: l.name, visible: l.visible, locks: l.locks, blend: l.blend, opacity: l.opacity, fillOpacity: l.fillOpacity,
             clipped: l.clipped, mask: l.mask.map { maskM($0, sink) }, vectorMask: l.vectorMask, effects: effectsM(l.effects, sink), label: l.label,
             content: content, psdBlocks: l.psdBlocks.map { ManifestPair(hex($0.key.array), sink.blob($0.data)) }, psdId: l.psdId,
             fillCache: l.fillCache.map { FillCacheM(fill: $0.fill, surface: surfaceM($0.surface, sink)) }, linkGroup: l.linkGroup,
             excludedChannels: l.excludedChannels, blendIf: l.blendIf, advanced: l.advanced, video: l.video.map { videoM($0, sink) })
+        lm.xmp = l.xmp
+        lm.frame = l.frame
+        return lm
     }
 
     static func channelM(_ c: AlphaChannel, _ sink: FormatSink) -> ChannelM {
@@ -219,7 +232,17 @@ enum Convert {
         m.clippingPath = d.clippingPath
         m.quickMask = d.quickMask.map { channelM($0, sink) }
         m.quickMaskUnselected = d.quickMaskUnselected
-        m.patterns = d.patterns.map { PatternM(id: $0.id, name: $0.name, width: $0.width, height: $0.height, surface: surfaceM($0.surface, sink)) }
+        m.patterns = d.patterns.map {
+            var p = PatternM(id: $0.id, name: $0.name, width: $0.width, height: $0.height, surface: surfaceM($0.surface, sink))
+            p.sourceMode = $0.sourceMode
+            return p
+        }
+        m.rulerOrigin = d.rulerOrigin
+        if let c = heldColorIndices(d) { m.colorIndices = ColorIndicesM(layer: c.layer.rawValue, indices: surfaceM(c.indices, sink)) }
+        if let r = d.metadata.importConversion {
+            m.metadata.importConversion = ImportConversionM(schemaVersion: r.schemaVersion, record: sink.blob(r.record),
+                                                            attachments: r.attachments.map { sink.blob($0) })
+        }
         m.colorTable = d.colorTable
         m.duotone = d.duotone
         m.variables = d.variables
@@ -235,6 +258,26 @@ enum Convert {
         return m
     }
 
+    /// The document's colour indices while a save may store them (as photocraft's `doc_m`): the document is Indexed
+    /// Color and the layer's pixels are still the ones they were recorded for. Otherwise they are left out, and
+    /// photocraft maps the layer by nearest colour.
+    static func heldColorIndices(_ d: Document) -> Document.ColorIndices? {
+        guard let c = d.colorIndices, d.colorTable != nil, let l = d.layer(c.layer), let pixels = ownPixels(l),
+              c.indices.format == .gray8, pixels == c.pixels else { return nil }
+        return c
+    }
+
+    /// The layer's own pixels (photocraft `Layer::surface`): a raster layer's, else a text, shape or smart layer's cache.
+    static func ownPixels(_ l: Layer) -> Surface? {
+        switch l.content {
+        case .raster(let s): s
+        case .text(let t): t.cache
+        case .shape(let s): s.cache
+        case .smart(let s): s.cache
+        case .group, .adjustment, .fill: nil
+        }
+    }
+
     /// Every surface a save stores, so their tiles can be hashed up front (in parallel).
     static func forEachSurface(_ d: Document, _ body: (Surface) -> Void) {
         for l in d.layers { surfaces(of: l, body) }
@@ -242,6 +285,7 @@ enum Convert {
         d.selection.map(body)
         d.quickMask.map { body($0.surface) }
         d.patterns.forEach { body($0.surface) }
+        heldColorIndices(d).map { body($0.indices) }
     }
 
     static func surfaces(of l: Layer, _ body: (Surface) -> Void) {
@@ -276,6 +320,7 @@ enum Convert {
         d.selection.map(body)
         d.quickMask.map { body($0.surface) }
         d.patterns.forEach { body($0.surface) }
+        d.colorIndices.map { body($0.indices) }
     }
 
     static func surfaces(of l: LayerM, _ body: (SurfaceM) -> Void) {
@@ -465,7 +510,9 @@ final class Loader {
         case .raster(let s):
             content = .raster(try surface(s))
         case .group(let g):
-            content = .group(LayerGroup(children: children, expanded: g.expanded, artboard: g.artboard))
+            var lg = LayerGroup(children: children, expanded: g.expanded, artboard: g.artboard)
+            lg.frameStroke = g.frameStroke
+            content = .group(lg)
         case .adjustment(let a):
             content = .adjustment(a)
         case .fill(let f):
@@ -483,8 +530,12 @@ final class Loader {
             tl.warp = t.warp
             content = .text(tl)
         case .shape(let s):
-            content = .shape(ShapeLayer(path: s.path, fill: s.fill, stroke: s.stroke, live: s.live, cache: try optSurface(s.cache),
-                                        psdRaw: try optBlob(s.psdRaw)))
+            var sh = ShapeLayer(path: s.path, fill: s.fill, stroke: s.stroke, live: s.live, cache: try optSurface(s.cache),
+                                psdRaw: try optBlob(s.psdRaw))
+            sh.useAlignedRendering = s.useAlignedRendering
+            sh.density = s.density
+            sh.feather = s.feather
+            content = .shape(sh)
         case .smart(let s):
             let cid = contentsId(s.contentsId, s.source)
             let source: SmartSource
@@ -502,6 +553,10 @@ final class Loader {
             so.warp = s.warp.flatMap { w in (w.mesh?.isValid ?? true) ? w : nil }
             so.stackMode = s.stackMode
             so.perspective = s.perspective.flatMap { p in p.count == 9 && p.allSatisfy(\.isFinite) ? p : nil }
+            // Display-only: a missing, damaged or oversized preview is dropped, never an error (as photocraft's loader).
+            if let v = s.vectorPreview, v.sourceHash.count == 32, let svg = try? fetch.blob(v.svg), svg.count <= 16 << 20 {
+                so.vectorPreview = .init(sourceHash: v.sourceHash, svg: svg)
+            }
             content = .smart(so)
         }
         var l = Layer(name: m.name, content: content)
@@ -520,6 +575,9 @@ final class Loader {
         l.vectorMask = m.vectorMask
         l.effects = try effects(m.effects)
         l.label = m.label
+        l.xmp = m.xmp
+        // photocraft keeps a frame on groups only.
+        if case .group = content { l.frame = m.frame }
         l.psdBlocks = blocks
         l.psdId = m.psdId
         l.linkGroup = m.linkGroup
@@ -574,6 +632,14 @@ final class Loader {
         for g in m.metadata.psdGlobalBlocks {
             md.psdGlobalBlocks.append(PSDGlobalBlock(signature: try Convert.key4(g.a), key: try Convert.key4(g.b), data: try fetch.blob(g.c)))
         }
+        if let r = m.metadata.importConversion {
+            if r.attachments.count > Convert.maxConversionAttachments { throw .limitExceeded("import conversion has \(r.attachments.count) attachments") }
+            var attachments: [[UInt8]] = []
+            for a in r.attachments { attachments.append(try fetch.blob(a)) }
+            let record = try fetch.blob(r.record)
+            if attachments.reduce(record.count, { $0 + $1.count }) > Convert.maxConversionBytes { throw .limitExceeded("import conversion exceeds 32 MiB") }
+            md.importConversion = .init(schemaVersion: r.schemaVersion, record: record, attachments: attachments)
+        }
         var paths: [NamedPath] = []
         for p in m.paths { paths.append(NamedPath(name: p.name, path: p.path, psdRaw: try optBlob(p.psdRaw))) }
         var patterns: [Pattern] = []
@@ -585,7 +651,9 @@ final class Loader {
             if p.width > max || p.height > max {
                 throw .limitExceeded("pattern `\(p.name)` is \(p.width)×\(p.height) px (max \(max) per side)")
             }
-            patterns.append(Pattern(id: p.id, name: p.name, width: p.width, height: p.height, surface: try surface(p.surface)))
+            var pattern = Pattern(id: p.id, name: p.name, width: p.width, height: p.height, surface: try surface(p.surface))
+            pattern.sourceMode = p.sourceMode
+            patterns.append(pattern)
         }
         var comps: [LayerComp] = []
         for c in m.layerComps { comps.append(try comp(c)) }
@@ -627,6 +695,13 @@ final class Loader {
         d.notes = m.notes
         d.textStyles = m.textStyles
         d.slices = slices
+        if m.rulerOrigin.x.isFinite && m.rulerOrigin.y.isFinite { d.rulerOrigin = m.rulerOrigin }
+        // Saved only while they held for the layer as saved, so they pair with its pixels as loaded. Side data: indices
+        // for a layer the file doesn't hold, or damaged ones, are dropped (as photocraft's loader).
+        if let c = m.colorIndices, let id = idMap[c.layer], let l = d.layer(id), let pixels = Convert.ownPixels(l),
+           let indices = try? surface(c.indices) {
+            d.colorIndices = .init(layer: id, pixels: pixels, indices: indices)
+        }
         return d
     }
 }

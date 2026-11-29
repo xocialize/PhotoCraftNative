@@ -459,17 +459,22 @@ public enum Adjustment: Hashable, Sendable, Codable {
 
     public struct ChannelMixer: Hashable, Sendable, Codable {
         /// Output R, G, B rows: (red, green, blue, constant).
-        public var matrix: [SIMD4<Float>]
-        public var monochrome: Bool
+        public var matrix: [SIMD4<Float>] { didSet { if matrix != oldValue { cmyk = nil } } }
+        public var monochrome: Bool { didSet { if monochrome != oldValue { cmyk = nil } } }
+        /// photocraft's CMYK mixer (#8047): four rows of `[cyan, magenta, yellow, black, constant]`, which photocraft
+        /// uses instead of `matrix`. Kept as read through a load and save; the native renderer mixes with `matrix`, so
+        /// changing `matrix` or `monochrome` clears it.
+        public var cmyk: JSONValue?
 
         public init(matrix: [SIMD4<Float>], monochrome: Bool = false) { self.matrix = matrix; self.monochrome = monochrome }
 
-        enum CodingKeys: String, CodingKey { case matrix, monochrome }
+        enum CodingKeys: String, CodingKey { case matrix, monochrome, cmyk }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             matrix = try c.decodeFixed([SIMD4<Float>].self, forKey: .matrix, count: 3)
             monochrome = try c.decode(Bool.self, forKey: .monochrome)
+            cmyk = try c.decodeIfPresent(JSONValue.self, forKey: .cmyk).flatMap { $0 == .null ? nil : $0 }
         }
     }
 
@@ -483,12 +488,22 @@ public enum Adjustment: Hashable, Sendable, Codable {
         public var tetrahedral: Bool
         /// Ordered dither of ±½ an 8-bit step to hide banding (Photoshop's "Dither").
         public var dither: Bool
+        /// The LUT file `lut` was read from (photocraft `source`), which photocraft embeds unchanged in a PSD while it
+        /// still parses to `lut`. Kept as read through a load and save.
+        public var source: LutSource?
+
+        /// A Color Lookup's LUT file as loaded: `format` is `cube`, `3dl` or `look`.
+        public struct LutSource: Hashable, Sendable, Codable {
+            public var format: String
+            public var bytes: [UInt8]
+            public init(format: String, bytes: [UInt8]) { self.format = format; self.bytes = bytes }
+        }
 
         public init(name: String, lut: [Float]?, size: UInt32, tetrahedral: Bool = false, dither: Bool = false) {
             self.name = name; self.lut = lut; self.size = size; self.tetrahedral = tetrahedral; self.dither = dither
         }
 
-        enum CodingKeys: String, CodingKey { case name, lut, size, tetrahedral, dither }
+        enum CodingKeys: String, CodingKey { case name, lut, size, tetrahedral, dither, source }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -497,26 +512,31 @@ public enum Adjustment: Hashable, Sendable, Codable {
             size = try c.decode(UInt32.self, forKey: .size)
             tetrahedral = try c.decode(.tetrahedral, or: false)
             dither = try c.decode(.dither, or: false)
+            source = try c.decodeIfPresent(LutSource.self, forKey: .source)
         }
     }
 
     public struct GradientMap: Hashable, Sendable, Codable {
-        public var stops: [GradientMapStop]
+        public var stops: [GradientMapStop] { didSet { if stops != oldValue { source = nil } } }
         public var reverse: Bool
         /// Ordered dither of ±½ an 8-bit step to hide banding.
         public var dither: Bool
+        /// The gradient as Photoshop's Gradient Editor holds it (photocraft `source`, #8351): `stops` is it baked.
+        /// Kept as read through a load and save; changing `stops` clears it, since nothing here rebakes it.
+        public var source: JSONValue?
 
         public init(stops: [GradientMapStop], reverse: Bool = false, dither: Bool = false) {
             self.stops = stops; self.reverse = reverse; self.dither = dither
         }
 
-        enum CodingKeys: String, CodingKey { case stops, reverse, dither }
+        enum CodingKeys: String, CodingKey { case stops, reverse, dither, source }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             stops = try c.decode([GradientMapStop].self, forKey: .stops)
             reverse = try c.decode(Bool.self, forKey: .reverse)
             dither = try c.decode(.dither, or: false)
+            source = try c.decodeIfPresent(JSONValue.self, forKey: .source).flatMap { $0 == .null ? nil : $0 }
         }
     }
 

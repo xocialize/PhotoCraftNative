@@ -29,6 +29,13 @@ public enum Caps: String, CaseIterable, Hashable, Sendable, Codable {
     case allCaps = "AllCaps"
 }
 
+/// Superscript / subscript (Photoshop's `FontBaseline`).
+public enum FontBaseline: String, CaseIterable, Hashable, Sendable, Codable {
+    case normal = "Normal"
+    case superscript = "Superscript"
+    case `subscript` = "Subscript"
+}
+
 /// An OpenType feature setting, e.g. `{ tag: "ss01", value: 1 }`.
 public struct FontFeature: Hashable, Sendable, Codable {
     public var tag: String
@@ -88,6 +95,12 @@ public struct CharStyle: Hashable, Sendable, Codable {
     /// Applied character style (id in `TextStyles`); nil = "None". Attributes above stay fully
     /// resolved; differences from the style are local overrides.
     public var styleSheet: UInt32?
+    /// Superscript or subscript (photocraft `baseline`). Kept through a load and save; drawn at the normal baseline
+    /// natively.
+    public var baseline: FontBaseline = .normal
+    /// Vertical type: roman text runs rotated along the column (photocraft `rotate_roman`). Kept through a load and
+    /// save; not laid out natively.
+    public var rotateRoman = false
 
     public init() {}
 
@@ -101,11 +114,14 @@ public struct CharStyle: Hashable, Sendable, Codable {
         case horizontalScale = "horizontal_scale", verticalScale = "vertical_scale", underline, strikethrough
         case fauxBold = "faux_bold", fauxItalic = "faux_italic", kerning, kern, caps, ligatures
         case discretionaryLigatures = "discretionary_ligatures", features, variations, language, styleSheet = "style_sheet"
+        case baseline, rotateRoman = "rotate_roman"
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = CharStyle()
+        baseline = try c.decode(.baseline, or: .normal)
+        rotateRoman = try c.decode(.rotateRoman, or: false)
         fontFamily = try c.decode(.fontFamily, or: d.fontFamily)
         fontStyle = try c.decode(.fontStyle, or: d.fontStyle)
         postscriptName = try c.decodeIfPresent(String.self, forKey: .postscriptName)
@@ -160,6 +176,9 @@ public struct CharStyle: Hashable, Sendable, Codable {
         try c.encode(variations, forKey: .variations)
         try c.encode(language, forKey: .language)
         try c.encodeIfPresent(styleSheet, forKey: .styleSheet)
+        // photocraft writes these two always; left out at their defaults, so a style from before them is unchanged.
+        if baseline != .normal { try c.encode(baseline, forKey: .baseline) }
+        if rotateRoman { try c.encode(true, forKey: .rotateRoman) }
     }
 }
 

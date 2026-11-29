@@ -189,6 +189,10 @@ public struct DocM: Codable, Hashable, Sendable {
     public var textStyles = TextStyles()
     /// Web slices (user and layer-based; layer ids are remapped on load).
     public var slices = Slices()
+    /// The rulers' zero point in document pixels (photocraft `ruler_origin`; absent = the top-left).
+    public var rulerOrigin = SIMD2<Double>(0, 0)
+    /// Indexed Color pixel indices, where known (photocraft `color_indices`).
+    public var colorIndices: ColorIndicesM?
 
     public init(id: UInt64, name: String, size: PixelSize, resolutionDpi: Float, mode: ColorMode, depth: SampleType, iccProfile: Hash?,
                 layers: [LayerM], channels: [ChannelM], guides: Guides, selection: SurfaceM?, metadata: MetadataM, globalLight: GlobalLight) {
@@ -232,6 +236,8 @@ public struct DocM: Codable, Hashable, Sendable {
         notes = try c.def("notes", [])
         textStyles = try c.def("text_styles", TextStyles())
         slices = try c.def("slices", Slices())
+        rulerOrigin = try c.def("ruler_origin", SIMD2<Double>(0, 0))
+        colorIndices = try c.opt("color_indices")
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -269,7 +275,36 @@ public struct DocM: Codable, Hashable, Sendable {
         // The group name (the slices' export base name) is kept even without slices; photocraft
         // skips an empty list and loses it (its reader accepts either).
         if !slices.isEmpty || !slices.groupName.isEmpty { try c.put("slices", slices) }
+        // photocraft writes the origin always; left out at the top-left, so a file from before it is unchanged.
+        if rulerOrigin != SIMD2<Double>(0, 0) { try c.put("ruler_origin", rulerOrigin) }
+        if let colorIndices { try c.put("color_indices", colorIndices) }
     }
+}
+
+/// photocraft `ColorIndicesM`: the layer (by id) and its pixels' indices.
+public struct ColorIndicesM: Codable, Hashable, Sendable {
+    public var layer: UInt64
+    public var indices: SurfaceM
+    public init(layer: UInt64, indices: SurfaceM) { self.layer = layer; self.indices = indices }
+}
+
+/// photocraft `VectorPreviewM`: a display-only SVG blob beside a smart object's source.
+public struct VectorPreviewM: Codable, Hashable, Sendable {
+    public var sourceHash: [UInt8]
+    public var svg: Hash
+    public init(sourceHash: [UInt8], svg: Hash) { self.sourceHash = sourceHash; self.svg = svg }
+    enum CodingKeys: String, CodingKey { case sourceHash = "source_hash", svg }
+}
+
+/// photocraft `ImportConversionM`: the record and its attachments, each a blob.
+public struct ImportConversionM: Codable, Hashable, Sendable {
+    public var schemaVersion: UInt32
+    public var record: Hash
+    public var attachments: [Hash]
+    public init(schemaVersion: UInt32, record: Hash, attachments: [Hash]) {
+        self.schemaVersion = schemaVersion; self.record = record; self.attachments = attachments
+    }
+    enum CodingKeys: String, CodingKey { case schemaVersion = "schema_version", record, attachments }
 }
 
 /// photocraft-geom `Size` (two u32).
@@ -376,10 +411,14 @@ public struct PatternM: Codable, Hashable, Sendable {
     public var width: UInt32
     public var height: UInt32
     public var surface: SurfaceM
+    /// The colour mode the pattern was defined from (photocraft `source_mode`; absent in older files).
+    public var sourceMode: ColorMode?
 
     public init(id: String, name: String, width: UInt32, height: UInt32, surface: SurfaceM) {
         self.id = id; self.name = name; self.width = width; self.height = height; self.surface = surface
     }
+
+    enum CodingKeys: String, CodingKey { case id, name, width, height, surface, sourceMode = "source_mode" }
 }
 
 public struct NamedPathM: Codable, Hashable, Sendable {
@@ -539,6 +578,10 @@ public struct LayerM: Codable, Hashable, Sendable {
     /// Advanced Blending switches; omitted at Photoshop's defaults.
     public var advanced = AdvancedBlending()
     public var video: VideoDataM?
+    /// The layer's own XMP packet (photocraft `xmp`).
+    public var xmp: String?
+    /// A frame layer's geometry (photocraft `frame`).
+    public var frame: Frame?
 
     public init(id: UInt64, name: String, visible: Bool, locks: Locks, blend: BlendMode, opacity: Float, fillOpacity: Float, clipped: Bool,
                 mask: MaskM?, vectorMask: VectorMask?, effects: EffectsM, label: LabelColor, content: ContentM, psdBlocks: [ManifestPair<String, Hash>],
@@ -573,6 +616,8 @@ public struct LayerM: Codable, Hashable, Sendable {
         blendIf = try c.def("blend_if", BlendIf())
         advanced = try c.def("advanced", AdvancedBlending())
         video = try c.opt("video")
+        xmp = try c.opt("xmp")
+        frame = try c.opt("frame")
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -598,6 +643,8 @@ public struct LayerM: Codable, Hashable, Sendable {
         if !blendIf.isDefault { try c.put("blend_if", blendIf) }
         if !advanced.isDefault { try c.put("advanced", advanced) }
         try c.putOpt("video", video)
+        if let xmp { try c.put("xmp", xmp) }
+        if let frame { try c.put("frame", frame) }
     }
 }
 
@@ -618,6 +665,8 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         public var expanded: Bool
         /// Artboard (Layer › New › Artboard).
         public var artboard: Artboard?
+        /// A Photoshop Frame's stroke (photocraft `frame_stroke`).
+        public var frameStroke: ShapeStroke?
         public init(children: [LayerM], expanded: Bool, artboard: Artboard?) { self.children = children; self.expanded = expanded; self.artboard = artboard }
     }
 
@@ -648,7 +697,15 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         public var psdRaw: Hash?
         public var path = VectorPath()
         public var stroke: ShapeStroke?
+        /// The live shape, whichever member of the file held it: photocraft writes an arrow to `arrow_live` and a
+        /// triangle to `triangle_live`, leaving `live` null, so builds from before those kinds open the saved path.
         public var live: LiveShape?
+        /// Align Edges; written only when on.
+        public var useAlignedRendering = false
+        /// The path's density as the fill's mask; files without it mean 1.
+        public var density: Float = 1
+        /// The path's feather in px.
+        public var feather: Float = 0
 
         public init(fill: Fill?, cache: SurfaceM?, psdRaw: Hash?, path: VectorPath, stroke: ShapeStroke?, live: LiveShape?) {
             self.fill = fill; self.cache = cache; self.psdRaw = psdRaw; self.path = path; self.stroke = stroke; self.live = live
@@ -669,6 +726,8 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         public var stackMode: StackMode?
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         public var perspective: [Double]?
+        /// A display-only SVG of a vector source (photocraft `vector_preview`).
+        public var vectorPreview: VectorPreviewM?
 
         public init(contentsId: UInt64?, source: SmartSourceM, transform: PCAffine, smartFilters: [SmartFilter], cache: SurfaceM?, psdRaw: Hash?) {
             self.contentsId = contentsId; self.source = source; self.transform = transform; self.smartFilters = smartFilters
@@ -694,7 +753,9 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
 
     @inline(never)
     static func decodeGroup(_ c: KeyedDecodingContainer<ManifestKey>) throws -> GroupM {
-        GroupM(children: try c.req("children"), expanded: try c.req("expanded"), artboard: try c.opt("artboard"))
+        var g = GroupM(children: try c.req("children"), expanded: try c.req("expanded"), artboard: try c.opt("artboard"))
+        g.frameStroke = try c.opt("frame_stroke")
+        return g
     }
 
     @inline(never)
@@ -712,8 +773,16 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
 
     @inline(never)
     static func decodeShape(_ c: KeyedDecodingContainer<ManifestKey>) throws -> ShapeM {
-        ShapeM(fill: try c.opt("fill"), cache: try c.opt("cache"), psdRaw: try c.opt("psd_raw"), path: try c.def("path", VectorPath()),
-               stroke: try c.opt("stroke"), live: try c.opt("live"))
+        var s = ShapeM(fill: try c.opt("fill"), cache: try c.opt("cache"), psdRaw: try c.opt("psd_raw"), path: try c.def("path", VectorPath()),
+                       stroke: try c.opt("stroke"), live: try c.opt("live"))
+        // As photocraft's loader: the arrow member wins over the triangle member, which wins over `live`; a member
+        // holding another kind is ignored; a value that is no live shape fails the load.
+        let arrow = try c.opt("arrow_live", LiveShape.self), triangle = try c.opt("triangle_live", LiveShape.self)
+        if case .arrowLine? = arrow { s.live = arrow } else if case .triangle? = triangle { s.live = triangle }
+        s.useAlignedRendering = try c.def("use_aligned_rendering", false)
+        s.density = try c.def("density", 1)
+        s.feather = try c.def("feather", 0)
+        return s
     }
 
     @inline(never)
@@ -730,6 +799,7 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
             }
             s.perspective = p
         }
+        s.vectorPreview = try c.opt("vector_preview")
         return s
     }
 
@@ -758,6 +828,7 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         try c.put("children", g.children)
         try c.put("expanded", g.expanded)
         try c.putOpt("artboard", g.artboard)
+        if let s = g.frameStroke { try c.put("frame_stroke", s) }
     }
 
     @inline(never)
@@ -786,7 +857,21 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         try c.putOpt("psd_raw", s.psdRaw)
         try c.put("path", s.path)
         try c.putOpt("stroke", s.stroke)
-        try c.putOpt("live", s.live)
+        switch s.live {
+        case .arrowLine?:
+            try c.encodeNil(forKey: ManifestKey("live"))
+            try c.put("arrow_live", s.live)
+        case .triangle?:
+            try c.encodeNil(forKey: ManifestKey("live"))
+            try c.put("triangle_live", s.live)
+        default:
+            try c.putOpt("live", s.live)
+        }
+        if s.useAlignedRendering { try c.put("use_aligned_rendering", true) }
+        // photocraft writes these two always; left out at their defaults here, so a file without them is unchanged by
+        // a save and reads the same in builds from before them.
+        if s.density != 1 { try c.put("density", s.density) }
+        if s.feather != 0 { try c.put("feather", s.feather) }
     }
 
     @inline(never)
@@ -803,6 +888,7 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         try c.putOpt("warp", s.warp)
         try c.putOpt("stack_mode", s.stackMode)
         if let p = s.perspective { try c.put("perspective", p) }
+        if let v = s.vectorPreview { try c.put("vector_preview", v) }
     }
 }
 
@@ -878,6 +964,8 @@ public struct MetadataM: Codable, Hashable, Sendable {
     public var psdResources: [ManifestTriple<UInt16, String, Hash>] = []
     /// (signature hex, key hex, blob)
     public var psdGlobalBlocks: [ManifestTriple<String, String, Hash>] = []
+    /// photocraft's import report (`import_conversion`).
+    public var importConversion: ImportConversionM?
 
     public init(xmp: String? = nil, exif: Hash? = nil, text: [ManifestPair<String, String>] = [], psdResources: [ManifestTriple<UInt16, String, Hash>] = [],
                 psdGlobalBlocks: [ManifestTriple<String, String, Hash>] = []) {
@@ -891,6 +979,7 @@ public struct MetadataM: Codable, Hashable, Sendable {
         text = try c.def("text", [])
         psdResources = try c.req("psd_resources")
         psdGlobalBlocks = try c.req("psd_global_blocks")
+        importConversion = try c.opt("import_conversion")
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -900,5 +989,6 @@ public struct MetadataM: Codable, Hashable, Sendable {
         if !text.isEmpty { try c.put("text", text) }
         try c.put("psd_resources", psdResources)
         try c.put("psd_global_blocks", psdGlobalBlocks)
+        if let importConversion { try c.put("import_conversion", importConversion) }
     }
 }

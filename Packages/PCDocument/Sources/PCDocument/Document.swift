@@ -153,6 +153,18 @@ public struct Metadata: Hashable, Sendable {
     /// Raw PSD global additional-layer-info blocks, e.g. `lnk2` embedded smart-object files,
     /// `Patt` patterns, `Txt2`.
     public var psdGlobalBlocks: [PSDGlobalBlock]
+    /// photocraft's record of how the file was imported (`import_conversion`), as stored: its serialized record and
+    /// binary attachments, never interpreted here. Kept through a load and save.
+    public var importConversion: ImportConversion?
+
+    public struct ImportConversion: Hashable, Sendable {
+        public var schemaVersion: UInt32
+        public var record: [UInt8]
+        public var attachments: [[UInt8]]
+        public init(schemaVersion: UInt32, record: [UInt8], attachments: [[UInt8]]) {
+            self.schemaVersion = schemaVersion; self.record = record; self.attachments = attachments
+        }
+    }
 
     public init(xmp: String? = nil, exif: [UInt8]? = nil, text: [MetadataText] = [], psdResources: [PSDResource] = [],
                 psdGlobalBlocks: [PSDGlobalBlock] = []) {
@@ -248,6 +260,20 @@ public struct Document: Equatable, Sendable {
     public var timeline: Timeline?
     /// How the document's lossy file was encoded, so a save writes it back the same way.
     public var fileEncoding: FileEncoding
+    /// The rulers' zero point in document pixels (photocraft `ruler_origin`). Kept through a load and save.
+    public var rulerOrigin = SIMD2<Double>(0, 0)
+    /// Indexed Color pixel indices for one layer (photocraft `color_indices`), saved only while that layer's pixels
+    /// are the ones they were recorded for.
+    public var colorIndices: ColorIndices?
+
+    /// A layer's pixels as indices into the colour table: `pixels` is the layer's surface when they were recorded.
+    public struct ColorIndices: Equatable, Sendable {
+        public var layer: LayerId
+        public var pixels: Surface
+        /// One gray 8-bit sample per pixel.
+        public var indices: Surface
+        public init(layer: LayerId, pixels: Surface, indices: Surface) { self.layer = layer; self.pixels = pixels; self.indices = indices }
+    }
 
     /// Lazily built `LayerId → LayerPath` index (shared by copies until either changes its tree).
     var index = LayerIndex()

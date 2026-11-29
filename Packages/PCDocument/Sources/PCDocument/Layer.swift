@@ -116,6 +116,9 @@ public struct LayerGroup: Equatable, Sendable {
     public var expanded: Bool
     /// Set when this (top-level) group is an artboard: children are clipped to its rect.
     public var artboard: Artboard?
+    /// A Photoshop Frame's stroke, drawn along the group's vector mask (photocraft `frame_stroke`). Kept through a
+    /// load and save; not drawn natively.
+    public var frameStroke: ShapeStroke?
 
     public init(children: [Layer] = [], expanded: Bool = true, artboard: Artboard? = nil) {
         self.children = children; self.expanded = expanded; self.artboard = artboard
@@ -172,6 +175,16 @@ public struct SmartObject: Equatable, Sendable {
     /// full projective map from source pixels to document pixels, row-major 3×3 (9 values). It
     /// overrides `transform`, which then holds its affine approximation at the source origin.
     public var perspective: [Double]?
+    /// A display-only SVG of a vector source (photocraft `vector_preview`), valid while `sourceHash` matches the
+    /// source. Kept through a load and save; never used natively.
+    public var vectorPreview: VectorPreview?
+
+    public struct VectorPreview: Hashable, Sendable {
+        /// 32 bytes.
+        public var sourceHash: [UInt8]
+        public var svg: [UInt8]
+        public init(sourceHash: [UInt8], svg: [UInt8]) { self.sourceHash = sourceHash; self.svg = svg }
+    }
 
     /// A smart object with no filters and no PSD data.
     public init(source: SmartSource, transform: PCAffine, cache: Surface?) {
@@ -280,6 +293,10 @@ public struct Layer: Equatable, Sendable, Identifiable {
     public var advanced: AdvancedBlending
     /// Layer › Video Layers frame stack (nil for a normal layer).
     public var video: VideoData?
+    /// The layer's own XMP packet (photocraft `xmp`). Kept through a load and save.
+    public var xmp: String?
+    /// A frame layer's geometry (photocraft `frame`; groups only). Kept through a load and save.
+    public var frame: Frame?
 
     public init(name: String, content: LayerContent) {
         id = .fresh()

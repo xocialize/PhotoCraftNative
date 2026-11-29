@@ -276,9 +276,32 @@ public struct StrokeFx: Hashable, Sendable, Codable {
     public var size: Float
     public var position: StrokePosition
     public var paint: FxPaint
+    /// Overprint (photocraft `overprint`, PSD `overprint`). Kept through a load and save; not rendered natively.
+    public var overprint = false
 
     public init(common: FxCommon, size: Float, position: StrokePosition, paint: FxPaint) {
         self.common = common; self.size = size; self.position = position; self.paint = paint
+    }
+
+    enum CodingKeys: String, CodingKey { case common, size, position, paint, overprint }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        common = try c.decode(FxCommon.self, forKey: .common)
+        size = try c.decode(Float.self, forKey: .size)
+        position = try c.decode(StrokePosition.self, forKey: .position)
+        paint = try c.decode(FxPaint.self, forKey: .paint)
+        overprint = try c.decode(.overprint, or: false)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(common, forKey: .common)
+        try c.encode(size, forKey: .size)
+        try c.encode(position, forKey: .position)
+        try c.encode(paint, forKey: .paint)
+        // photocraft writes it always; left out when off, so a style from before it is unchanged by a save.
+        if overprint { try c.encode(true, forKey: .overprint) }
     }
 }
 
@@ -339,6 +362,9 @@ public struct Bevel: Hashable, Sendable, Codable {
     public var contour: BevelContour?
     /// Bevel & Emboss › Texture: a pattern's luminance added to the height. nil = off.
     public var texture: BevelTexture?
+    /// Gloss Contour › Anti-aliased (photocraft `gloss_anti_alias`, PSD `antialiasGloss`). Kept through a load and
+    /// save; not rendered natively.
+    public var glossAntiAlias = false
 
     /// Photoshop's defaults.
     public init(enabled: Bool = true, style: BevelStyle = .innerBevel, technique: BevelTechnique = .smooth, depth: Float = 1,
@@ -356,7 +382,52 @@ public struct Bevel: Hashable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case enabled, style, technique, depth, up, size, soften, angle, altitude, useGlobalLight = "use_global_light"
         case glossContour = "gloss_contour", highlight, highlightColor = "highlight_color", shadow, shadowColor = "shadow_color"
-        case contour, texture
+        case contour, texture, glossAntiAlias = "gloss_anti_alias"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        style = try c.decode(BevelStyle.self, forKey: .style)
+        technique = try c.decode(BevelTechnique.self, forKey: .technique)
+        depth = try c.decode(Float.self, forKey: .depth)
+        up = try c.decode(Bool.self, forKey: .up)
+        size = try c.decode(Float.self, forKey: .size)
+        soften = try c.decode(Float.self, forKey: .soften)
+        angle = try c.decode(Float.self, forKey: .angle)
+        altitude = try c.decode(Float.self, forKey: .altitude)
+        useGlobalLight = try c.decode(Bool.self, forKey: .useGlobalLight)
+        glossContour = try c.decode(Contour.self, forKey: .glossContour)
+        highlight = try c.decode(FxCommon.self, forKey: .highlight)
+        highlightColor = try c.decode(PCColor.self, forKey: .highlightColor)
+        shadow = try c.decode(FxCommon.self, forKey: .shadow)
+        shadowColor = try c.decode(PCColor.self, forKey: .shadowColor)
+        contour = try c.decodeIfPresent(BevelContour.self, forKey: .contour)
+        texture = try c.decodeIfPresent(BevelTexture.self, forKey: .texture)
+        glossAntiAlias = try c.decode(.glossAntiAlias, or: false)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(style, forKey: .style)
+        try c.encode(technique, forKey: .technique)
+        try c.encode(depth, forKey: .depth)
+        try c.encode(up, forKey: .up)
+        try c.encode(size, forKey: .size)
+        try c.encode(soften, forKey: .soften)
+        try c.encode(angle, forKey: .angle)
+        try c.encode(altitude, forKey: .altitude)
+        try c.encode(useGlobalLight, forKey: .useGlobalLight)
+        try c.encode(glossContour, forKey: .glossContour)
+        try c.encode(highlight, forKey: .highlight)
+        try c.encode(highlightColor, forKey: .highlightColor)
+        try c.encode(shadow, forKey: .shadow)
+        try c.encode(shadowColor, forKey: .shadowColor)
+        try c.encodeIfPresent(contour, forKey: .contour)
+        try c.encodeIfPresent(texture, forKey: .texture)
+        // photocraft writes it always; left out when off, so a style from before it is unchanged by a save.
+        if glossAntiAlias { try c.encode(true, forKey: .glossAntiAlias) }
     }
 }
 
@@ -414,8 +485,12 @@ public enum Effect: Hashable, Sendable, Codable {
 
     public struct GradientOverlay: Hashable, Sendable, Codable {
         public var common: FxCommon
-        public var gradient: StyleGradient
+        public var gradient: StyleGradient { didSet { if gradient.stops != oldValue.stops { interpolation = nil } } }
         public var dither: Bool
+        /// The editable colour stops behind the baked `gradient.stops` (photocraft `interpolation`: method, smoothness,
+        /// stops). Kept as read through a load and save; changing the gradient's stops clears it, as photocraft asks
+        /// of a writer that does not rebake them.
+        public var interpolation: JSONValue?
         public init(common: FxCommon, gradient: StyleGradient, dither: Bool = false) {
             self.common = common; self.gradient = gradient; self.dither = dither
         }

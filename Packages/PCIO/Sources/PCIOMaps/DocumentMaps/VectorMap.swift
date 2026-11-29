@@ -325,8 +325,11 @@ public enum VectorMap {
         switch s {
         case let .rect(rect, radii): return ok4(rect) && ok4(radii)
         case let .ellipse(rect): return ok4(rect)
-        case let .polygon(rect, _, starRatio): return ok4(rect) && starRatio.isFinite
+        case let .polygon(rect, _, starRatio, cornerRadius): return ok4(rect) && starRatio.isFinite && cornerRadius.isFinite
+        case let .triangle(rect, cornerRadius): return ok4(rect) && cornerRadius.isFinite
         case let .line(from, to, weight): return ok(from.x) && ok(from.y) && ok(to.x) && ok(to.y) && ok(weight)
+        case let .arrowLine(from, to, weight, _, _, width, length, concavity):
+            return ok(from.x) && ok(from.y) && ok(to.x) && ok(to.y) && ok(weight) && ok(width) && ok(length) && concavity.isFinite
         }
     }
 
@@ -407,7 +410,9 @@ public enum VectorMap {
                 .with("keyOriginLineArrWdth", .double(0))
                 .with("keyOriginLineArrLngth", .double(0))
                 .with("keyOriginLineArrConc", .integer(0))
-        case .polygon:
+        case .polygon, .triangle, .arrowLine:
+            // No origination written: Photoshop opens the saved path. (photocraft writes an arrow's heads into the line
+            // origination's arrow keys; not ported.)
             return nil
         }
         o = o.with("keyOriginIndex", .integer(0))
