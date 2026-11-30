@@ -20,6 +20,9 @@ final class GPUFxMaps: @unchecked Sendable {
     let din: (any MTLTexture)?
     let dout: (any MTLTexture)?
     let vdout: (any MTLTexture)?
+    /// The exact outside distances for strokes at least `EffectMath.strokeChamferMax` wide.
+    let doutExact: (any MTLTexture)?
+    let vdoutExact: (any MTLTexture)?
     let outline: Bool
     let frames: [(UInt32, PixelRect)]
     let bytes: Int
@@ -29,20 +32,21 @@ final class GPUFxMaps: @unchecked Sendable {
     var buildBytes = 0
 
     init(region: PixelRect, shape: any MTLTexture, per: [[any MTLTexture]], bevelPaint: [EffectMath.BevelPaint], din: (any MTLTexture)?,
-         dout: (any MTLTexture)?, vdout: (any MTLTexture)?, outline: Bool, frames: [(UInt32, PixelRect)]) {
+         dout: (any MTLTexture)?, vdout: (any MTLTexture)?, doutExact: (any MTLTexture)? = nil, vdoutExact: (any MTLTexture)? = nil,
+         outline: Bool, frames: [(UInt32, PixelRect)]) {
         self.region = region; self.shape = shape; self.per = per; self.bevelPaint = bevelPaint; self.din = din; self.dout = dout
-        self.vdout = vdout; self.outline = outline; self.frames = frames
-        let n = per.reduce(0) { $0 + $1.count } + 1 + (din == nil ? 0 : 1) + (dout == nil ? 0 : 1) + (vdout == nil ? 0 : 1)
+        self.vdout = vdout; self.doutExact = doutExact; self.vdoutExact = vdoutExact; self.outline = outline; self.frames = frames
+        let n = per.reduce(0) { $0 + $1.count } + 1 + [din, dout, vdout, doutExact, vdoutExact].filter { $0 != nil }.count
         bytes = n * region.area * 4
         var seen = Set<ObjectIdentifier>()
         var held = 0
-        for t in [shape] + per.flatMap({ $0 }) + [din, dout, vdout].compactMap({ $0 }) where seen.insert(ObjectIdentifier(t)).inserted {
+        for t in [shape] + per.flatMap({ $0 }) + [din, dout, vdout, doutExact, vdoutExact].compactMap({ $0 }) where seen.insert(ObjectIdentifier(t)).inserted {
             held += t.allocatedSize
         }
         heldBytes = held
     }
 
-    var textures: [any MTLTexture] { [shape] + per.flatMap { $0 } + [din, dout, vdout].compactMap { $0 } }
+    var textures: [any MTLTexture] { [shape] + per.flatMap { $0 } + [din, dout, vdout, doutExact, vdoutExact].compactMap { $0 } }
 
     func strokeFrame(_ st: StrokeFx) -> PixelRect? {
         let key = EffectMath.strokeWidths(st).outer.bitPattern
@@ -305,6 +309,14 @@ extension MetalCompositor {
             dout = try me.upload(fields[1])
             if vector { vdout = try me.upload(fields[2]) }
         }
+        // Strokes at least `EffectMath.strokeChamferMax` wide read the exact distance (photocraft #3646).
+        var doutExact: (any MTLTexture)?, vdoutExact: (any MTLTexture)?
+        let wide = items.contains { if case .stroke(let st) = $0 { return EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer) } else { return false } }
+        if wide && !region.isEmpty {
+            let s = shape()
+            doutExact = try me.upload(DistanceFields.distOutside(s, .euclidean))
+            if spec.vectorShape && !spec.outline { vdoutExact = try me.upload(DistanceFields.distOutside(DistanceFields.localCoverage(s), .euclidean)) }
+        }
         var frames: [(UInt32, PixelRect)] = []
         for e in items {
             if case .stroke(let st) = e, case .gradient = st.paint {
@@ -313,7 +325,7 @@ extension MetalCompositor {
             }
         }
         let maps = GPUFxMaps(region: region, shape: shapeTex, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout,
-                             outline: spec.outline, frames: frames)
+                             doutExact: doutExact, vdoutExact: vdoutExact, outline: spec.outline, frames: frames)
         maps.buildBytes = max(0, mapBytesAllocated - allocatedBefore - maps.heldBytes)
         fxCache[key] = (maps, nextTick())
         frameFx.insert(key)
@@ -754,7 +766,9 @@ extension CellRun {
                 if case .none = src { o.flags |= PCROp.fxNoPaint }
                 let (buf, pat) = setPaint(src, &o)
                 let accOut = fresh(), coverOut = fresh(.r32Float)
-                var tex: [Int: any MTLTexture] = [Slot.a: w, Slot.c: shape, Slot.d: l, Slot.leaf: dout, Slot.out: accOut, Slot.out2: coverOut]
+                let exact = EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer)
+                let d = exact ? ((spec.vectorShape ? maps.vdoutExact : nil) ?? maps.doutExact ?? dout) : dout
+                var tex: [Int: any MTLTexture] = [Slot.a: w, Slot.c: shape, Slot.d: l, Slot.leaf: d, Slot.out: accOut, Slot.out2: coverOut]
                 if let acc { tex[Slot.b] = acc }
                 if let cover { tex[Slot.cover] = cover }
                 if let pat { tex[Slot.pattern] = pat }

@@ -56,6 +56,15 @@ public enum EffectMath {
     public static func satinDistance(_ s: Satin) -> Float { max(s.distance, 1) }
 
     /// (inside width, outside width) of a stroke.
+    /// Outside width from which a stroke's outer edge uses the exact Euclidean distance instead of the
+    /// 5 × 5 chamfer (photocraft #3646, `STROKE_CHAMFER_MAX`): the chamfer's level sets are octagons, off by
+    /// up to 0.027 · r px (0.48 at 18 px, the widest outside stroke Photoshop matches with it; 1.6 at 60,
+    /// where a wide stroke visibly facets). Narrower strokes keep the chamfer, whose edge Photoshop matches.
+    public static let strokeChamferMax: Float = 20
+
+    /// Whether a stroke whose outside edge is `outW` px wide uses the exact distance (`strokeChamferMax`).
+    public static func strokeOutsideExact(_ outW: Float) -> Bool { outW >= strokeChamferMax }
+
     public static func strokeWidths(_ st: StrokeFx) -> (inner: Float, outer: Float) {
         switch st.position {
         case .outside: (0, st.size)
@@ -560,21 +569,24 @@ public final class FxMaps: @unchecked Sendable {
     let din: [Float]?
     let dout: [Float]?
     let vdout: [Float]?
+    /// The exact Euclidean outside distances, for strokes at least `EffectMath.strokeChamferMax` wide.
+    let doutExact: [Float]?
+    let vdoutExact: [Float]?
     let outline: Bool
     /// Frames of gradient strokes by outside width (bit pattern).
     let frames: [(UInt32, PixelRect)]
 
     init(rect: PixelRect, shape: FxMap, per: [[FxMap]], bevelPaint: [EffectMath.BevelPaint], din: [Float]?, dout: [Float]?,
-         vdout: [Float]?, outline: Bool, frames: [(UInt32, PixelRect)]) {
+         vdout: [Float]?, doutExact: [Float]? = nil, vdoutExact: [Float]? = nil, outline: Bool, frames: [(UInt32, PixelRect)]) {
         self.rect = rect; self.shape = shape; self.per = per; self.bevelPaint = bevelPaint; self.din = din
-        self.dout = dout; self.vdout = vdout; self.outline = outline; self.frames = frames
+        self.dout = dout; self.vdout = vdout; self.doutExact = doutExact; self.vdoutExact = vdoutExact; self.outline = outline; self.frames = frames
     }
 
     /// Approximate heap size (cache budgeting).
     public var bytes: Int {
         let n = shape.v.count
         let maps = per.reduce(0) { $0 + $1.count }
-        return (1 + maps + (din == nil ? 0 : 1) + (dout == nil ? 0 : 1) + (vdout == nil ? 0 : 1)) * n * 4
+        return (1 + maps + [din, dout, vdout, doutExact, vdoutExact].filter { $0 != nil }.count) * n * 4
     }
 
     func strokeFrame(_ st: StrokeFx) -> PixelRect? {
@@ -626,6 +638,9 @@ public final class FxMaps: @unchecked Sendable {
         let din = hasStroke ? DistanceFields.distInside(s, .chamfer) : nil
         let dout = hasStroke ? DistanceFields.distOutside(s, .chamfer) : nil
         let vdout = (hasStroke && vectorShape && !outline) ? DistanceFields.distOutside(DistanceFields.localCoverage(s), .chamfer) : nil
+        let wide = items.contains { if case .stroke(let st) = $0 { return EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer) } else { return false } }
+        let doutExact = wide ? DistanceFields.distOutside(s, .euclidean) : nil
+        let vdoutExact = (wide && vectorShape && !outline) ? DistanceFields.distOutside(DistanceFields.localCoverage(s), .euclidean) : nil
         var frames: [(UInt32, PixelRect)] = []
         for e in items {
             if case .stroke(let st) = e, case .gradient = st.paint {
@@ -635,7 +650,7 @@ public final class FxMaps: @unchecked Sendable {
                 }
             }
         }
-        return FxMaps(rect: rect, shape: s, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout, outline: outline,
-                      frames: frames)
+        return FxMaps(rect: rect, shape: s, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout, doutExact: doutExact,
+                      vdoutExact: vdoutExact, outline: outline, frames: frames)
     }
 }

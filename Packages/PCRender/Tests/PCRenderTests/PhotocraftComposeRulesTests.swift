@@ -298,4 +298,32 @@ import PCFoundation
             #expect(zip(got, today).allSatisfy { abs($0 - $1) <= 1 }, "without Anti-aliased, \(side): \(got)")
         }
     }
+
+    /// photocraft #3646 (`a_wide_outside_stroke_is_round_not_a_polygon`): a point source with a 60 px outside
+    /// stroke must stay a circle. The 5 × 5 chamfer's octagonal level set made the boundary swing about 2.5 px
+    /// at this radius (about 10 px at 245 px); the exact distance keeps it within 2. On the CPU and Metal.
+    @Test func aWideOutsideStrokeIsRoundNotAPolygon() {
+        var d = DT.docWhite(170, 170)
+        var l = DT.solidLayer("dot", DT.rect(85, 85, 86, 86), DT.rgba(1, 0, 0))
+        l.effects.items = [DT.stroke(60, .outside)]
+        d.layers.append(l)
+        let buf = DT.render(d)
+        func strokeAt(_ x: Int32, _ y: Int32) -> Bool {
+            guard x >= 0 && y >= 0 && x < 170 && y < 170 else { return false }
+            let p = buf.get(x, y)
+            return p.z > 0.5 && p.x < 0.5
+        }
+        var (lo, hi) = (Double.greatestFiniteMagnitude, 0.0)
+        for k in 0..<72 {
+            let th = Double(k) * 2 * .pi / 72
+            var (r, t) = (0.0, 0.0)
+            while t < 84 {
+                if strokeAt(Int32((85 + cos(th) * t).rounded()), Int32((85 + sin(th) * t).rounded())) { r = t }
+                t += 0.25
+            }
+            lo = min(lo, r); hi = max(hi, r)
+        }
+        #expect(hi - lo <= 2, "the 60 px stroke boundary swings \(lo)…\(hi) px: a polygon, not a circle")
+        #expect(!EffectMath.strokeOutsideExact(18) && EffectMath.strokeOutsideExact(EffectMath.strokeChamferMax) && EffectMath.strokeOutsideExact(60))
+    }
 }

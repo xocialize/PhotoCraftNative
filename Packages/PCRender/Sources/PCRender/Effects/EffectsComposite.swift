@@ -264,6 +264,9 @@ enum EffectsCPU {
         }
         for k in 0..<n { lay.px[k].w *= min(shape[k], 1) }
         let vdout: [Float]? = (spec.vectorShape && !strokes.isEmpty) ? maps.vdout.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
+        // Strokes at least `EffectMath.strokeChamferMax` wide read the exact distance (photocraft #3646).
+        let doutExact: [Float]? = maps.doutExact.map { maps.cropVec($0, to: big, fill: farDistance) }
+        let vdoutExact: [Float]? = spec.vectorShape ? maps.vdoutExact.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
         // Outside strokes. A pixel the shape covers by `a` splits: the stroke takes the rest of it
         // (1 − a, its band and opacity) over the exterior result, and the layer takes `a`, blended
         // against the exterior result without the stroke (ps-corpus combined-rgb-16: a Soft
@@ -280,7 +283,7 @@ enum EffectsCPU {
             for st in strokes {
                 let outW = EffectMath.strokeWidths(st).outer
                 if outW <= 0 { continue }
-                let d = vdout ?? dout
+                let d = EffectMath.strokeOutsideExact(outW) ? (vdoutExact ?? doutExact ?? vdout ?? dout) : (vdout ?? dout)
                 var share = [Float](repeating: 0, count: n)
                 for k in 0..<n {
                     let band = min(max(outW + 0.5 - d[k], 0), 1)
