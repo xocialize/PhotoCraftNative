@@ -209,5 +209,5 @@ inline float pc_dither_noise(int x, int y) {
     h ^= h >> 15;
     h *= 0x2C1B3C6Du;
     h ^= h >> 12;
-    return float(h & 0xFFFFu) / 65535.0f;
+    return float(h & 0xFFFFu) / 65536.0f;  // [0, 1), as ColorConvert.ditherNoise
 }

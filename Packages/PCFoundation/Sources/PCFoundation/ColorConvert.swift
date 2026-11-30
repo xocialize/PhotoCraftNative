@@ -160,7 +160,7 @@ public enum ColorConvert {
         h ^= h >> 15
         h = h &* 0x2C1B_3C6D
         h ^= h >> 12
-        return Float(UInt16(h & 0xFFFF)) / 65535
+        return Float(UInt16(h & 0xFFFF)) / 65536  // [0, 1): the largest hash stays below 1 (photocraft)
     }
 }
 

@@ -213,3 +213,16 @@ import Testing
         #expect(worst <= 1.0 / 255.0, "worst \(worst) in \(worstMode)")
     }
 }
+
+/// photocraft's `dither_noise_keeps_the_largest_hash_below_one` (AB-T-0685): the noise is in [0, 1), so a
+/// full-opacity probability still includes the position that hashes to 65535.
+@Suite struct DitherNoiseTests {
+    @Test func ditherNoiseKeepsTheLargestHashBelowOne() {
+        #expect(ColorConvert.ditherNoise(x: 8, y: 246) == 65535.0 / 65536)
+        #expect(ColorConvert.ditherNoise(x: 0, y: 0) == 0)
+        for (x, y) in [(Int32(8), Int32(246)), (-8, -246), (.min, .max), (.max, .min)] {
+            let v = ColorConvert.ditherNoise(x: x, y: y)
+            #expect(v >= 0 && v < 1, "(\(x), \(y)): \(v)")
+        }
+    }
+}
