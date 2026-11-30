@@ -230,36 +230,20 @@ inline float3 pcr_lut3d(device const float* lut, int n, float3 c, bool tetra) {
     return mix(mix(c00, c10, fg), mix(c01, c11, fg), fb);
 }
 
-inline float pcr_balance(float4 sh, float4 mi, float4 hi, bool preserve, int ch, float v0) {
-    float v = clamp(v0, 0.0f, 1.0f);
-    const float L = 0.39f;
-    for (int ti = 0; ti < 3; ti++) {
-        int tone = ti == 0 ? 2 : (ti == 1 ? 0 : 1);
-        float3 sl = tone == 2 ? hi.xyz : (tone == 0 ? sh.xyz : mi.xyz);
-        float3 a = clamp(sl / 100.0f, float3(-1.0f), float3(1.0f));
-        if (preserve && tone != 1) {
-            float own = a[ch];
-            float lo = min(min(a.x, a.y), a.z), hh = max(max(a.x, a.y), a.z);
-            if (tone == 0) { float b = L * (hh - own); v = max((v - b) / (1.0f - b), 0.0f); }
-            else { float w = 1.0f - L * (own - lo); v = min(v / w, 1.0f); }
-            continue;
-        }
-        for (int src = 0; src < 3; src++) {
-            float s = clamp(sl[src] / 100.0f, -1.0f, 1.0f);
-            bool own = src == ch;
-            if (s == 0.0f || (!preserve && !own)) continue;
-            if (tone == 1) {
-                v = preserve ? pow(v, pow(2.0f, (own ? -s : s) / 2.0f)) : pow(v, pow(2.0f, -s));
-            } else if (tone == 0 && !preserve) {
-                if (s < 0.0f) { float b = L * -s; v = pow(max((v - b) / (1.0f - b), 0.0f), pow(2.0f, -s / 2.0f)); }
-                else v = pow(v, pow(2.0f, -s / 2.0f));
-            } else if (tone == 2 && !preserve) {
-                if (s > 0.0f) { float w = 1.0f - L * s; v = pow(min(v / w, 1.0f), pow(2.0f, -s / 2.0f)); }
-                else v = pow(v, pow(2.0f, -s / 2.0f));
-            }
-        }
+/// Color Balance's folded curve for one channel (`AdjustMath.BalanceCurve`, photocraft #3423): t holds
+/// b, w, e, knee (1 or 0), u0, s0, p, d.
+inline float pcr_balance(device const float* t, float v0) {
+    float v = isfinite(v0) ? clamp(v0, 0.0f, 1.0f) : 0.0f;
+    float b = t[0], w = t[1], e = t[2];
+    if (v >= w) return 1.0f;
+    if (v <= b) return 0.0f;
+    float u = (v - b) / (w - b);
+    if (t[3] > 0.5f && u < t[4]) {
+        float u0 = t[4], s0 = t[5], p = t[6], d = t[7];
+        float x = u / u0, x2 = x * x, x3 = x2 * x;
+        return clamp((x3 - 2.0f * x2 + x) * u0 * s0 + (3.0f * x2 - 2.0f * x3) * p + (x3 - x2) * u0 * d, 0.0f, 1.0f);
     }
-    return v;
+    return pow(u, e);
 }
 
 inline float3 pcr_selective(device const float4* adj, float3 c, bool relative) {
@@ -408,10 +392,7 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
             if (p0.y > 0.5f) o = clamp(o + pcr_bayer4(d) / 255.0f, float3(0.0f), float3(1.0f));
             return o;
         }
-        case 17: {
-            bool pl = p3.x > 0.5f;
-            return float3(pcr_balance(p0, p1, p2, pl, 0, c.r), pcr_balance(p0, p1, p2, pl, 1, c.g), pcr_balance(p0, p1, p2, pl, 2, c.b));
-        }
+        case 17: return float3(pcr_balance(lut, c.r), pcr_balance(lut + 8, c.g), pcr_balance(lut + 16, c.b));
         case 18: {
             float3 o = pcr_selective((device const float4*)lut, c, p0.x > 0.5f);
             return p0.y > 0.5f ? float3(pcr_gray(o)) : o;  // Grayscale documents: the result's grey

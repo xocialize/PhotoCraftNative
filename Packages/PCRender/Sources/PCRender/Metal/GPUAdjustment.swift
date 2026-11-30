@@ -141,8 +141,9 @@ struct GPUAdjustment {
                 for s in stops { data.append(contentsOf: [s.location, s.rgb.x, s.rgb.y, s.rgb.z]) }
             case .colorBalance(let cbal):
                 let (s, m, h, preserve) = (cbal.shadows, cbal.midtones, cbal.highlights, cbal.preserveLuminosity)
+                // Each channel's folded curve (`AdjustMath.BalanceCurve`), 8 terms per channel.
                 kind = 17
-                p[0] = SIMD4(s, 0); p[1] = SIMD4(m, 0); p[2] = SIMD4(h, 0); p[3].x = preserve ? 1 : 0
+                for ch in 0..<3 { data.append(contentsOf: AdjustMath.BalanceCurve([s, m, h], preserve, ch).gpuTerms) }
             case .selectiveColor(let sc):
                 let (relative, adjustments) = (sc.relative, sc.adjustments)
                 kind = 18

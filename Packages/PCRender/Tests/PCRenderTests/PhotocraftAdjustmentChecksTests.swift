@@ -148,4 +148,46 @@ import PCFoundation
             #expect(drift(AdjustMath.toneLUTsDepth(Self.measuredCurves(space, black: Self.red), .u8), chain(space, black: Self.red)) < 1e-6, "\(space)")
         }
     }
+
+    /// photocraft #3423 / #5339 (`color_balance_whole_settings_match_photoshop`): Photoshop, measured on an
+    /// 8-bit grey ramp, every channel, with the tones folded into one Levels per channel: the issue's
+    /// midtones red +100 / magenta −100, its sequoia14 layer with Preserve Luminosity off and on, all nine
+    /// sliders with it on, a black point past the white point, and lowered shadows with raised
+    /// highlights (their gammas cancel). Within 1 level.
+    @Test func colorBalanceWholeSettingsMatchPhotoshop() {
+        let x: [Float] = [0, 4, 8, 16, 32, 64, 96, 128, 160, 192, 224, 255]
+        typealias Case = ([SIMD3<Float>], Bool, [[Float]])
+        let cases: [Case] = [
+            ([.zero, SIMD3(100, -100, 0), .zero], false,
+             [[0, 16, 30, 55, 90, 128, 156, 181, 202, 221, 239, 255], [0, 0, 0, 1, 4, 16, 36, 64, 100, 145, 197, 255], x]),
+            ([SIMD3(-6, 22, 5), SIMD3(-1, -3, -8), SIMD3(-1, -4, -6)], false,
+             [[0, 0, 2, 9, 25, 56, 89, 122, 156, 188, 222, 255], [0, 5, 9, 18, 35, 67, 100, 131, 163, 194, 225, 255],
+              [0, 3, 7, 14, 29, 60, 91, 123, 156, 189, 222, 255]]),
+            ([SIMD3(-6, 22, 5), SIMD3(-1, -3, -8), SIMD3(-1, -4, -6)], true,
+             [[0, 0, 0, 0, 5, 42, 80, 117, 154, 189, 226, 255], [0, 4, 8, 16, 33, 66, 98, 130, 162, 195, 226, 255],
+              [0, 0, 0, 0, 15, 48, 82, 116, 151, 186, 221, 255]]),
+            ([SIMD3(40, -30, 20), SIMD3(-50, 25, 60), SIMD3(30, -70, 10)], true,
+             [[0, 1, 3, 9, 25, 69, 126, 193, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 46, 93, 136, 177, 217, 255],
+              [0, 0, 0, 0, 44, 107, 156, 199, 238, 255, 255, 255]]),
+            ([SIMD3(100, -100, 0), .zero, SIMD3(-100, 100, 0)], true,
+             [x, [0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255], [0, 0, 0, 0, 0, 0, 0, 130, 255, 255, 255, 255]]),
+            ([SIMD3(-76, -2, 60), .zero, SIMD3(99, 0, -30)], false,
+             [[0, 0, 0, 0, 0, 0, 71, 171, 255, 255, 255, 255], [0, 2, 6, 14, 29, 61, 94, 126, 158, 191, 224, 255],
+              [0, 6, 11, 21, 39, 73, 106, 137, 168, 197, 227, 255]]),
+        ]
+        for (tones, preserve, want) in cases {
+            for (ch, row) in want.enumerated() {
+                for (xv, w) in zip(x, row) {
+                    let got = (AdjustMath.colorBalanceChannel(tones, preserve, ch, xv / 255) * 255).rounded()
+                    #expect(abs(got - w) <= 1, "\(tones) pl \(preserve) ch \(ch) at \(xv): \(got) vs Photoshop \(w)")
+                }
+            }
+            let adj = Adjustment.colorBalance(.init(shadows: tones[0], midtones: tones[1], highlights: tones[2], preserveLuminosity: preserve))
+            Self.renderBoth(adj, x.map { SIMD3(repeating: $0 / 255) })
+        }
+        for v in [Float.nan, -1, 2, .infinity] {
+            let out = AdjustMath.colorBalanceChannel([SIMD3(.nan, 1e9, -1e9), SIMD3(.nan, 1e9, -1e9), SIMD3(.nan, 1e9, -1e9)], true, 7, v)
+            #expect(out >= 0 && out <= 1, "\(v): \(out)")
+        }
+    }
 }

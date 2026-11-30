@@ -93,7 +93,6 @@ public enum AdjustMath {
     public static let vibranceDark: Float = 0.005788
 
     /// How far one Color Balance slider at ±100 moves the black or white point.
-    public static let balanceLevels: Float = 0.39
 
     @inline(__always) public static func lut(_ table: [Float], _ v: Float) -> Float {
         table.withUnsafeBufferPointer { lut($0, v) }
@@ -838,34 +837,76 @@ public enum AdjustMath {
 
     // MARK: Color Balance, Selective Color
 
-    /// Color Balance on channel `ch` of `v`; `tones` = shadows, midtones, highlights slider triples.
+    /// Color Balance on channel `ch` of `v`; `tones` = shadows, midtones, highlights slider triples
+    /// (`BalanceCurve`).
     public static func colorBalanceChannel(_ tones: [SIMD3<Float>], _ preserve: Bool, _ ch: Int, _ v0: Float) -> Float {
-        let shadows = tones[0], midtones = tones[1], highlights = tones[2]
-        func black(_ v: Float, _ b: Float) -> Float { max((v - b) / (1 - b), 0) }
-        func white(_ v: Float, _ w: Float) -> Float { min(v / w, 1) }
-        var v = min(max(v0, 0), 1)
-        for (tone, sliders) in [(2, highlights), (0, shadows), (1, midtones)] {
-            let a = simd_clamp(sliders / 100, SIMD3(repeating: -1), SIMD3(repeating: 1))
-            if preserve && tone != 1 {
-                let own = a[ch]
-                let lo = min(a.x, a.y, a.z), hi = max(a.x, a.y, a.z)
-                v = tone == 0 ? black(v, balanceLevels * (hi - own)) : white(v, 1 - balanceLevels * (own - lo))
-                continue
+        BalanceCurve(tones, preserve, ch).eval(v0)
+    }
+
+    /// One channel's Color Balance curve (photocraft #3423 / #5339, `BalanceCurve`). Measured on Photoshop
+    /// (8-bit grey ramps, every channel, within 0.8 of 255): the three tones fold into one Levels per
+    /// channel — an input black point, an input white point and a midtone gamma. Folding matters: a
+    /// lowered shadows and a raised highlights slider cancel each other's gamma.
+    /// - Preserve Luminosity off: a slider only moves its own channel. Lowered shadows set the black point
+    ///   to |shadows| levels, raised highlights the white point to 255 − highlights levels, and the gamma
+    ///   is 2^(m / 100) with m = midtones + (shadows + highlights) / 2.
+    /// - Preserve Luminosity on: the black point is (max − own) shadows levels, the white point
+    ///   255 − (own − min) highlights levels, and m = own − (max + min) / 2 midtones.
+    /// A gamma above 1 starts with slope 2^gamma at black and joins the power curve in a cubic Hermite
+    /// at twice the input where that line meets it. When the black point reaches the white point, input
+    /// at or above the white point is white and the rest black.
+    public struct BalanceCurve {
+        /// Input black and white points, the power curve's exponent 1 / gamma, and the Hermite join of a
+        /// gamma above 1: where it ends, its starting slope, and the power curve's value and slope there.
+        public let b: Float, w: Float, e: Float
+        public let knee: (u0: Float, s0: Float, p: Float, d: Float)?
+
+        public init(_ tones: [SIMD3<Float>], _ preserve: Bool, _ ch: Int) {
+            func clean(_ t: SIMD3<Float>) -> SIMD3<Float> {
+                SIMD3((0..<3).map { t[$0].isFinite ? min(max(t[$0], -100), 100) : 0 })
             }
-            for src in 0..<3 {
-                let a = min(max(sliders[src] / 100, -1), 1)
-                let own = src == ch
-                if a == 0 || (!preserve && !own) { continue }
-                switch (tone, preserve) {
-                case (1, false): v = powf(v, powf(2, -a))
-                case (1, true): v = powf(v, powf(2, (own ? -a : a) / 2))
-                case (0, false): v = a < 0 ? powf(black(v, balanceLevels * -a), powf(2, -a / 2)) : powf(v, powf(2, -a / 2))
-                case (2, false): v = a > 0 ? powf(white(v, 1 - balanceLevels * a), powf(2, -a / 2)) : powf(v, powf(2, -a / 2))
-                default: break
-                }
+            let shadows = clean(tones.count > 0 ? tones[0] : .zero), midtones = clean(tones.count > 1 ? tones[1] : .zero)
+            let highlights = clean(tones.count > 2 ? tones[2] : .zero)
+            let c = min(max(ch, 0), 2)
+            let black: Float, white: Float, m: Float
+            if preserve {
+                black = shadows.max() - shadows[c]
+                white = highlights[c] - highlights.min()
+                m = midtones[c] - (midtones.max() + midtones.min()) / 2
+            } else {
+                black = max(-shadows[c], 0)
+                white = max(highlights[c], 0)
+                m = midtones[c] + (shadows[c] + highlights[c]) / 2
             }
+            let gamma = powf(2, m / 100)
+            let e = 1 / max(gamma, 0.01)
+            var knee: (Float, Float, Float, Float)?
+            if gamma > 1 {
+                let s0 = powf(2, gamma)
+                let u0 = min(2 * powf(s0, 1 / (e - 1)), 1)
+                if !u0.isNaN && u0 > 0 { knee = (u0, s0, powf(u0, e), e * powf(u0, e - 1)) }
+            }
+            b = black / 255; w = 1 - white / 255; self.e = e; self.knee = knee
         }
-        return v
+
+        /// The curve at `v` (0…1).
+        public func eval(_ v0: Float) -> Float {
+            let v = v0.isFinite ? min(max(v0, 0), 1) : 0
+            if v >= w { return 1 }
+            if v <= b { return 0 }
+            let u = (v - b) / (w - b)
+            if let k = knee, u < k.u0 {
+                let t = u / k.u0, t2 = t * t, t3 = t * t * t
+                return min(max((t3 - 2 * t2 + t) * k.u0 * k.s0 + (3 * t2 - 2 * t3) * k.p + (t3 - t2) * k.u0 * k.d, 0), 1)
+            }
+            return powf(u, e)
+        }
+
+        /// The curve's terms for the Metal kernel (`pcr_balance`): b, w, e, knee (1 or 0), u0, s0, p, d.
+        public var gpuTerms: [Float] {
+            let k = knee
+            return [b, w, e, k == nil ? 0 : 1, k?.u0 ?? 0, k?.s0 ?? 0, k?.p ?? 0, k?.d ?? 0]
+        }
     }
 
     public static func selectiveColorWeights(_ c: SIMD3<Float>) -> [Float] {
@@ -1258,11 +1299,8 @@ public struct PreparedAdjustment: @unchecked Sendable {
             }
         case .colorBalance(let cbal):
             let (s, m, h, preserve) = (cbal.shadows, cbal.midtones, cbal.highlights, cbal.preserveLuminosity)
-            let tones = [s, m, h]
-            map(&buf) { c in
-                SIMD3(AdjustMath.colorBalanceChannel(tones, preserve, 0, c.x), AdjustMath.colorBalanceChannel(tones, preserve, 1, c.y),
-                      AdjustMath.colorBalanceChannel(tones, preserve, 2, c.z))
-            }
+            let curves = (0..<3).map { AdjustMath.BalanceCurve([s, m, h], preserve, $0) }
+            map(&buf) { c in SIMD3(curves[0].eval(c.x), curves[1].eval(c.y), curves[2].eval(c.z)) }
         case .selectiveColor(let sc):
             let (relative, adjustments) = (sc.relative, sc.adjustments)
             if AdjustMath.grayMode(mode) {
