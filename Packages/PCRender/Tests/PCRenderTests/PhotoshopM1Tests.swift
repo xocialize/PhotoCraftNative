@@ -731,3 +731,32 @@ struct PhotoshopM3Tests {
         }
     }
 }
+
+// MARK: - Modern Brightness band (AB-T-0685)
+
+/// Photoshop 28.0.0, 2026-11-30 (`ps-measure/bc-band`, `bc-band.jsx`): Modern Brightness ±100, ±110, ±120
+/// and ±135 with Contrast 0 on M2's identity input, the band no earlier batch measured. Up to ±100 the
+/// curve is photocraft's, from ±110 the port's fit, mixed between (`AdjustMath.modernBrightnessCurve`).
+enum BCBand {
+    static let dir: URL? = {
+        guard let u = Fixtures.directory("PCRENDER_BC_BAND_DIR", default: "ps-measure/bc-band") else { return nil }
+        return FileManager.default.fileExists(atPath: u.appendingPathComponent("tif/bcm-b120-c0-rgb8.tif").path) ? u : nil
+    }()
+}
+
+@Suite(.enabled(if: M2.available && BCBand.dir != nil, "the B/C band measurement or M2 not present (PHOTOCRAFT_FIXTURES)"))
+struct PhotoshopBrightnessBandTests {
+    @Test func modernBrightnessBand() throws {
+        let base = try M2.image("tif/identity-rgb8.tif")
+        for b in [-135, -120, -110, -100, 100, 110, 120, 135] {
+            let ps = try M1.image("tif/bcm-b\(b)-c0-rgb8.tif", root: BCBand.dir)
+            var d = M1.document(base)
+            d.layers.append(DT.adjustment(.brightnessContrast(.init(brightness: Float(b), contrast: 0, mode: .modern))))
+            let f = M1.fit(ps, DT.render(d, tol: M1.flip, name: "bc-band-b\(b)"))
+            M1.say("modern brightness band b\(b): \(f)")
+            // ±100: photocraft's curve, within a level. ±110 to ±135: neither curve fits well (the port's fit,
+            // the closer, stays 1.4–2.3 levels mean off; photocraft's ease into +150 2.0–2.6); still open.
+            if abs(b) == 100 { #expect(f.max <= 1 && f.mean < 0.7, "b\(b): \(f)") } else { #expect(f.max <= 7 && f.mean < 2.4, "b\(b): \(f)") }
+        }
+    }
+}

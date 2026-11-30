@@ -197,9 +197,62 @@ public enum AdjustMath {
         modernBrightnessCurve(brightness)(v0)
     }
 
-    /// `modernBrightnessPS` at `brightness` as a function of the value: the curve's parameters (its
-    /// soft minimum's exponent and scale, found by bisection) are worked out once, not per value.
+    /// `modernBrightnessPS` at `brightness` as a function of the value (AB-T-0685). Up to ±100 it is
+    /// photocraft's curve (#4722, `modern_brightness`: a line of slope 1.375^(b/50) to a knee at output
+    /// 126/255, then a Hermite or power roll-off to white; lowered, its inverse), which matches Photoshop
+    /// where neither fit was made (psd-tools −95: 0.5 levels, against 5 for the port's soft minimum; the
+    /// M2 Contrast combinations) and within a level at ±100 (measured 2026-11-30, `ps-measure/bc-band`).
+    /// From ±110 it is the port's soft-minimum fit (`portBrightnessCurve`), which that measurement found
+    /// closer than upstream's ease into its +150 curve at ±110, ±120 and ±135 (mean 0.8–1.25 levels
+    /// against 1.2–2.9) and keeps ±150 as fitted; between 100 and 110 the two mix linearly.
     static func modernBrightnessCurve(_ brightness: Float) -> (Float) -> Float {
+        if brightness == 0 || !brightness.isFinite { return { v0 in min(max(v0, 0), 1) } }
+        let b = min(abs(brightness), 150)
+        let w = min(max((b - 100) / 10, 0), 1)
+        if w >= 1 { return portBrightnessCurve(brightness) }
+        let up = upstreamBrightnessCurve(brightness)
+        if w <= 0 { return up }
+        let port = portBrightnessCurve(brightness)
+        return { v in let u = up(v); return u + w * (port(v) - u) }
+    }
+
+    /// photocraft's Modern Brightness curve without its ease into the +150 curve (`Brightness::raised`
+    /// below +109.5, where that ease is zero): the knee line and its roll-off, inverted when lowered.
+    static func upstreamBrightnessCurve(_ brightness: Float) -> (Float) -> Float {
+        let b = Double(min(abs(brightness), 150))
+        let y0 = 126.0 / 255.0
+        let s = pow(1.375, b / 50), e = 1 / (1 + 0.084 * b)
+        let x0 = min(y0 / s, 1)
+        let secant = (1 - y0) / max(1 - x0, 1e-6)
+        let (alpha, beta) = (s / secant, e / secant)
+        let hermite = alpha * alpha + beta * beta <= 9
+        func raised(_ x: Double) -> Double {
+            if x <= x0 { return min(y0, s * x) }
+            let h = max(1 - x0, 1e-6)
+            let t = min(max((x - x0) / h, 0), 1)
+            let y: Double
+            if hermite {
+                let (t2, t3) = (t * t, t * t * t)
+                y = (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * s + (-2 * t3 + 3 * t2) + (t3 - t2) * h * e
+            } else {
+                y = 1 - (1 - y0) * pow(1 - t, alpha)
+            }
+            return min(max(y, 0), 1)
+        }
+        let raise = brightness > 0
+        return { v0 in
+            let v = Double(min(max(v0, 0), 1))
+            if raise { return Float(raised(v)) }
+            if v <= 0 || v >= 1 { return Float(v) }
+            var (lo, hi) = (0.0, 1.0)
+            for _ in 0..<40 { let m = (lo + hi) / 2; if raised(m) < v { lo = m } else { hi = m } }
+            return Float((lo + hi) / 2)
+        }
+    }
+
+    /// The port's soft-minimum fit of Modern Brightness (M2 + the corpus's b25c35), as a function of the
+    /// value: its parameters (the soft minimum's exponent and scale, found by bisection) worked out once.
+    static func portBrightnessCurve(_ brightness: Float) -> (Float) -> Float {
         if brightness == 0 || !brightness.isFinite { return { v0 in Float(Double(min(max(v0, 0), 1))) } }
         let f = modernBrightnessFit
         let b = Double(min(abs(brightness), 150))

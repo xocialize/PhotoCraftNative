@@ -675,24 +675,10 @@ struct LevelDiff: CustomStringConvertible {
     /// Modern Brightness/Contrast's LUT, its curve's parameters worked out once, against the curve worked out
     /// per value as it was.
     @Test func theModernToneLUTIsTheCurvePerValue() {
-        func perValue(_ v0: Float, _ brightness: Float) -> Float {
-            let v = Double(min(max(v0, 0), 1))
-            if brightness == 0 || !brightness.isFinite { return Float(v) }
-            let f = AdjustMath.modernBrightnessFit
-            let b = Double(min(abs(brightness), 150))
-            let (p, base) = (Double(f.x) + Double(f.y) * exp(-b / Double(f.z)), Double(f.w))
-            let slope = pow(base, b / 50)
-            func sm(_ x: Double) -> Double { x <= 0 ? 0 : pow(pow(x, -p) + 1, -1 / p) }
-            var (lo, hi) = (1.0, slope)
-            for _ in 0..<60 { let m = (lo + hi) / 2; if m / sm(m) < slope { lo = m } else { hi = m } }
-            let s = (lo + hi) / 2, top = sm(s)
-            func fwd(_ x: Double) -> Double { min(sm(s * x) / top, 1) }
-            if brightness > 0 { return Float(fwd(v)) }
-            var (lo2, hi2) = (0.0, 1.0)
-            for _ in 0..<50 { let m = (lo2 + hi2) / 2; if fwd(m) < v { lo2 = m } else { hi2 = m } }
-            return Float((lo2 + hi2) / 2)
-        }
-        for (b, c) in [(Float(0), Float(20)), (25, 35), (50, 0), (150, -50), (-50, 10), (-150, 100)] {
+        // The curve per value (`modernBrightnessPS`: photocraft's to ±100, the port's fit from ±110, mixed
+        // between, AB-T-0685), the table built from it once.
+        func perValue(_ v0: Float, _ brightness: Float) -> Float { AdjustMath.modernBrightnessPS(v0, brightness) }
+        for (b, c) in [(Float(0), Float(20)), (25, 35), (50, 0), (105, 20), (150, -50), (-50, 10), (-150, 100)] {
             let n = AdjustMath.lutSize
             let want = (0..<n).map { k in min(max(AdjustMath.modernContrast(perValue(Float(k) / Float(n - 1), b), c), 0), 1) }
             #expect(AdjustMath.modernToneLUT(b, c).map(\.bitPattern) == want.map(\.bitPattern), "b \(b) c \(c)")
