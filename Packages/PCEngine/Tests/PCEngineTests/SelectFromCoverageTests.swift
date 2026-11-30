@@ -105,6 +105,8 @@ import Testing
         try s.execute("select.rect", ["x": 0, "y": 0, "width": 10, "height": 10])
         let before = s.active?.doc.selection
         let steps = s.active?.history.pastCount
+        #expect(throws: EngineError.self) { try s.execute("select.fromCoverage") }
+        #expect(throws: EngineError.self) { try s.execute("select.fromCoverage", ["mode": "replace"]) }
         #expect(throws: EngineError.self) { try s.execute("select.fromCoverage", ["data": 3]) }
         #expect(throws: EngineError.self) { try s.execute("select.fromCoverage", ["data": "***"]) }
         #expect(throws: EngineError.self) { try s.execute("select.fromCoverage", ["data": .string(Base64.encode(Array("not an image".utf8)))]) }

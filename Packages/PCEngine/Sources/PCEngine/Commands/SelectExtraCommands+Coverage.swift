@@ -13,14 +13,16 @@ extension SelectExtraCommands {
 
     static func registerCoverage(into r: inout CommandRegistry) {
         r.add(CommandSpec(fromCoverage, "Select from Coverage",
-                          params: #"{"data":base64 image? (its gray is the coverage, times its alpha when it has one; none = nothing),"origin":[x,y]=[0,0] (where the image's top left sits on the canvas),"mode":"replace|add|subtract|intersect"="replace","label":str="Select" (the history step's name)} → {selected}"#,
+                          params: #"{"data":base64 image|null (its gray is the coverage, times its alpha when it has one; null = no coverage),"origin":[x,y]=[0,0] (where the image's top left sits on the canvas),"mode":"replace|add|subtract|intersect"="replace","label":str="Select" (the history step's name)} → {selected}"#,
                           module: m, enabled: hasDoc, run: selectFromCoverage))
     }
 
     static func selectFromCoverage(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let cmd = fromCoverage
         var shape = Surface(format: .gray8)
-        if let d = p["data"], d != .null {
+        // `data` must be there, if only as null: a call with no params (a command palette's) must not deselect.
+        guard let given = p["data"] else { throw EngineError.bad(cmd, "give `data` (a base64 image, or null for no coverage)") }
+        if given != .null, let d = Optional(given) {
             guard let text = d.stringValue else { throw EngineError.bad(cmd, "`data` must be a base64 string") }
             guard let bytes = Base64.decode(text) else { throw EngineError.bad(cmd, "`data` is not valid base64") }
             let origin = p["origin"]?.arrayValue?.compactMap(\.doubleValue) ?? [0, 0]
@@ -68,7 +70,8 @@ extension SelectExtraCommands {
     /// canvas: the part on the canvas as a gray PNG with its place. For a host that runs commands its own way.
     public static func fromCoverageParams(_ coverage: Surface, within canvas: PixelRect, mode: SelectionMath.Mode = .replace,
                                           label: String = "Select") throws -> JSONValue {
-        var params: [String: JSONValue] = ["mode": .string(mode.rawValue), "label": .string(label)]
+        // No coverage on the canvas is said outright, as a null: the command refuses params without `data`.
+        var params: [String: JSONValue] = ["data": .null, "mode": .string(mode.rawValue), "label": .string(label)]
         let area = coverage.contentBounds.intersect(canvas)
         guard !area.isEmpty else { return .object(params) }
         var gray = Surface(format: .gray8)
