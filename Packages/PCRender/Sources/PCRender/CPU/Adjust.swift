@@ -540,14 +540,14 @@ public enum AdjustMath {
     static func identityLUT() -> [Float] { (0..<lutSize).map { Float($0) / Float(lutSize - 1) } }
 
     /// A pencil-drawn Curves map: straight segments, constant outside, clamped, as a LUT.
-    public static func curveMapLUT(_ points: [CurvePoint]) -> [Float] {
+    public static func curveMapLUT(_ points: [CurvePoint], count: Int = lutSize) -> [Float] {
         var pts = points.filter { $0.input.isFinite && $0.output.isFinite }.map { ($0.input, $0.output) }
         pts.sort { $0.0 < $1.0 }
         pts = dedup(pts)
-        guard let first = pts.first, let last = pts.last else { return identityLUT() }
+        guard let first = pts.first, let last = pts.last else { return (0..<count).map { Float($0) / Float(count - 1) } }
         var seg = 0
-        return (0..<lutSize).map { k in
-            let xv = Float(k) / Float(lutSize - 1)
+        return (0..<count).map { k in
+            let xv = Float(k) / Float(count - 1)
             if xv <= first.0 { return min(max(first.1, 0), 1) }
             if xv >= last.0 { return min(max(last.1, 0), 1) }
             while seg + 1 < pts.count && pts[seg + 1].0 < xv { seg += 1 }
@@ -569,11 +569,11 @@ public enum AdjustMath {
     }
 
     /// Photoshop curve: a natural cubic spline through the points, constant outside, clamped, as a LUT.
-    public static func curveLUT(_ points: [CurvePoint]) -> [Float] {
+    public static func curveLUT(_ points: [CurvePoint], count: Int = lutSize) -> [Float] {
         var pts = points.map { ($0.input, $0.output) }
         pts.sort { a, b in a.0 < b.0 }
         pts = dedup(pts)
-        if pts.count < 2 { return identityLUT() }
+        if pts.count < 2 { return (0..<count).map { Float($0) / Float(count - 1) } }
         let n = pts.count
         var m2 = [Double](repeating: 0, count: n)
         if n > 2 {
@@ -589,8 +589,8 @@ public enum AdjustMath {
             }
             for i in stride(from: n - 2, through: 1, by: -1) { m2[i] = d[i] - c[i] * m2[i + 1] }
         }
-        return (0..<lutSize).map { k in
-            let xv = Float(k) / Float(lutSize - 1)
+        return (0..<count).map { k in
+            let xv = Float(k) / Float(count - 1)
             if xv <= pts[0].0 { return min(max(pts[0].1, 0), 1) }
             if xv >= pts[n - 1].0 { return min(max(pts[n - 1].1, 0), 1) }
             var i = n - 2
@@ -605,8 +605,8 @@ public enum AdjustMath {
     }
 
     /// The LUT of one Curves curve (pencil map or spline).
-    public static func curveLUTMode(_ points: [CurvePoint], pencil: Bool) -> [Float] {
-        pencil ? curveMapLUT(points) : curveLUT(points)
+    public static func curveLUTMode(_ points: [CurvePoint], pencil: Bool, count: Int = lutSize) -> [Float] {
+        pencil ? curveMapLUT(points, count: count) : curveLUT(points, count: count)
     }
 
     /// A layer-style contour: `curveLUT`, bending sharply at corner points.
@@ -642,7 +642,10 @@ public enum AdjustMath {
     }
 
     /// Per-channel LUTs of Levels / Curves (channel record, then master), four rows (3 + black).
-    public static func toneLUTsQ(_ adj: Adjustment, _ quantum: Float?) -> [[Float]] {
+    /// `curveLevels`: 8-bit RGB Curves put the channel curve's output on a whole level (photocraft #14446);
+    /// false for the RGB curves standing in for a CMYK document's ink curves on its planes, which are
+    /// not rounded (upstream's `curve_levels`).
+    public static func toneLUTsQ(_ adj: Adjustment, _ quantum: Float?, curveLevels: Bool = true) -> [[Float]] {
         func x(_ k: Int) -> Float { Float(k) / Float(lutSize - 1) }
         switch adj {
         case .levels(let lv):
@@ -656,6 +659,21 @@ public enum AdjustMath {
             let m = space == .lab ? curveLUT([]) : curveLUTMode(master, pencil: pencil)
             func row(_ c: [CurvePoint]) -> [Float] { curveLUTMode(c, pencil: pencil).map { lut(m, $0) } }
             let pc = perChannel.count >= 3 ? perChannel : [[], [], []]
+            // In an 8-bit RGB document the channel curve's output sits on a whole level before the
+            // composite curve is applied to it, as every Levels step does (photocraft #14446, measured:
+            // Red 0,0 128,64 255,255 with composite 0,0 128,200 255,255 gives grey 192 as 217, 128 as 114,
+            // 64 as 37). The channel's input is snapped to its level as well, and both curves are read
+            // at the 256 exact levels (81cc69f17), so the row is exact at every level. 16-bit, float,
+            // CMYK and Lab curves were not measured and keep the continuous chain.
+            if curveLevels && space == .rgb && quantum == 255 {
+                let masterLevels = curveLUTMode(master, pencil: pencil, count: 256)
+                func index(_ v: Float) -> Int { min(max(Int((v * 255 + 0.5).rounded(.down)), 0), 255) }
+                func levelRow(_ c: [CurvePoint]) -> [Float] {
+                    let channel = curveLUTMode(c, pencil: pencil, count: 256)
+                    return (0..<lutSize).map { masterLevels[index(channel[index(x($0))])] }
+                }
+                return [levelRow(pc[0]), levelRow(pc[1]), levelRow(pc[2]), row([])]
+            }
             return [row(pc[0]), row(pc[1]), row(pc[2]), row(space == .cmyk ? black : [])]
         default:
             return (0..<4).map { _ in identityLUT() }
@@ -663,7 +681,7 @@ public enum AdjustMath {
     }
 
     /// `toneLUTsQ` in a document of `depth` (32-bit RGB Levels sampled from `levelsFloat`).
-    public static func toneLUTsDepth(_ adj: Adjustment, _ depth: SampleType?) -> [[Float]] {
+    public static func toneLUTsDepth(_ adj: Adjustment, _ depth: SampleType?, curveLevels: Bool = true) -> [[Float]] {
         if case .levels(let lv) = adj, lv.space == .rgb, depth == .f32 {
             let (master, perChannel) = (lv.master, lv.perChannel)
             let pc = perChannel.count >= 3 ? perChannel : [LevelsChannel(), LevelsChannel(), LevelsChannel()]
@@ -672,7 +690,7 @@ public enum AdjustMath {
             }
             return [row(pc[0]), row(pc[1]), row(pc[2]), identityLUT()]
         }
-        return toneLUTsQ(adj, depth.flatMap(adjustmentQuantum))
+        return toneLUTsQ(adj, depth.flatMap(adjustmentQuantum), curveLevels: curveLevels)
     }
 
     /// Float RGB curve channels with no edit keep samples outside the LUT domain.
@@ -1042,7 +1060,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .levels(let lv) where lv.space == .rgb && depth == .f32 && !lab:
             break
         case .levels, .curves:
-            luts = AdjustMath.toneLUTsDepth(adj, depth)
+            luts = AdjustMath.toneLUTsDepth(adj, depth, curveLevels: native == .none)
             identity = AdjustMath.floatToneIdentity(adj, depth)
         case .brightnessContrast(let bc) where bc.mode == .modern:
             luts = [AdjustMath.modernToneLUT(bc.brightness, bc.contrast)]

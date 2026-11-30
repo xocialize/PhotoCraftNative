@@ -101,4 +101,51 @@ import PCFoundation
             #expect(abs(AdjustMath.levelsGamma(1, g) - 1) < 1e-6, "gamma \(g): white")
         }
     }
+
+    static func pts(_ p: [(Float, Float)]) -> [CurvePoint] { p.map { CurvePoint(input: $0.0 / 255, output: $0.1 / 255) } }
+    static let red = pts([(0, 0), (128, 64), (255, 255)])
+    static let composite = pts([(0, 0), (128, 200), (255, 255)])
+    static let straight = pts([(0, 0), (255, 255)])
+    static func measuredCurves(_ space: ToneSpace = .rgb, black: [CurvePoint] = []) -> Adjustment {
+        .curves(.init(master: composite, perChannel: [red, straight, straight], space: space, black: black))
+    }
+
+    /// photocraft #14446: in an 8-bit document a Curves channel curve lands on a whole level before the
+    /// composite curve is applied (the reference application's grey 64 → (37, 114, 114), 128 → (114, 200,
+    /// 200), 192 → (217, 241, 241)), and every level of the ramp is composite(round(red(x))).
+    @Test func curvesRoundTheChannelBeforeTheCompositeAt8Bits() {
+        let adj = Self.measuredCurves()
+        for (g, want) in [(Float(64), SIMD3<Float>(37, 114, 114)), (128, SIMD3(114, 200, 200)), (192, SIMD3(217, 241, 241))] {
+            let got = (Self.apply(adj, SIMD3(repeating: g / 255)) * 255 + 0.5).rounded(.down)
+            #expect(got == want, "grey \(g): \(got) vs \(want)")
+        }
+        let red = AdjustMath.curveLUT(Self.red, count: 256), master = AdjustMath.curveLUT(Self.composite, count: 256)
+        var bad = 0
+        for x in 0..<256 {
+            let got = (Self.apply(adj, SIMD3(repeating: Float(x) / 255)).x * 255 + 0.5).rounded(.down)
+            let want = (master[Int((red[x] * 255 + 0.5).rounded(.down))] * 255 + 0.5).rounded(.down)
+            if got != want { bad += 1 }
+        }
+        #expect(bad == 0, "\(bad) of 256 red levels differ from composite(round(red(x)))")
+        Self.renderBoth(adj, [64, 128, 192].map { SIMD3(repeating: $0 / 255) })
+    }
+
+    /// Not measured, so unchanged: 16-bit, float and no-depth tables, and CMYK and Lab curves, keep the
+    /// continuous chain; so do the RGB curves standing in for ink curves on a CMYK plane.
+    @Test func otherCurvesKeepTheContinuousChain() {
+        func chain(_ space: ToneSpace, black: [CurvePoint]) -> [[Float]] {
+            let m = space == .lab ? AdjustMath.curveLUT([]) : AdjustMath.curveLUT(Self.composite)
+            func c(_ p: [CurvePoint]) -> [Float] { AdjustMath.curveLUT(p).map { AdjustMath.lut(m, $0) } }
+            return [c(Self.red), c(Self.straight), c(Self.straight), c(space == .cmyk ? black : [])]
+        }
+        func drift(_ a: [[Float]], _ b: [[Float]]) -> Float { zip(a, b).map { zip($0, $1).map { abs($0 - $1) }.max() ?? 0 }.max() ?? 0 }
+        for depth in [nil, SampleType.u16, .f32] {
+            #expect(drift(AdjustMath.toneLUTsDepth(Self.measuredCurves(), depth), chain(.rgb, black: [])) < 1e-6, "\(String(describing: depth))")
+        }
+        #expect(drift(AdjustMath.toneLUTsDepth(Self.measuredCurves(), .u8), chain(.rgb, black: [])) > 1e-4, "8-bit RGB rounds")
+        #expect(drift(AdjustMath.toneLUTsDepth(Self.measuredCurves(), .u8, curveLevels: false), chain(.rgb, black: [])) < 1e-6, "ink stand-ins")
+        for space in [ToneSpace.cmyk, .lab] {
+            #expect(drift(AdjustMath.toneLUTsDepth(Self.measuredCurves(space, black: Self.red), .u8), chain(space, black: Self.red)) < 1e-6, "\(space)")
+        }
+    }
 }
