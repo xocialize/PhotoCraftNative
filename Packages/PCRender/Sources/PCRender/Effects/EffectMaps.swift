@@ -288,7 +288,17 @@ public enum EffectMath {
         let (r, bw) = spreadSplit(s.size, s.spread)
         m = dilate(m, r)
         blur(&m, bw)
-        m = applyLUT(m, contourLUT(s.contour))
+        // Anti-aliased (photocraft #14934 / #14881): the contour read at 3 × 3 sub-pixel samples, the
+        // port's Satin rule, which gives the shadow photocraft measured (a source a third of a pixel
+        // towards the top left: top/left edges 65 89 107…, bottom/right 49 74 96… at Size 10). Only
+        // with a contour and a blur wider than the identity (a hard Size 1 edge would leave a
+        // one-sided line, which nothing measured shows).
+        let lut = contourLUT(s.contour)
+        if s.antiAlias, let l = lut, tentKernel(bw).0 > 0 {
+            m = contourSupersampled(m, l, outside: inner ? 1 : 0)
+        } else {
+            m = applyLUT(m, lut)
+        }
         noise(&m, s.noise, origin.0, origin.1)
         if inner { for i in m.v.indices { m.v[i] *= shape.v[i] } }
         return m
@@ -352,13 +362,13 @@ public enum EffectMath {
     /// grid is anchored at the pixel, not centred on it, so the result sits ⅓ px up-left of a
     /// centred evaluation: the plain |C(a) − C(b)| was 2.8–4.9 levels mean off for Cone, this is
     /// 0.2–0.6 (GPU `pcr_m_contour_aa`).
-    static func contourSupersampled(_ m: FxMap, _ l: [Float]) -> FxMap {
+    static func contourSupersampled(_ m: FxMap, _ l: [Float], outside: Float = 0) -> FxMap {
         var out = FxMap(w: m.w, h: m.h)
         let (w, h) = (m.w, m.h)
         m.v.withUnsafeBufferPointer { src in
             out.v.withUnsafeMutableBufferPointer { dst in
                 let (s, d) = (UnsafeSendable(src), UnsafeSendable(dst))
-                @inline(__always) func at(_ x: Int, _ y: Int) -> Float { (x < w && y < h) ? s.value[y * w + x] : 0 }
+                @inline(__always) func at(_ x: Int, _ y: Int) -> Float { (x < w && y < h) ? s.value[y * w + x] : outside }
                 parallelRows(h, width: w) { y in
                     for x in 0..<w {
                         let (p00, p10, p01, p11) = (at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1))

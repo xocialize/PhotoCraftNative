@@ -98,13 +98,16 @@ kernel void pcr_m_finish(constant PCROp& op [[buffer(0)]], device const float* l
 }
 
 /// Anti-aliased contour (`EffectMath.contourSupersampled`): the mean of the LUT (buffer(1),
-/// `aux.x` entries) over 3 × 3 bilinear samples of A at (x + i/3, y + j/3), 0 outside.
+/// `aux.x` entries) over 3 × 3 bilinear samples of A at (x + i/3, y + j/3), p0.x outside.
 kernel void pcr_m_contour_aa(constant PCROp& op [[buffer(0)]], device const float* lut [[buffer(1)]], uint2 gid [[thread_position_in_grid]],
                              PCR_MIN a [[texture(0)]], PCR_MOUT out [[texture(7)]]) {
     if (int(gid.x) >= op.size.x || int(gid.y) >= op.size.y) return;
     int2 p = int2(gid);
-    float p00 = pcr_ra(a, p, op.size), p10 = pcr_ra(a, p + int2(1, 0), op.size);
-    float p01 = pcr_ra(a, p + int2(0, 1), op.size), p11 = pcr_ra(a, p + int2(1, 1), op.size);
+    float o = op.p[0].x;
+    float p00 = pcr_inside(p, op.size) ? pcr_ra(a, p, op.size) : o;
+    float p10 = pcr_inside(p + int2(1, 0), op.size) ? pcr_ra(a, p + int2(1, 0), op.size) : o;
+    float p01 = pcr_inside(p + int2(0, 1), op.size) ? pcr_ra(a, p + int2(0, 1), op.size) : o;
+    float p11 = pcr_inside(p + int2(1, 1), op.size) ? pcr_ra(a, p + int2(1, 1), op.size) : o;
     float acc = 0.0f;
     for (int j = 0; j < 3; j++) {
         float fy = float(j) / 3.0f;

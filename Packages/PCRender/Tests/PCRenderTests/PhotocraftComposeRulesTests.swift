@@ -267,4 +267,35 @@ import PCFoundation
             _ = DT.render(d, tol: 1.5 / 255)
         }
     }
+
+    /// photocraft #14934 (`anti_aliased_gaussian_gives_both_measured_profiles`): the issue's document, 400 × 300,
+    /// an orange (255, 128, 0) rectangle at x 100…299, y 75…224 with a black Inner Shadow, Normal 100 %, Size 10,
+    /// Distance 0, Choke 0, Gaussian contour. G read from each edge inwards: with Anti-aliased the reference
+    /// application's top and left edges are 65 89 107 118 124 126 127 127 128 and its bottom and right 49 74
+    /// 96 112 121 125 126 127 128 (within 3 levels, upstream's tolerance); without it every edge stays at
+    /// 58 81 103 116 122 125 126 127 128.
+    @Test func antiAliasedInnerShadowGivesBothMeasuredProfiles() {
+        let pts: [(Float, Float)] = [(0, 0), (0.117, 0.023), (0.172, 0.055), (0.234, 0.117), (0.305, 0.234), (0.383, 0.414),
+                                     (0.523, 0.688), (0.617, 0.812), (0.703, 0.891), (0.805, 0.953), (1, 1)]
+        let gaussian = Contour.custom(.init(name: "Gaussian", points: pts.map { CurvePoint(input: $0.0, output: $0.1) },
+                                            corners: (0..<pts.count).map { $0 > 0 && $0 < pts.count - 1 }))
+        func ramps(antiAlias: Bool) -> [[Float]] {
+            var d = DT.docWhite(400, 300)
+            var l = DT.solidLayer("orange", DT.rect(100, 75, 300, 225), DT.rgba(1, 128.0 / 255, 0))
+            l.effects.items = [.innerShadow(Shadow(common: FxCommon(.normal, 1), color: .black, angle: 0, useGlobalLight: false, distance: 0,
+                                                   spread: 0, size: 10, contour: gaussian, antiAlias: antiAlias, noise: 0, knocksOut: false))]
+            d.layers.append(l)
+            let r = DT.render(d)
+            func line(_ x: Int32, _ y: Int32, _ dx: Int32, _ dy: Int32) -> [Float] { (0..<9).map { k in (r.get(x + Int32(k) * dx, y + Int32(k) * dy).y * 255).rounded() } }
+            return [line(200, 75, 0, 1), line(100, 150, 1, 0), line(200, 224, 0, -1), line(299, 150, -1, 0)]
+        }
+        let tl: [Float] = [65, 89, 107, 118, 124, 126, 127, 127, 128], br: [Float] = [49, 74, 96, 112, 121, 125, 126, 127, 128]
+        for (side, (got, want)) in zip(["top", "left", "bottom", "right"], zip(ramps(antiAlias: true), [tl, tl, br, br])) {
+            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= 3 }, "Anti-aliased, \(side): \(got) vs measured \(want)")
+        }
+        let today: [Float] = [58, 81, 103, 116, 122, 125, 126, 127, 128]
+        for (side, got) in zip(["top", "left", "bottom", "right"], ramps(antiAlias: false)) {
+            #expect(zip(got, today).allSatisfy { abs($0 - $1) <= 1 }, "without Anti-aliased, \(side): \(got)")
+        }
+    }
 }

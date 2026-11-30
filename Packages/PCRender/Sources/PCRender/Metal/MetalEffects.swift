@@ -230,7 +230,15 @@ extension MetalCompositor {
                         m = try me.dilate(m, try me.upload(d), r)
                     }
                     m = try me.blur(m, bw)
-                    per.append([try me.finish(m, lut: EffectMath.contourLUT(sh.contour), noise: sh.noise, shape: inner ? shapeTex : nil)])
+                    // Anti-aliased: the contour at 3 × 3 sub-pixel samples (`EffectMath.shadowMap`).
+                    let lut = EffectMath.contourLUT(sh.contour)
+                    if sh.antiAlias, let l = lut, EffectMath.tentKernel(bw).0 > 0 {
+                        var o = me.op(); o.aux.x = Int32(l.count); o.p0.x = outside
+                        m = try me.run("pcr_m_contour_aa", o, [Slot.a: m], buffers: [1: me.c.kernels.buffer(l)!])
+                        per.append([try me.finish(m, lut: nil, noise: sh.noise, shape: inner ? shapeTex : nil)])
+                    } else {
+                        per.append([try me.finish(m, lut: lut, noise: sh.noise, shape: inner ? shapeTex : nil)])
+                    }
                 case .outerGlow(let g), .innerGlow(let g):
                     let inner: Bool
                     if case .innerGlow = e { inner = true } else { inner = false }
