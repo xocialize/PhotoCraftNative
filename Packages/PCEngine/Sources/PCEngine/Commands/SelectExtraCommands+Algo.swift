@@ -104,6 +104,13 @@ extension SelectExtraCommands {
 
     static func transformSelection(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let cmd = "select.transformSelection"
+        // The step's name for a plain move of the outline (photocraft `step_name`): nothing else is accepted.
+        let stepName: String
+        switch p["stepName"] {
+        case nil, .null?: stepName = "Transform Selection"
+        case .string("Move Selection")?: stepName = "Move Selection"
+        default: throw EngineError.bad(cmd, "`stepName` must be \"Move Selection\"")
+        }
         guard let d = s.active else { throw EngineError.noDocument }
         guard let sel = d.doc.selection else { throw EngineError.other("no selection") }
         let b = sel.contentBounds
@@ -139,7 +146,7 @@ extension SelectExtraCommands {
         }
         if h.inverse() == nil { throw EngineError.bad(cmd, "the transform collapses the selection") }
         if zip(h.m, Homography.identity.m).allSatisfy({ abs($0 - $1) < 1e-12 }) { return ["changed": false, "selected": true] }
-        let selected = try s.edit("Transform Selection") { doc, _ -> Bool in
+        let selected = try s.edit(stepName) { doc, _ -> Bool in
             if let cur = doc.selection { doc.selection = TransformCommands.nonEmpty(TransformCommands.warpGray(cur, h, interp)) }
             return doc.selection != nil
         }
