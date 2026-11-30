@@ -144,12 +144,26 @@ inline float pcr_range_weight(float4 r, float v) {
     return pcr_ramp(r.x, r.y, v) * pcr_ramp(255.0f - r.w, 255.0f - r.z, 255.0f - v);
 }
 
+/// `BlendIfMath.level`: a value on Photoshop's 16-bit step of level c is exactly c (photocraft #9584).
+inline float pcr_blend_if_level(float x0) {
+    float x = clamp(x0, 0.0f, 1.0f);
+    float v = x * 255.0f, l = round(v);
+    return round(x * 32768.0f) == round(l * 32768.0f / 255.0f) ? l : v;
+}
+
+/// `BlendIfMath.gray`: (30 R + 59 G + 11 B) / 100, rounded half down on whole levels, in integers (a float
+/// division undershoots, e.g. 9700 / 100; photocraft #9522, bc78f8e74).
+inline float pcr_blend_if_gray(float3 v) {
+    float sum = 30.0f * v.r + 59.0f * v.g + 11.0f * v.b;
+    if (all(v == floor(v))) return float((uint(sum) + 49u) / 100u);
+    return sum / 100.0f;
+}
+
 inline float pcr_blend_if_side(constant float4* ranges, int side, float4 p, bool rgb, bool ps8) {
-    float3 v = clamp(p.rgb, 0.0f, 1.0f) * 255.0f;
+    float3 v = float3(pcr_blend_if_level(p.r), pcr_blend_if_level(p.g), pcr_blend_if_level(p.b));
     if (ps8) v = round(v);
     if (rgb) {
-        float gray = 0.30f * v.r + 0.59f * v.g + 0.11f * v.b;
-        if (ps8) gray = round(gray);
+        float gray = pcr_blend_if_gray(v);
         float k = pcr_range_weight(ranges[side], gray);
         for (int c = 0; c < 3; c++) k *= pcr_range_weight(ranges[(c + 1) * 2 + side], v[c]);
         return k;

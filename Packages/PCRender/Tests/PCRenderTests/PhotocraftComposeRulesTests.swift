@@ -178,4 +178,51 @@ import PCFoundation
         // From 1 up the sampled kernel is unchanged.
         #expect(FilterMath.gaussianBlurSigma(radius: 1.5) == 1.5 && FilterMath.gaussianBlurSigma(radius: 0.02) == 0.02)
     }
+
+    /// photocraft #9522: Blend If's Gray is Photoshop's (30 R + 59 G + 11 B) / 100 rounded half down, measured
+    /// in Photoshop 2025 with a white layer over one 8-bit backdrop colour and a hard Gray point on Underlying
+    /// Layer. Rec. 601 luma rounded half up hid both of the reporter's colours.
+    @Test func blendIfGrayFollowsPhotoshopsWeightsAndRounding() {
+        func shown(_ rgb: SIMD3<Float>, _ black: UInt8, _ white: UInt8) -> Bool {
+            var d = DT.docWhite(1, 1)
+            d.layers.append(DT.solidLayer("under", DT.rect(0, 0, 1, 1), SIMD4(rgb / 255, 1)))
+            var l = DT.solidLayer("top", DT.rect(0, 0, 1, 1), DT.white)
+            l.blendIf.set(0, BlendRangePair(.full, DT.range(SIMD2(black, black), SIMD2(white, white))))
+            d.layers.append(l)
+            let p = DT.render(d).get(0, 0)
+            return p.x > 0.999 && p.z > 0.999
+        }
+        for (cut, below, at) in [(UInt8(20), SIMD3<Float>(65, 0, 0), SIMD3<Float>(66, 0, 0)), (25, SIMD3(81, 0, 0), SIMD3(82, 0, 0)),
+                                 (28, SIMD3(91, 0, 0), SIMD3(92, 0, 0)), (20, SIMD3(0, 33, 0), SIMD3(0, 34, 0)), (28, SIMD3(0, 46, 0), SIMD3(0, 47, 0)),
+                                 (20, SIMD3(0, 0, 177), SIMD3(0, 0, 178)), (28, SIMD3(0, 0, 250), SIMD3(0, 0, 251))] {
+            #expect(!shown(below, cut, 255), "\(below) hidden by black \(cut)")
+            #expect(shown(at, cut, 255), "\(at) shown by black \(cut)")
+        }
+        #expect(shown(SIMD3(123, 126, 151), 128, 255), "127.85 is 128")
+        #expect(shown(SIMD3(120, 129, 149), 0, 128), "128.5 is 128")
+        #expect(!shown(SIMD3(121, 129, 149), 0, 128), "128.8 is 129")
+    }
+
+    /// photocraft #9584: Photoshop compares Blend If at its 16-bit precision, so a value on the step
+    /// round(c · 32768 / 255) is exactly level c, inside a black and a white point there (the reporter's RGB16
+    /// 32895 passes a hard black point at 128; 32894 doesn't).
+    @Test func blendIfSnapsSixteenBitValuesToPhotoshopsSteps() {
+        func shown(_ v16: UInt32, _ black: UInt8, _ white: UInt8) -> Bool {
+            let v = Float(v16) / 65535
+            var d = DT.docWhite(1, 1, depth: .u16)
+            d.layers.append(DT.solidLayer("under", DT.rect(0, 0, 1, 1), SIMD4(v, v, v, 1), format: d.pixelFormat))
+            var l = DT.solidLayer("top", DT.rect(0, 0, 1, 1), DT.white, format: d.pixelFormat)
+            l.blendIf.set(3, BlendRangePair(.full, DT.range(SIMD2(black, black), SIMD2(white, white))))
+            d.layers.append(l)
+            return DT.render(d).get(0, 0).x > 0.999
+        }
+        func at(_ n: UInt32) -> UInt32 { (n * 65535 + 16384) / 32768 }
+        for (c, step) in [(UInt8(1), UInt32(129)), (64, 8224), (128, 16448), (200, 25700)] {
+            #expect(shown(at(step), c, 255), "black \(c): step \(step) shows")
+            #expect(!shown(at(step - 1), c, 255), "black \(c): step \(step - 1) hides")
+            #expect(shown(at(step), 0, c), "white \(c): step \(step) shows")
+            #expect(!shown(at(step + 1), 0, c), "white \(c): step \(step + 1) hides")
+        }
+        #expect(shown(32895, 128, 255) && !shown(32894, 128, 255), "the reporter's RGB16 boundary")
+    }
 }

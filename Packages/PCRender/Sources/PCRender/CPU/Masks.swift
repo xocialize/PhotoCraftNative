@@ -238,11 +238,10 @@ enum BlendIfMath {
         var k: Float = 1
         for (side, px) in [(0, this), (1, under)] {
             guard let p = px else { continue }
-            func v(_ c: Int) -> Float { let x = min(max(p[c], 0), 1) * 255; return ps8 ? x.rounded() : x }
+            func v(_ c: Int) -> Float { let x = level(p[c]); return ps8 ? x.rounded() : x }
             func range(_ i: Int) -> BlendRange { side == 0 ? bi.get(i).this : bi.get(i).underlying }
             if rgbMode {
-                var gray = 0.30 * v(0) + 0.59 * v(1) + 0.11 * v(2)
-                if ps8 { gray = gray.rounded() }
+                let gray = Self.gray(v(0), v(1), v(2))
                 k *= rangeWeight(range(0), gray)
                 for c in 0..<3 { k *= rangeWeight(range(c + 1), v(c)) }
             } else {
@@ -251,6 +250,26 @@ enum BlendIfMath {
             if k <= 0 { return 0 }
         }
         return k
+    }
+
+    /// A channel value on Blend If's 0…255 scale (photocraft #9521 / #9584, `blend_if_level`). Photoshop
+    /// compares Blend If at its 16-bit precision (0…32768): a value on the step `round(c · 32768 / 255)` is
+    /// exactly level c, inside both a black and a white point there (RGB16 32895 passes a hard black point
+    /// at 128; read as 127.996 it didn't). Every 8-bit level is on its own step.
+    @inline(__always) static func level(_ x0: Float) -> Float {
+        let x = min(max(x0, 0), 1)
+        let v = x * 255, l = v.rounded()
+        return (x * 32768).rounded() == (l * 32768 / 255).rounded() ? l : v
+    }
+
+    /// Blend If's Gray from channel levels (photocraft #9522, `blend_if_gray`): Photoshop's
+    /// (30 R + 59 G + 11 B) / 100, rounded half down on whole levels, measured in Photoshop 2025: pure red
+    /// passes a black point at 20 from 66 (19.8) but not 65 (19.5); (120, 129, 149) is 128 (128.5), where
+    /// Rec. 601 luma rounded half up gave 129. Levels between whole ones keep the unrounded weighting.
+    @inline(__always) static func gray(_ r: Float, _ g: Float, _ b: Float) -> Float {
+        let sum = 30 * r + 59 * g + 11 * b
+        if r == r.rounded(.down) && g == g.rounded(.down) && b == b.rounded(.down) { return ((sum + 49) / 100).rounded(.down) }
+        return sum / 100
     }
 
     /// `BlendRange.weight` as Photoshop draws it (blendif-gray: 0.03 % of pixels off against
