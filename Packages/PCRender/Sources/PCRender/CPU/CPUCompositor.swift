@@ -503,7 +503,8 @@ enum Compose {
                 continue
             }
             let cb = SIMD3(b.x, b.y, b.z)
-            let bl = PSBlend.blend(a.mode, cb, SIMD3(ad.x, ad.y, ad.z), space)
+            let bl = a.fill < 1 ? PSBlend.blendRGBFill(a.mode, cb, SIMD3(ad.x, ad.y, ad.z), fill: a.fill, space)
+                : PSBlend.blend(a.mode, cb, SIMD3(ad.x, ad.y, ad.z), space)
             backdrop.px[i] = SIMD4(cb + (bl - cb) * k, b.w)
         }
     }

@@ -711,7 +711,7 @@ struct CellRun {
             push(try drawTexture(g.filtered, at: g.region))
         case .adjustMix(let a):
             let adjusted = pop(), b = pop()
-            var o = baseOp(); o.mode = a.mode.rawValue; o.opacity = a.opacity
+            var o = baseOp(); o.mode = a.mode.rawValue; o.opacity = a.opacity; o.fill = a.fill
             if a.coverage { o.flags |= PCROp.flagCoverage }
             var tex: [Int: any MTLTexture] = [Slot.a: b.texture, Slot.b: adjusted.texture]
             try bindMask(a.mask, &o, &tex)

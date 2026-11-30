@@ -109,7 +109,9 @@ kernel void pcr_adjust_mix(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture
         out.write(alpha > 0.0f ? float4(precise::divide(c.x, alpha), precise::divide(c.y, alpha), precise::divide(c.z, alpha), alpha) : float4(0.0f), t);
         return;
     }
-    float3 bl = pcr_blend_rgb(op.mode, bd.rgb, b.read(t).rgb, pcr_sp(op));
+    // Fill below 100 % in one of the special eight (`AdjustMix.fill`, photocraft #9501).
+    float3 bl = op.fill < 1.0f ? pcr_blend_rgb_fill(op.mode, bd.rgb, b.read(t).rgb, op.fill, pcr_sp(op))
+                               : pcr_blend_rgb(op.mode, bd.rgb, b.read(t).rgb, pcr_sp(op));
     out.write(float4(bd.rgb + (bl - bd.rgb) * k, bd.a), t);
 }
 

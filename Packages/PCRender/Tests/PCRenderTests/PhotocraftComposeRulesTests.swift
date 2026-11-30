@@ -55,4 +55,48 @@ import PCFoundation
             }
         }
     }
+
+    /// photocraft #9501: an adjustment layer at 40 % Fill in Color Dodge or Linear Burn blends a result
+    /// pulled toward the mode's neutral colour, as a pixel layer does, instead of fading the blend by
+    /// Fill. Photoshop: a constant 0.5 look over (64, 128, 192) gives (80, 160, 240) and (13, 77, 141).
+    @Test func adjustmentFillChangesTheSpecialBlendModes() {
+        for (mode, want) in [(BlendMode.colorDodge, SIMD3<Float>(80, 160, 240)), (.linearBurn, SIMD3(13, 77, 141))] {
+            for clipped in [false, true] {
+                var d = DT.docWhite(1, 1)
+                d.layers.append(DT.solidLayer("b", DT.rect(0, 0, 1, 1), DT.rgba(64.0 / 255, 128.0 / 255, 192.0 / 255)))
+                var adj = DT.adjustment(.colorLookup(name: "half", lut: [Float](repeating: 0.5, count: 24), size: 2, tetrahedral: false, dither: false))
+                adj.blend = mode
+                adj.fillOpacity = 0.4
+                adj.clipped = clipped
+                d.layers.append(adj)
+                let p = DT.render(d).get(0, 0)
+                let got = [p.x, p.y, p.z].map { ($0 * 255).rounded() }
+                #expect((0..<3).allSatisfy { abs(got[$0] - want[$0]) <= 1 }, "\(mode) clipped \(clipped): \(got) vs Photoshop \(want)")
+            }
+        }
+    }
+
+    /// photocraft #10386: the special-eight Fill rule on a CMYK document's ink planes too. Under the old
+    /// rule Fill was coverage, so Fill 40 % and Opacity 40 % gave the same inks; Fill is now part of the
+    /// blend and Opacity alone mixes it in, so in the non-linear modes they differ (and Metal matches the CPU, `DT.render`).
+    @Test func cmykAdjustmentLayersKeepTheSpecialFillRule() {
+        // The non-linear modes: in Linear Burn, Linear Dodge and Linear Light, pulling the source toward the
+        // neutral colour and fading by coverage are the same sum (upstream's Linear Burn point agrees too).
+        for mode in [BlendMode.colorBurn, .colorDodge, .vividLight, .hardMix, .difference] {
+            func doc(opacity: Float, fill: Float) -> Document {
+                var d = Document(name: "c", size: PixelSize(width: 2, height: 2), mode: .cmyk, depth: .u8)
+                var l = Layer.raster("base", format: d.pixelFormat)
+                l.withRaster { $0.fill(DT.rect(0, 0, 2, 2), with: [0.2, 0.45, 0.7, 0.1, 1]) }
+                d.layers.append(l)
+                var adj = DT.adjustment(.invert)
+                adj.blend = mode
+                adj.opacity = opacity
+                adj.fillOpacity = fill
+                d.layers.append(adj)
+                return d
+            }
+            let byFill = DT.render(doc(opacity: 1, fill: 0.4)).get(0, 0), byOpacity = DT.render(doc(opacity: 0.4, fill: 1)).get(0, 0)
+            #expect(!DT.close4(byFill, byOpacity, 1.0 / 255), "\(mode): Fill 40 % \(byFill * 255) vs Opacity 40 % \(byOpacity * 255)")
+        }
+    }
 }

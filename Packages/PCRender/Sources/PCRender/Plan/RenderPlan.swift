@@ -127,15 +127,19 @@ public struct FillOp: Hashable, Sendable {
 /// An adjustment layer's result mixed back over the backdrop.
 public struct AdjustMix: Hashable, Sendable {
     public var mode: BlendMode
-    /// Opacity × fill.
+    /// Opacity × fill, or opacity alone when `fill` is below 1.
     public var opacity: Float
+    /// The layer's Fill, below 1 only in one of the special eight blend modes, which blend a result
+    /// pulled toward the mode's neutral colour (`PSBlend.blendRGBFill`, photocraft #9501); every
+    /// other mode takes Fill in `opacity`.
+    public var fill: Float = 1
     public var mask: MaskSpec?
     /// The result's coverage differs from the backdrop's (a blur spreads into clear pixels and thins
     /// at the canvas edge): Normal then mixes premultiplied colour and coverage, as Compositor draws
     /// these layers; the other modes blend colours and keep the backdrop's coverage.
     public var coverage: Bool
-    public init(mode: BlendMode = .normal, opacity: Float = 1, mask: MaskSpec? = nil, coverage: Bool = false) {
-        self.mode = mode; self.opacity = opacity; self.mask = mask; self.coverage = coverage
+    public init(mode: BlendMode = .normal, opacity: Float = 1, fill: Float = 1, mask: MaskSpec? = nil, coverage: Bool = false) {
+        self.mode = mode; self.opacity = opacity; self.fill = fill; self.mask = mask; self.coverage = coverage
     }
 }
 

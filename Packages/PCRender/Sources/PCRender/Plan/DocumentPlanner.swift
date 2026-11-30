@@ -569,6 +569,13 @@ final class PlanEmitter {
         ops.append(.restrictTo(ab.rect))
     }
 
+    /// An adjustment layer's mix coverage and Fill (photocraft #9501, `adjustment_fill`): below 100 % Fill
+    /// the special eight blend at Opacity with the result pulled toward the mode's neutral colour, as
+    /// a pixel layer does; every other mode takes Fill as coverage.
+    func adjustmentFill(_ l: Layer) -> (opacity: Float, fill: Float) {
+        l.fillOpacity < 1 && PSBlend.fillIsSpecial(blendMode(l)) ? (l.opacity, l.fillOpacity) : (l.opacity * l.fillOpacity, 1)
+    }
+
     /// `composite_layer_plain`.
     func plain(_ l: Layer, _ clipped: ArraySlice<Layer>, scope: PlanScope) {
         if (clipped.isEmpty || LayerGeometry.shapelessStrokeBounds(l, pixels: pixels) == nil) && LayerGeometry.emptyIn(l, rect, pixels: pixels) {
@@ -585,7 +592,8 @@ final class PlanEmitter {
             probe(l, adj, coverage: coverage && blendMode(l) == .normal, atop: false)
             adjusted(adj)
             compositeClipped(clipped)
-            ops.append(.adjustMix(AdjustMix(mode: blendMode(l), opacity: opacity, mask: maskSpec(l), coverage: coverage)))
+            let (k, fill) = adjustmentFill(l)
+            ops.append(.adjustMix(AdjustMix(mode: blendMode(l), opacity: k, fill: fill, mask: maskSpec(l), coverage: coverage)))
             return
         }
         if hasFx {
@@ -803,7 +811,8 @@ final class PlanEmitter {
             // outline, and its colours come from the base's own pixels.
             probe(l, adj, coverage: false, atop: true)
             adjusted(adj)
-            ops.append(.adjustMix(AdjustMix(mode: blendMode(l), opacity: l.opacity * l.fillOpacity, mask: maskSpec(l))))
+            let (k, fill) = adjustmentFill(l)
+            ops.append(.adjustMix(AdjustMix(mode: blendMode(l), opacity: k, fill: fill, mask: maskSpec(l))))
             return
         }
         if LayerGeometry.hasEffects(l) {
