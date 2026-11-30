@@ -79,6 +79,33 @@ enum OtherKit {
         return res
     }
 
+    /// Minimum / Maximum in the document's polarity (photocraft #7074, `min_max_ink`). CMYK samples are
+    /// ink, so there Maximum spreads paper white and Minimum spreads ink, as Photoshop does: the colour
+    /// channels run as if inverted, alpha keeps its usual polarity. Run without the inversion, which is
+    /// not exact in Float (1 − (1 − v) loses low bits; the Metal kernels and photocraft's parity need
+    /// min/max exact): the colour channels take the other extreme over the source padded with full ink,
+    /// the inverted samples' 0 outside it, and alpha takes the requested one.
+    static func minMaxInk(_ src: FloatImage, _ out: PixelRect, _ ctx: FilterContext, _ radius: Float, _ isMax: Bool,
+                          _ preserve: Preserve) -> FloatImage {
+        func run(_ s: FloatImage, _ mx: Bool) -> FloatImage { preserve == .squareness ? minMax(s, out, radius, mx) : minMaxRound(s, out, radius, mx) }
+        guard ctx.subtractive else { return run(src, isMax) }
+        let n = max(src.channels, 1), cc = ctx.colorChannels(n)
+        let reach = PCAMath.i32(PCAMath.pos(radius).rounded(.up)) + 1
+        let padRect = src.rect.union(out.outset(by: reach))
+        var padded = FloatImage(rect: padRect, channels: n)
+        for i in stride(from: 0, to: padded.data.count, by: n) { for c in 0..<cc { padded.data[i + c] = 1 } }
+        for y in src.rect.y0..<src.rect.y1 {
+            let so = Int(y - src.rect.y0) * src.width * n
+            let po = (Int(y - padRect.y0) * padded.width + Int(src.rect.x0 - padRect.x0)) * n
+            for k in 0..<(src.width * n) { padded.data[po + k] = src.data[so + k] }
+        }
+        var res = run(padded, !isMax)
+        guard cc < n else { return res }
+        let alpha = run(src, isMax)
+        for i in stride(from: 0, to: res.data.count, by: n) { for c in cc..<n { res.data[i + c] = alpha.data[i + c] } }
+        return res
+    }
+
     /// Half-width of the round window on row `dy` (photocraft `min_max_round`: the epsilon keeps
     /// exact squares, e.g. r 5, dy 3 → 4).
     static func roundHalfWidth(_ r: Float, _ dy: Int32) -> Int32 {
@@ -126,7 +153,8 @@ enum OtherKit {
         var radius: Int32
         var isMax: UInt32
         var rows: Int32
-        var pad0: Int32 = 0
+        /// 1: CMYK, colour components in ink polarity (`minMaxInk`).
+        var ink: Int32 = 0
     }
 }
 
@@ -145,7 +173,7 @@ public struct Minimum: Filter, Hashable {
     public var label: String { "Minimum" }
     public func halo(bounds: PixelRect) -> Halo { .reach(radius) }
     public func cpu(_ src: FloatImage, out: PixelRect, ctx: FilterContext) -> FloatImage {
-        preserve == .squareness ? OtherKit.minMax(src, out, radius, false) : OtherKit.minMaxRound(src, out, radius, false)
+        OtherKit.minMaxInk(src, out, ctx, radius, false, preserve)
     }
     public func encodeGPU(_ pass: GPUPass) throws { try pass.encodeMinMax(radius: radius, isMax: false, preserve: preserve) }
 }
@@ -165,18 +193,21 @@ public struct Maximum: Filter, Hashable {
     public var label: String { "Maximum" }
     public func halo(bounds: PixelRect) -> Halo { .reach(radius) }
     public func cpu(_ src: FloatImage, out: PixelRect, ctx: FilterContext) -> FloatImage {
-        preserve == .squareness ? OtherKit.minMax(src, out, radius, true) : OtherKit.minMaxRound(src, out, radius, true)
+        OtherKit.minMaxInk(src, out, ctx, radius, true, preserve)
     }
     public func encodeGPU(_ pass: GPUPass) throws { try pass.encodeMinMax(radius: radius, isMax: true, preserve: preserve) }
 }
 
 extension GPUPass {
     func encodeMinMax(radius: Float, isMax: Bool, preserve: Preserve) throws {
+        // CMYK: the colour components take the other extreme and read full ink outside the source
+        // (`OtherKit.minMaxInk`); alpha keeps the usual one.
+        let ink: Int32 = ctx.subtractive ? 1 : 0
         switch preserve {
         case .squareness:
             let r = PCAMath.i32(PCAMath.pos(radius).rounded(.toNearestOrAwayFromZero))
             if r == 0 { try dispatchOut("pca_copy", params: NoParams()); return }
-            if OtherKit.useMPS {
+            if OtherKit.useMPS && ink == 0 {
                 // Metal Performance Shaders' area extreme over the same (2r+1)² window; reads outside
                 // the source are 0 (`.zero`), as photocraft's `Image::get`. Min/max are exact, so the
                 // result is bit-identical to the reference.
@@ -192,7 +223,7 @@ extension GPUPass {
             let tmpRect = PixelRect(x0: out.x0, y0: out.y0 - r, x1: out.x1, y1: out.y1 + r)
             let tmp = try texture(tmpRect)
             let p = OtherKit.MinMaxParams(tmpOrigin: SIMD2(tmpRect.x0, tmpRect.y0), tmpSize: SIMD2(Int32(tmpRect.width), Int32(tmpRect.height)),
-                                          radius: r, isMax: isMax ? 1 : 0, rows: 0)
+                                          radius: r, isMax: isMax ? 1 : 0, rows: 0, ink: ink)
             try dispatch("pca_minmax_h", params: p, textures: [src, tmp], width: tmpRect.width, height: tmpRect.height)
             try dispatch("pca_minmax_v", params: p, textures: [tmp, dst], width: out.width, height: out.height)
         case .roundness:
@@ -200,7 +231,7 @@ extension GPUPass {
             let ri = PCAMath.i32(r.rounded(.down))
             if ri == 0 { try dispatchOut("pca_copy", params: NoParams()); return }
             let hws = (-ri...ri).map { OtherKit.roundHalfWidth(r, $0) }
-            let p = OtherKit.MinMaxParams(tmpOrigin: .zero, tmpSize: .zero, radius: ri, isMax: isMax ? 1 : 0, rows: Int32(hws.count))
+            let p = OtherKit.MinMaxParams(tmpOrigin: .zero, tmpSize: .zero, radius: ri, isMax: isMax ? 1 : 0, rows: Int32(hws.count), ink: ink)
             try dispatchOut("pca_minmax_round", params: p, buffers: [try buffer(hws)])
         }
     }
