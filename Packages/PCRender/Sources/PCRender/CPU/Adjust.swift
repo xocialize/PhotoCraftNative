@@ -455,6 +455,38 @@ public enum AdjustMath {
         return (bin * 255 / (n - 1)).rounded(.down) / 255
     }
 
+    /// `posterize` in a document of `depth` (nil: unknown, treated as 8-bit). photocraft #5267
+    /// (`posterize_in`): at 16 bits Photoshop bins the 16-bit sample (`⌊v · n / 32768⌋`) and lands on
+    /// 8-bit levels through a 16-bit step, `⌊b · 32768 / (n − 1)⌋` converted with
+    /// `⌊(o · 255 + 16384) / 32768⌋`, so the middle of 3 levels is 128 where 8 bits give 127.
+    public static func posterize(_ v: Float, _ levels: UInt32, depth: SampleType?) -> Float {
+        guard depth == .u16 else { return posterize(v, levels) }
+        let n = Double(min(max(levels, 2), 255))
+        let x = (Double(min(max(v, 0), 1)) * 32768).rounded()
+        let bin = min((x * n / 32768).rounded(.down), n - 1)
+        let step = (bin * 32768 / (n - 1)).rounded(.down)
+        return Float(((step * 255 + 16384) / 32768).rounded(.down) / 255)
+    }
+
+    /// Whether Threshold at `level` turns `c` white in a document of `depth` (nil: 8-bit).
+    /// photocraft #5263 (`threshold_white`): Photoshop splits on the luminosity 0.30 R + 0.59 G +
+    /// 0.11 B, not the Rec. 601 grey, of the document's whole sample values: at 8 bits the
+    /// luminosity rounded to a level with halves down reaches the level; at 16 bits it reaches the
+    /// level in 16 bits (128 → 16448); at 32 bits the luminosity reaches the level. The sums are
+    /// exact in Float.
+    public static func thresholdWhite(_ c: SIMD3<Float>, _ level: Float, depth: SampleType?) -> Bool {
+        let t = (level * 255).rounded()
+        func sum(_ q: Float) -> Float {
+            let v = (simd_clamp(c, .zero, SIMD3(repeating: 1)) * q).rounded(.toNearestOrAwayFromZero)
+            return 30 * v.x + 59 * v.y + 11 * v.z
+        }
+        switch depth {
+        case .u16: return sum(32768) >= 100 * (t * 32768 / 255).rounded()
+        case .f32: return (0.3 * c.x + 0.59 * c.y + 0.11 * c.z) * 255 >= t
+        default: return sum(255) > 100 * t - 50
+        }
+    }
+
     // MARK: Levels / Curves
 
     /// Levels on samples with `quantum` steps per unit (whole levels, as Photoshop).
@@ -1040,7 +1072,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .invert:
             map(&buf) { SIMD3<Float>(repeating: 1) - simd_clamp($0, .zero, SIMD3(repeating: 1)) }
         case .posterize(let levels):
-            map(&buf) { n in SIMD3(AdjustMath.posterize(n.x, levels), AdjustMath.posterize(n.y, levels), AdjustMath.posterize(n.z, levels)) }
+            map(&buf) { n in SIMD3(AdjustMath.posterize(n.x, levels, depth: depth), AdjustMath.posterize(n.y, levels, depth: depth), AdjustMath.posterize(n.z, levels, depth: depth)) }
         case .threshold(let level):
             let t = (level * 255).rounded()
             map(&buf) { n in SIMD3((min(max(n.x, 0), 1) * 255).rounded() >= t ? 1 : 0, mid, mid) }
@@ -1073,10 +1105,10 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .invert:
             map(&buf) { SIMD3<Float>(repeating: 1) - $0 }
         case .threshold(let level):
-            let t = (level * 255).rounded()
-            map(&buf) { c in SIMD3(repeating: (ColorConvert.rgbToGray(c) * 255).rounded() >= t ? 1 : 0) }
+            let depth = depth
+            map(&buf) { c in SIMD3(repeating: AdjustMath.thresholdWhite(c, level, depth: depth) ? 1 : 0) }
         case .posterize(let levels):
-            map(&buf) { SIMD3(AdjustMath.posterize($0.x, levels), AdjustMath.posterize($0.y, levels), AdjustMath.posterize($0.z, levels)) }
+            map(&buf) { SIMD3(AdjustMath.posterize($0.x, levels, depth: depth), AdjustMath.posterize($0.y, levels, depth: depth), AdjustMath.posterize($0.z, levels, depth: depth)) }
         case .brightnessContrast(let bc) where bc.legacy:
             let (b, c) = (bc.brightness, bc.contrast)
             let p = AdjustMath.legacyBrightnessContrast(b, c)
@@ -1234,7 +1266,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .posterize(let levels):
             map(&buf) { c in
                 let n = AdjustMath.labNorm(c)
-                return AdjustMath.labDenorm(SIMD3(AdjustMath.posterize(n.x, levels), AdjustMath.posterize(n.y, levels), AdjustMath.posterize(n.z, levels)))
+                return AdjustMath.labDenorm(SIMD3(AdjustMath.posterize(n.x, levels, depth: depth), AdjustMath.posterize(n.y, levels, depth: depth), AdjustMath.posterize(n.z, levels, depth: depth)))
             }
         case .threshold(let level):
             let t = (level * 255).rounded()

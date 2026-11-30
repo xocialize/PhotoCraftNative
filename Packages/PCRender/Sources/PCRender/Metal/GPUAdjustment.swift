@@ -38,7 +38,7 @@ struct GPUAdjustment {
         if prep.lab {
             switch adj {
             case .invert: kind = 20
-            case .posterize(let levels): kind = 21; p[0].x = Float(min(max(levels, 2), 255))
+            case .posterize(let levels): kind = 21; p[0].x = Float(min(max(levels, 2), 255)); p[0].y = ctx.depth == .u16 ? 1 : 0
             case .threshold(let level): kind = 22; p[0].x = (level * 255).rounded()
             case .brightnessContrast(let bc):
                 let (b, c, legacy) = (bc.brightness, bc.contrast, bc.legacy)
@@ -58,8 +58,17 @@ struct GPUAdjustment {
         } else {
             switch adj {
             case .invert: kind = 1
-            case .threshold(let level): kind = 2; p[0].x = (level * 255).rounded()
-            case .posterize(let levels): kind = 3; p[0].x = Float(min(max(levels, 2), 255))
+            case .threshold(let level):
+                // `AdjustMath.thresholdWhite`: the level, the depth's split (1: 8-bit levels, 2: 16-bit
+                // samples against the level in 16 bits, 0: float) and that 16-bit level.
+                kind = 2
+                let t = (level * 255).rounded()
+                switch ctx.depth {
+                case .u16: p[0] = SIMD4(t, 2, (t * 32768 / 255).rounded(), 0)
+                case .f32: p[0] = SIMD4(t, 0, 0, 0)
+                default: p[0] = SIMD4(t, 1, 0, 0)
+                }
+            case .posterize(let levels): kind = 3; p[0].x = Float(min(max(levels, 2), 255)); p[0].y = ctx.depth == .u16 ? 1 : 0
             case .brightnessContrast(let bc) where bc.legacy:
                 let (b, c) = (bc.brightness, bc.contrast)
                 kind = 4

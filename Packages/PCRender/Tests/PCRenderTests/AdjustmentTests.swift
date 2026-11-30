@@ -263,3 +263,41 @@ enum AdjustFixtures {
         #expect(AdjustMath.posterize(1, 4) == 1)
     }
 }
+
+/// photocraft #5263 and #5267 (AB-T-0685): Threshold's luminosity split and 16-bit Posterize, at
+/// the points upstream measured on psd-tools threshold_rgb, threshold_16bits_rgb,
+/// posterize_16bits_rgb and the photocraft corpus's rgb16 threshold-128.
+@Suite struct ThresholdPosterizeDepthTests {
+    /// 8-bit: the first three are white though their Rec. 601 grey rounds below 60; (131, 109, 99)
+    /// sits exactly on 114.5 at level 115 (halves round down). 16-bit: mid grey 16448 is level 128.
+    @Test func thresholdSplitsOnTheLuminosityLikePhotoshop() {
+        func c8(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> { SIMD3(r, g, b) / 255 }
+        for (c, level, white) in [(c8(87, 51, 31), Float(60), true), (c8(90, 49, 33), 60, true), (c8(68, 57, 50), 60, true),
+                                  (c8(48, 63, 72), 60, false), (c8(131, 109, 99), 115, false)] {
+            #expect(AdjustMath.thresholdWhite(c, level / 255, depth: .u8) == white, "8-bit \(c * 255) at \(level)")
+        }
+        func c16(_ r: Float, _ g: Float, _ b: Float) -> SIMD3<Float> { SIMD3(r, g, b) / 32768 }
+        for (c, level, white) in [(c16(8995, 7196, 6425), Float(60), false), (c16(11180, 6554, 3984), 60, false),
+                                  (c16(16448, 16448, 16448), 128, true), (c16(16447, 16447, 16447), 128, false)] {
+            #expect(AdjustMath.thresholdWhite(c, level / 255, depth: .u16) == white, "16-bit \(c * 32768) at \(level)")
+        }
+        // Through the adjustment: neutral black or white.
+        var b = RGBABuffer(rect: PixelRect(x: 0, y: 0, width: 1, height: 1), filled: SIMD4(c8(87, 51, 31), 1))
+        PreparedAdjustment(.threshold(level: 60.0 / 255), transfer: .srgb, depth: .u8, mode: .rgb).apply(to: &b)
+        #expect(b.px[0] == SIMD4<Float>(1, 1, 1, 1))
+    }
+
+    /// 16-bit sample → Photoshop's 8-bit level: bins split on the 16-bit sample (10794 and 10923
+    /// straddle a third of 32768), and the middle of 3 levels is 128 where 8 bits give 127, while
+    /// 21 levels keep 25 for 25.5.
+    @Test func sixteenBitPosterizeMatchesPhotoshop() {
+        let points: [(UInt32, Float, Float)] = [(3, 10794, 0), (3, 10923, 128), (3, 21845, 128), (3, 21974, 255), (13, 2504, 0),
+                                                 (13, 2542, 21), (13, 7453, 42), (13, 7582, 64), (21, 3341, 25)]
+        for (levels, x, want) in points {
+            let got = AdjustMath.posterize(x / 32768, levels, depth: .u16)
+            #expect(abs(got * 255 - want) < 1e-3, "\(levels) levels at \(x): \(got * 255) vs Photoshop \(want)")
+        }
+        // 8 bits keep their rule.
+        #expect(AdjustMath.posterize(128.0 / 255, 3, depth: .u8) == AdjustMath.posterize(128.0 / 255, 3))
+    }
+}

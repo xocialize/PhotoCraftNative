@@ -26,6 +26,32 @@ inline float pcr_posterize(float v, float n) {
     return floor(bin * 255.0f / (n - 1.0f)) / 255.0f;
 }
 
+/// `AdjustMath.posterize(_:_:depth:)` at 16 bits (photocraft #5267): bins of the 16-bit sample,
+/// landing on 8-bit levels through a 16-bit step. Every product here is a whole number below 2^24,
+/// exact in float; 16-bit layers reach the GPU as half floats, so a sample within their precision
+/// of a bin edge can land in the neighbouring bin (the CPU, which exports, is exact).
+inline float pcr_posterize16(float v, float n) {
+    float x = floor(clamp(v, 0.0f, 1.0f) * 32768.0f + 0.5f);
+    float bin = min(floor(x * n / 32768.0f), n - 1.0f);
+    float step = floor(bin * 32768.0f / (n - 1.0f));
+    return floor((step * 255.0f + 16384.0f) / 32768.0f) / 255.0f;
+}
+inline float3 pcr_posterize3(float3 c, float4 p0) {
+    if (p0.y > 0.5f) return float3(pcr_posterize16(c.r, p0.x), pcr_posterize16(c.g, p0.x), pcr_posterize16(c.b, p0.x));
+    return float3(pcr_posterize(c.r, p0.x), pcr_posterize(c.g, p0.x), pcr_posterize(c.b, p0.x));
+}
+
+/// `AdjustMath.thresholdWhite` (photocraft #5263): p0.x the 8-bit level; p0.y 1: 8-bit levels,
+/// 2: 16-bit samples against p0.z, 0: float. Sums of 30 R + 59 G + 11 B over whole samples are
+/// exact in float.
+inline bool pcr_threshold_white(float3 c, float4 p0) {
+    if (p0.y < 0.5f) return (0.3f * c.r + 0.59f * c.g + 0.11f * c.b) * 255.0f >= p0.x;
+    float q = p0.y < 1.5f ? 255.0f : 32768.0f;
+    float3 v = floor(clamp(c, float3(0.0f), float3(1.0f)) * q + 0.5f);
+    float s = 30.0f * v.r + 59.0f * v.g + 11.0f * v.b;
+    return p0.y < 1.5f ? s > 100.0f * p0.x - 50.0f : s >= 100.0f * p0.z;
+}
+
 /// Light Brightness/Contrast (`AdjustMath.lightTone`): sRGB → linear ProPhoto, four stages (lut +
 /// i·4096, mode p0[i]: 0 skip, 1 RGB tone on linear channels, 2 RGB tone on sRGB-encoded channels,
 /// 3 the curve's change at the encoded mean added to every channel), back to sRGB; lut + 4·4096:
@@ -287,8 +313,8 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
     bool hdr = (op.flags & PCR_F_HDR) != 0u;
     switch (pcr_adjust_kind) {
         case 1: return float3(1.0f) - c;
-        case 2: return float3(round(pcr_gray(c) * 255.0f) >= p0.x ? 1.0f : 0.0f);
-        case 3: return float3(pcr_posterize(c.r, p0.x), pcr_posterize(c.g, p0.x), pcr_posterize(c.b, p0.x));
+        case 2: return float3(pcr_threshold_white(c, p0) ? 1.0f : 0.0f);
+        case 3: return pcr_posterize3(c, p0);
         case 4: return float3(pcr_legacy(c.r, p0), pcr_legacy(c.g, p0), pcr_legacy(c.b, p0));
         case 5: return any(p0 > 0.5f) ? pcr_light_tone(c, lut, p0) : c;  // Light: four stages through ProPhoto
         case 6: {
@@ -398,7 +424,7 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
         case 20: return pcr_lab_denorm(float3(1.0f) - clamp(pcr_lab_norm(c), float3(0.0f), float3(1.0f)));
         case 21: {
             float3 n = pcr_lab_norm(c);
-            return pcr_lab_denorm(float3(pcr_posterize(n.x, p0.x), pcr_posterize(n.y, p0.x), pcr_posterize(n.z, p0.x)));
+            return pcr_lab_denorm(pcr_posterize3(n, p0));
         }
         case 22: return float3(round(clamp(pcr_lab_norm(c).x, 0.0f, 1.0f) * 255.0f) >= p0.x ? 1.0f : 0.0f);
         case 23: {
@@ -425,7 +451,7 @@ inline float3 pcr_adjust_lab_native(float3 n, int2 d, constant PCROp& op, device
     switch (pcr_adjust_kind) {
         case 9: return float3(pcr_lut(lut, PCR_LUTN, n.x), pcr_lut(lut + PCR_LUTN, PCR_LUTN, n.y), pcr_lut(lut + 2 * PCR_LUTN, PCR_LUTN, n.z));
         case 20: return float3(1.0f) - clamp(n, float3(0.0f), float3(1.0f));
-        case 21: return float3(pcr_posterize(n.x, p0.x), pcr_posterize(n.y, p0.x), pcr_posterize(n.z, p0.x));
+        case 21: return pcr_posterize3(n, p0);
         case 22: return float3(round(clamp(n.x, 0.0f, 1.0f) * 255.0f) >= p0.x ? 1.0f : 0.0f, mid, mid);
         case 23: return float3(p2.x > 0.5f ? pcr_legacy(n.x, p0) : pcr_lut(lut, PCR_LUTN, n.x), n.y, n.z);
         case 24: {
