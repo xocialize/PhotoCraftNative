@@ -587,6 +587,14 @@ final class PlanEmitter {
         l.fillOpacity < 1 && PSBlend.fillIsSpecial(blendMode(l)) ? (l.opacity, l.fillOpacity) : (l.opacity * l.fillOpacity, 1)
     }
 
+    /// A group with layers clipped to it that holds a visible adjustment layer (photocraft #5272).
+    static func clipBaseAdjusts(_ g: LayerGroup, _ clipped: ArraySlice<Layer>) -> Bool {
+        clipped.contains { $0.visible } && g.children.contains { c in
+            if case .adjustment = c.content { return c.visible }
+            return false
+        }
+    }
+
     /// `composite_layer_plain`.
     func plain(_ l: Layer, _ clipped: ArraySlice<Layer>, scope: PlanScope) {
         if (clipped.isEmpty || LayerGeometry.shapelessStrokeBounds(l, pixels: pixels) == nil) && LayerGeometry.emptyIn(l, rect, pixels: pixels) {
@@ -594,7 +602,13 @@ final class PlanEmitter {
         }
         let opacity = l.opacity * l.fillOpacity
         let hasFx = LayerGeometry.hasEffects(l)
-        if case .group(let g) = l.content, l.blend == .passThrough, l.fillOpacity >= 1, !hasFx {
+        // Below 100 % fill Photoshop renders a pass-through group isolated, and so it does for one that
+        // is the base of a clipping group and holds an adjustment layer (photocraft #5272, psd-tools
+        // passthrough_clipping_mask_adjustment: an Exposure inside leaves the layers beneath alone,
+        // while such a group's blend modes still reach the backdrop) and for one with Blend If
+        // (photocraft #9554: an adjustment inside no longer changes the layers beneath).
+        if case .group(let g) = l.content, l.blend == .passThrough, l.fillOpacity >= 1, !hasFx,
+           !Self.clipBaseAdjusts(g, clipped), !LayerGeometry.blendIfActive(l, mode: mode) {
             passThrough(l, g, clipped, opacity: opacity, scope: scope)
             return
         }

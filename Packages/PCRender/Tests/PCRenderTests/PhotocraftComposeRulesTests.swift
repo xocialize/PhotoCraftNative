@@ -117,4 +117,42 @@ import PCFoundation
             #expect((0..<3).allSatisfy { abs(got[$0] - want[$0]) <= 1 }, "black \(black) white \(white): \(got) vs Photoshop \(want)")
         }
     }
+
+    /// photocraft #9554: a Pass Through group with Blend If renders isolated, as Photoshop does: an Invert
+    /// inside it leaves the layer beneath alone. Photoshop: (64, 128, 192) under such a group with Red ›
+    /// Underlying Layer white at 110 stays (64, 128, 192); without the Blend If it is inverted.
+    @Test func passThroughGroupWithBlendIfIsIsolated() {
+        for (gated, want) in [(true, [Float(64), 128, 192]), (false, [191, 127, 63])] {
+            var d = DT.docWhite(1, 1)
+            d.layers.append(DT.solidLayer("base", DT.rect(0, 0, 1, 1), DT.rgba(64.0 / 255, 128.0 / 255, 192.0 / 255)))
+            var g = Layer(name: "group", content: .group(LayerGroup(children: [DT.adjustment(.invert)])))
+            g.blend = .passThrough
+            if gated { g.blendIf.set(1, BlendRangePair(.full, DT.range(SIMD2(0, 0), SIMD2(110, 110)))) }
+            d.layers.append(g)
+            let p = DT.render(d).get(0, 0)
+            let got = [p.x, p.y, p.z].map { ($0 * 255).rounded() }
+            #expect((0..<3).allSatisfy { abs(got[$0] - want[$0]) <= 1 }, "Blend If \(gated): \(got) vs Photoshop \(want)")
+        }
+    }
+
+    /// photocraft #5272: a pass-through group with an adjustment layer reaches the layers beneath, unless
+    /// the group is the base of a clipping group: then Photoshop renders it isolated, and an adjustment
+    /// with no content of its own in the group changes nothing (psd-tools
+    /// passthrough_clipping_mask_adjustment).
+    @Test func aPassThroughClippingBaseKeepsItsAdjustmentsInside() {
+        func doc(clipped: Bool) -> Document {
+            var d = DT.docWhite(4, 4)
+            var g = Layer(name: "group", content: .group(LayerGroup(children: [DT.adjustment(.invert)])))
+            g.blend = .passThrough
+            d.layers.append(g)
+            if clipped {
+                var clip = Layer.raster("clipped", format: DT.rgba8)
+                clip.clipped = true
+                d.layers.append(clip)
+            }
+            return d
+        }
+        #expect(DT.close4(DT.render(doc(clipped: false)).get(1, 1), DT.black), "unclipped: the invert reaches the white background")
+        #expect(DT.close4(DT.render(doc(clipped: true)).get(1, 1), DT.white), "with a layer clipped to the group: the background stays white")
+    }
 }
