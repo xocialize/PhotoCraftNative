@@ -39,6 +39,7 @@ extension Session {
 /// Every run starts again from `base`, and its history keeps one state, so nothing piles up across reruns.
 public final class ScratchSession {
     private let session: Session
+    private let seed: ScratchSeed
     /// The document the copy was made from.
     public let base: Document
     /// What the last run left, or `base` before one. A run that threw leaves it as it was.
@@ -61,20 +62,14 @@ public final class ScratchSession {
         var preferences = seed.preferences
         try? preferences.set("performance.historyStates", .int(1))
         session = Session(registry: seed.registry, services: seed.services, preferences: preferences)
-        session.tools = seed.tools
-        session.state = seed.state
         session.authorize = seed.authorize
         session.addDocument(seed.document.doc)
+        self.seed = seed
         let from = seed.document
-        try session.updateActive { scratch in
-            scratch.activeLayer = from.activeLayer
-            scratch.selectedLayerIds = from.selectedLayerIds
-            scratch.layerAnchor = from.layerAnchor
-            scratch.view = from.view
-        }
         base = from.doc
         document = from.doc
         revision = from.revision
+        try reset()
     }
 
     /// A scratch copy of `session`'s active document.
@@ -117,11 +112,28 @@ public final class ScratchSession {
         let context = JobContext()
         stop.current.withLock { $0 = context }
         session.setInlineJobContext(context)
-        try session.updateActive { $0.doc = base }
+        try reset()
     }
 
+    /// Back to the base once the result is taken, so `disabledReason` between runs answers for the base too.
     private func end() {
         stop.current.withLock { $0 = nil }
         session.setInlineJobContext(nil)
+        try? reset()
+    }
+
+    /// All of the seed, not the document alone: a run may have targeted another layer, changed a tool colour or left
+    /// module state behind.
+    private func reset() throws {
+        session.tools = seed.tools
+        session.state = seed.state
+        let from = seed.document
+        try session.updateActive { scratch in
+            scratch.doc = from.doc
+            scratch.activeLayer = from.activeLayer
+            scratch.selectedLayerIds = from.selectedLayerIds
+            scratch.layerAnchor = from.layerAnchor
+            scratch.view = from.view
+        }
     }
 }

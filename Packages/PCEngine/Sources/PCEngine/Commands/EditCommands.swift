@@ -845,10 +845,6 @@ enum EditCommands: CommandModule {
     // MARK: Registry
 
     static func register(into r: inout CommandRegistry) {
-        r.hooks.before.append { s, id, _ in
-            beforeCommand(s, id)
-            return nil
-        }
         r.add(CommandSpec("edit.cut", "Cut", menu: ["Edit"], shortcut: "Cmd+X", params: "{} (a targeted colour channel cuts that channel only)",
                           module: m, enabled: hasPixels) { s, p in
             // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.

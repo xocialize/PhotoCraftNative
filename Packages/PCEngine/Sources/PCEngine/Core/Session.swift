@@ -294,6 +294,8 @@ public final class Session {
 
     /// Runs `id`: inline, or (with `background`) as a job when it is one.
     func dispatch(_ id: String, _ params: JSONValue, background: Bool) throws -> Started {
+        // First, so a command refused anywhere below still ends a host's clipboard read ahead.
+        EditCommands.beforeCommand(self, id)
         guard let spec = registry.spec(id) else { throw EngineError.unknownCommand(id) }
         // Params are named fields: anything but an object (or null, meaning none) is a mistake.
         guard params == .null || params.objectValue != nil else { throw EngineError.bad(id, "params must be a JSON object") }

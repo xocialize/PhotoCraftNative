@@ -53,6 +53,23 @@ import Testing
         #expect(try scratch.run("layer.new.layer").allLayerIds.count == layers + 1)
     }
 
+    /// A rerun starts from the base's targets, tool state and module state too, not the last run's.
+    @Test func rerunsStartFromTheBasesTargetsAndState() throws {
+        let s = try session()
+        let active = try #require(s.active?.activeLayer)
+        let scratch = try ScratchSession(of: s)
+        try scratch.run { session in
+            try session.execute("select.all")
+            try session.execute("edit.copy")
+            try session.execute("layer.new.layer")
+            session.tools.foreground = SIMD4(0, 1, 1, 1)
+        }
+        #expect(scratch.disabledReason("edit.pasteSpecial.pasteInPlace") != nil, "the last run's copy is gone")
+        let filled = try scratch.run("edit.fillForeground")
+        #expect(filled.allLayerIds.count == scratch.base.allLayerIds.count)
+        #expect(filled.layer(active)?.surface?.rgba(x: 2, y: 2) == SIMD4(0, 0, 0, 1), "the base's active layer, in the base's foreground colour")
+    }
+
     /// The copy has the session's targeted layer, selection, tool colours and module state.
     @Test func targetsSelectionToolsAndStateComeAlong() throws {
         let s = try session()

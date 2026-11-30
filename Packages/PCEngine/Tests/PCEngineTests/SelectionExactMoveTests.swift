@@ -56,6 +56,42 @@ import Testing
         #expect(values(s, PixelRect(x: 10, y: 8, width: 12, height: 6)) == px)
     }
 
+    /// Off the left and top edges, into negative coordinates, and back.
+    @Test func aMoveOffTheLeftAndTopComesBackWhole() throws {
+        let (s, px) = try session()
+        try s.execute("select.transformSelection", ["dx": -30, "dy": -20, "stepName": "Move Selection"])
+        #expect(s.active?.doc.selection?.contentBounds == PixelRect(x0: -20, y0: -12, x1: -8, y1: -6))
+        try s.execute("select.transformSelection", ["dx": 30, "dy": 20, "stepName": "Move Selection"])
+        #expect(values(s, PixelRect(x: 10, y: 8, width: 12, height: 6)) == px)
+    }
+
+    /// A selection spanning several tiles, moved, flipped and turned.
+    @Test func aSelectionAcrossTilesCarriesEveryValue() throws {
+        let s = Session()
+        try s.execute("file.new", ["width": 700, "height": 600])
+        let r = PixelRect(x: 30, y: 40, width: 600, height: 500)
+        var px = [Float]()
+        for y in 0 ..< r.height { for x in 0 ..< r.width { px.append(Float((x * 7 + y * 13) % 256) / 255) } }
+        var c = Surface(format: .gray8)
+        c.writeRegion(r, px)
+        try s.select(coverage: c)
+        let start = values(s, r)
+        try s.execute("select.transformSelection", ["dx": 37, "dy": -19])
+        #expect(values(s, PixelRect(x: 67, y: 21, width: 600, height: 500)) == start)
+        try s.execute("select.transformSelection", ["dx": -37, "dy": 19])
+        // Flip across x = 350 twice, then a quarter turn and its inverse: each pair is the identity only if exact.
+        try s.execute("select.transformSelection", ["matrix": [-1, 0, 0, 1, 700, 0]])
+        let flipped = values(s, PixelRect(x: 70, y: 40, width: 600, height: 500))
+        var want = [Float](repeating: 0, count: start.count)
+        for y in 0 ..< 500 { for x in 0 ..< 600 { want[y * 600 + x] = start[y * 600 + (599 - x)] } }
+        #expect(flipped == want)
+        try s.execute("select.transformSelection", ["matrix": [-1, 0, 0, 1, 700, 0]])
+        try s.execute("select.transformSelection", ["matrix": [0, 1, -1, 0, 600, 0]])
+        try s.execute("select.transformSelection", ["matrix": [0, -1, 1, 0, 0, 600]])
+        #expect(s.active?.doc.selection?.contentBounds == c.contentBounds)
+        #expect(values(s, r) == start)
+    }
+
     @Test func aFlipCarriesEveryValue() throws {
         let (s, px) = try session()
         // Flip horizontally across the canvas: x → 40 − x.

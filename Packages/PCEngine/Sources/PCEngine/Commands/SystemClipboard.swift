@@ -48,7 +48,7 @@ extension EditCommands {
 
     static let pasteIds: Set<String> = ["edit.paste", "edit.pasteSpecial.pasteInPlace", "file.newFromClipboard"]
 
-    /// Before every command: a host's read ahead counts for the next command alone, and only when that is a paste.
+    /// At the top of every dispatch (`Session.dispatch`), before anything can refuse it: a host's read ahead counts for the next command alone, and only when that is a paste.
     /// A paste refused before it ran, or never issued, leaves nothing behind for a later one to skip its read on.
     static func beforeCommand(_ s: Session, _ id: String) {
         let st = s.state[SystemClipKey.self]
