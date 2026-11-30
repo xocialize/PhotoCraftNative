@@ -248,4 +248,25 @@ import PCFoundation
         #expect(Self.apply(adj, SIMD3(repeating: .infinity), depth: .f32).x.isNaN == false)
         Self.renderBoth(adj, [SIMD3(repeating: 0.5), SIMD3(repeating: 2), SIMD3(0.2, 1.6, 0.9)], depth: .f32, tol: 2e-3)
     }
+
+    /// photocraft #5000: in a CMYK document Hue/Saturation (not Colorize) and Color Balance run the RGB rule
+    /// once on (1 − C, 1 − M, 1 − Y) and keep the black ink (upstream's test: inks (0.2, 0.7, 0.1, 0.3) at
+    /// 16 bits). The port's ink plane holds exactly those values, so the document now stays on its inks.
+    @Test func cmykHueSaturationAndColorBalanceKeepTheBlackInk() throws {
+        let ink: [Float] = [0.2, 0.7, 0.1, 0.3]
+        for adj in [Adjustment.hueSaturation(.init(hue: 40, saturation: 25, lightness: -10)),
+                    .colorBalance(.init(shadows: SIMD3(10, -20, 5), midtones: SIMD3(-15, 30, 0), highlights: SIMD3(5, 0, -25), preserveLuminosity: false))] {
+            var d = Document(name: "c", size: PixelSize(width: 2, height: 2), mode: .cmyk, depth: .u16)
+            var l = Layer.raster("inks", format: d.pixelFormat)
+            l.withRaster { $0.fill(DT.rect(0, 0, 2, 2), with: ink + [1]) }
+            d.layers.append(l)
+            d.layers.append(DT.adjustment(adj))
+            #expect(NativeConvert.planeSafe(d.layers), "\(adj) keeps the document on its inks")
+            let out = try DT.cpu.compositeToSurface(d, format: d.pixelFormat).pixel(x: 0, y: 0)
+            let rgb = Self.apply(adj, SIMD3(1 - ink[0], 1 - ink[1], 1 - ink[2]), depth: .u16)
+            let want = [1 - rgb.x, 1 - rgb.y, 1 - rgb.z, ink[3]]
+            #expect((0..<4).allSatisfy { abs(out[$0] - want[$0]) < 2e-3 }, "\(adj): inks \(out) vs \(want)")
+            _ = DT.render(d)
+        }
+    }
 }

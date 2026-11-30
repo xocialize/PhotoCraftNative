@@ -194,10 +194,16 @@ enum NativeConvert {
     /// `adj` as it acts on one CMYK plane, or nil when it mixes channels (the document then
     /// composites in display RGB). Levels / Curves map ink brightness per channel (the black
     /// plane takes the K curve), Invert and Posterize act per channel, Brightness / Contrast per
-    /// channel on ink brightness.
+    /// channel on ink brightness; Hue/Saturation and Color Balance act on the C, M, Y plane only.
     static func planeAdjustment(_ adj: Adjustment, _ space: NativeSpace) -> Adjustment? {
         switch adj {
         case .invert, .posterize, .brightnessContrast: return adj
+        // photocraft #5000: Hue/Saturation (not Colorize) and Color Balance run the RGB rule once on
+        // (1 − C, 1 − M, 1 − Y), which is what the ink plane holds, and keep the black ink.
+        case .hueSaturation(let hs) where !hs.colorize:
+            return space == .cmykInk ? adj : .levels(.init())
+        case .colorBalance:
+            return space == .cmykInk ? adj : .levels(.init())
         case .levels(var lv):
             guard lv.space != .lab else { return nil }
             if lv.space == .cmyk && space == .cmykBlack { lv.perChannel = [lv.black, lv.black, lv.black] }
