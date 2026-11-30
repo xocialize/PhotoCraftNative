@@ -265,13 +265,21 @@ inline float3 pcr_selective(device const float4* adj, float3 c, bool relative) {
     return clamp(o, float3(0.0f), float3(1.0f));
 }
 
-inline float pcr_bw_gray(float3 c, float4 w03, float2 w45) {
+inline float pcr_bw_gray(float3 c, float4 w03, float2 w45, float hi) {
     float w[6] = {w03.x, w03.y, w03.z, w03.w, w45.x, w45.y};
     float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);
     float mid = c.r + c.g + c.b - mx - mn;
     int primary = (c.r >= c.g && c.r >= c.b) ? 0 : (c.g >= c.b ? 2 : 4);
     int secondary = (c.b <= c.r && c.b <= c.g) ? 1 : (c.r <= c.g ? 3 : 5);
-    return clamp(mn + (mid - mn) * w[secondary] / 100.0f + (mx - mid) * w[primary] / 100.0f, 0.0f, 1.0f);
+    return clamp(mn + (mid - mn) * w[secondary] / 100.0f + (mx - mid) * w[primary] / 100.0f, 0.0f, hi);
+}
+
+/// `AdjustMath.lutExtended`: past 0…1 the table continues along the slope of its end 16 steps.
+inline float pcr_lut_extended(device const float* t, int n, float v) {
+    if (!isfinite(v) || (v >= 0.0f && v <= 1.0f)) return pcr_lut(t, n, v);
+    int k = min(16, n - 1);
+    float perUnit = float(n - 1) / float(k);
+    return v < 0.0f ? t[0] + v * (t[k] - t[0]) * perUnit : t[n - 1] + (v - 1.0f) * (t[n - 1] - t[n - 1 - k]) * perUnit;
 }
 
 inline float3 pcr_lab_norm(float3 c) {
@@ -299,7 +307,10 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
         case 1: return float3(1.0f) - c;
         case 2: return float3(pcr_threshold_white(c, p0) ? 1.0f : 0.0f);
         case 3: return pcr_posterize3(c, p0);
-        case 4: return float3(pcr_legacy(c.r, p0), pcr_legacy(c.g, p0), pcr_legacy(c.b, p0));
+        case 4:
+            // 32-bit: unclipped, pivot 127/255 in p0.z (photocraft #5011).
+            if (hdr) return (c + p0.x - p0.z) * p0.y + p0.z + p0.w;
+            return float3(pcr_legacy(c.r, p0), pcr_legacy(c.g, p0), pcr_legacy(c.b, p0));
         case 5: return any(p0 > 0.5f) ? pcr_light_tone(c, lut, p0) : c;  // Light: four stages through ProPhoto
         case 6: {
             float3 o;
@@ -318,7 +329,9 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
         }
         case 7: {
             float3 o;
-            for (int i = 0; i < 3; i++) o[i] = p0[i] > 0.5f ? c[i] : pcr_lut(lut + i * PCR_LUTN, PCR_LUTN, c[i]);
+            for (int i = 0; i < 3; i++) {
+                o[i] = p0[i] > 0.5f ? c[i] : (p0.w > 0.5f ? pcr_lut_extended(lut + i * PCR_LUTN, PCR_LUTN, c[i]) : pcr_lut(lut + i * PCR_LUTN, PCR_LUTN, c[i]));
+            }
             return o;
         }
         case 8: {
@@ -368,21 +381,25 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
             return float3(pcr_t_encode(min(max(l.r, 0.0f), hi), g), pcr_t_encode(min(max(l.g, 0.0f), hi), g), pcr_t_encode(min(max(l.b, 0.0f), hi), g));
         }
         case 13: {
-            float r = clamp(p0.x * c.r + p0.y * c.g + p0.z * c.b + p0.w, 0.0f, 1.0f);
+            // 32-bit: the rows come cut (`AdjustMath.mixerRowHDR`) and nothing clips (photocraft #5011).
+            float lo = hdr ? -FLT_MAX : 0.0f, top = hdr ? FLT_MAX : 1.0f;
+            float r = clamp(p0.x * c.r + p0.y * c.g + p0.z * c.b + p0.w, lo, top);
             if (p3.x > 0.5f) return float3(r);
-            return float3(r, clamp(p1.x * c.r + p1.y * c.g + p1.z * c.b + p1.w, 0.0f, 1.0f), clamp(p2.x * c.r + p2.y * c.g + p2.z * c.b + p2.w, 0.0f, 1.0f));
+            return float3(r, clamp(p1.x * c.r + p1.y * c.g + p1.z * c.b + p1.w, lo, top), clamp(p2.x * c.r + p2.y * c.g + p2.z * c.b + p2.w, lo, top));
         }
         case 14: {
             float g = p3.y;
-            float3 l = float3(pcr_t_decode(c.r, g), pcr_t_decode(c.g, g), pcr_t_decode(c.b, g));
-            float3 f = float3(pcr_t_encode(p0.x * l.x + p0.y * l.y + p0.z * l.z, g), pcr_t_encode(p1.x * l.x + p1.y * l.y + p1.z * l.z, g),
-                              pcr_t_encode(p2.x * l.x + p2.y * l.y + p2.z * l.z, g));
+            float3 l = hdr ? c : float3(pcr_t_decode(c.r, g), pcr_t_decode(c.g, g), pcr_t_decode(c.b, g));
+            float3 lin = float3(p0.x * l.x + p0.y * l.y + p0.z * l.z, p1.x * l.x + p1.y * l.y + p1.z * l.z, p2.x * l.x + p2.y * l.y + p2.z * l.z);
+            // 32-bit samples are linear and may go negative: no transfer, no clip (photocraft #5011).
+            float3 f = hdr ? lin : float3(pcr_t_encode(lin.x, g), pcr_t_encode(lin.y, g), pcr_t_encode(lin.z, g));
             if (p3.x > 0.5f) f = pc_set_lum(f, pc_lum(c), 1.0f);
-            return clamp(f, float3(0.0f), float3(1.0f));
+            return hdr ? f : clamp(f, float3(0.0f), float3(1.0f));  // 32-bit results aren't clipped
         }
         case 15: {
-            float g = pcr_bw_gray(c, p0, p1.xy);
-            if (p1.z > 0.5f) return clamp(pc_set_lum(p2.xyz, g, 1.0f), float3(0.0f), float3(1.0f));
+            // 32-bit: greys up to 16 (photocraft #8537), the tint unclipped at 1 (#5011).
+            float g = pcr_bw_gray(c, p0, p1.xy, hdr ? 16.0f : 1.0f);
+            if (p1.z > 0.5f) return hdr ? pc_set_lum(p2.xyz, g, FLT_MAX) : clamp(pc_set_lum(p2.xyz, g, 1.0f), float3(0.0f), float3(1.0f));
             return float3(g);
         }
         case 16: {

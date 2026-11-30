@@ -190,4 +190,62 @@ import PCFoundation
             #expect(out >= 0 && out <= 1, "\(v): \(out)")
         }
     }
+
+    static func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tol: Float) -> Bool { (0..<3).allSatisfy { abs(a[$0] - b[$0]) <= tol } }
+
+    /// photocraft #5011 (`thirty_two_bit_adjustments_match_photoshop_unclipped`) and #8537: in 32-bit documents
+    /// legacy Brightness/Contrast pivots at 127/255 without clipping, the Channel Mixer cuts each weight to
+    /// 1/1024 and halves the constant without clipping, and the Black & White tint doesn't clip at 1 (the
+    /// photocraft corpus's rgb32 files). 8- and 16-bit documents still clip.
+    @Test func thirtyTwoBitAdjustmentsMatchPhotoshopUnclipped() {
+        let bc = Adjustment.brightnessContrast(brightness: 25, contrast: 30, legacy: true)
+        let g = Self.apply(bc, SIMD3(0.4910, 0.0009, 0.9301), depth: .f32)
+        #expect(Self.near(g, SIMD3(0.6280, -0.0721, 1.2553), 2e-4), "\(g)")
+        let mixer = Adjustment.channelMixer(.init(matrix: [SIMD4(0.8, 0.3, -0.1, 0), SIMD4(0.1, 0.9, 0, 0.05), SIMD4(0, 0.2, 0.7, 0)], monochrome: false))
+        for (c, want) in [(SIMD3<Float>(1, 0, 0), SIMD3<Float>(0.7998047, 0.1245117, 0)), (SIMD3(0, 1, 0), SIMD3(0.2998047, 0.9243164, 0.1992188)),
+                          (SIMD3(0, 0, 1), SIMD3(-0.0996094, 0.0249023, 0.6992188)), (SIMD3(0, 0, 0), SIMD3(0, 0.0249023, 0))] {
+            let got = Self.apply(mixer, c, depth: .f32)
+            #expect(Self.near(got, want, 1e-6), "mixer \(c): \(got)")
+        }
+        let bw = Adjustment.blackWhite(.init(weights: [40, 60, 40, 60, 20, 80], tint: SIMD3(0.88235295, 0.827451, 0.7019608)))
+        let t = Self.apply(bw, SIMD3(repeating: 1), depth: .f32)
+        #expect(Self.near(t, SIMD3(1.0522, 0.9973, 0.8718), 2e-4), "tint \(t)")
+        for depth in [SampleType.u8, .u16] {
+            #expect(Self.apply(bw, SIMD3(repeating: 1), depth: depth).max() <= 1, "\(depth) clips")
+            #expect(Self.apply(bc, SIMD3(0.4910, 0.0009, 0.9301), depth: depth).max() <= 1, "\(depth) clips")
+        }
+        // #8537: 32-bit greys keep superwhites up to 16; negatives map to 0.
+        let plain = Adjustment.blackWhite(.init(weights: [40, 60, 40, 60, 20, 80], tint: nil))
+        #expect(abs(Self.apply(plain, SIMD3(repeating: 2), depth: .f32).x - 2) < 1e-5 && Self.apply(plain, SIMD3(repeating: 40), depth: .f32).x == 16)
+        for adj in [bc, mixer, bw, plain] { Self.renderBoth(adj, [SIMD3(0.4910, 0.0009, 0.9301), SIMD3(1, 1, 1), SIMD3(1, 0, 0), SIMD3(0.2, 0.7, 0.4)], depth: .f32, tol: 2e-3) }
+    }
+
+    /// photocraft #5011 (`photo_filter_matches_photoshop`, the corpus's rgb32 photo-filter.psd, Warming Filter
+    /// (85) at 40 % with Preserve Luminosity): 32-bit results aren't clipped, above 1 and below 0. Within 2.5
+    /// of 255, upstream's tolerance.
+    @Test func thirtyTwoBitPhotoFilterIsUnclipped() {
+        let adj = Adjustment.photoFilter(.init(color: SIMD3(0.9664456, 0.7618063, 0), density: 0.4, preserveLuminosity: true))
+        for (v, ps) in [(SIMD3<Float>(repeating: 0.2159), SIMD3<Float>(65.7, 53.4, 39.5)), (SIMD3(1, 1, 0), SIMD3(271.7, 250.9, -9.0)),
+                        (SIMD3(1, 0, 0), SIMD3(262.2, -2.0, -1.2))] {
+            let got = Self.apply(adj, v, depth: .f32) * 255
+            #expect(Self.near(got, ps, 2.5), "\(v): \(got) vs Photoshop \(ps)")
+        }
+        Self.renderBoth(adj, [SIMD3(repeating: 0.2159), SIMD3(1, 1, 0), SIMD3(1, 0, 0)], depth: .f32, tol: 2e-3)
+    }
+
+    /// photocraft #8782: in a 32-bit RGB document an edited curve continues past 0…1 along its end slopes
+    /// (Photoshop: `[[0, 0], [255, 128]]` maps −0.5, 0.5 and 2 to −0.250980407, 0.250980407 and 1.003921628).
+    /// Grayscale documents keep the table's end; infinities don't become NaN.
+    @Test func thirtyTwoBitCurvesContinuePastTheirEnds() {
+        let line = [CurvePoint(input: 0, output: 0), CurvePoint(input: 1, output: 128.0 / 255)]
+        let ident = [CurvePoint(input: 0, output: 0), CurvePoint(input: 1, output: 1)]
+        let adj = Adjustment.curves(.init(master: line, perChannel: [ident, ident, ident]))
+        for (v, want) in [(Float(-0.5), Float(-0.250980407)), (0.5, 0.250980407), (2, 1.003921628)] {
+            let got = Self.apply(adj, SIMD3(repeating: v), depth: .f32)
+            #expect(abs(got.x - want) < 2e-5 && abs(got.z - want) < 2e-5, "\(v): \(got)")
+        }
+        #expect(Self.apply(adj, SIMD3(repeating: 2), depth: .f32, mode: .grayscale).x <= 128.0 / 255 + 1e-4, "grayscale keeps the end")
+        #expect(Self.apply(adj, SIMD3(repeating: .infinity), depth: .f32).x.isNaN == false)
+        Self.renderBoth(adj, [SIMD3(repeating: 0.5), SIMD3(repeating: 2), SIMD3(0.2, 1.6, 0.9)], depth: .f32, tol: 2e-3)
+    }
 }

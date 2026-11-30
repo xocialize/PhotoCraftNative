@@ -121,6 +121,43 @@ public enum AdjustMath {
         min(max((v + p.pre - legacyPivot) * p.k + legacyPivot + p.post, 0), 1)
     }
 
+    /// Legacy Brightness/Contrast pivot in a 32-bit document (127 of 255, photocraft #5011).
+    public static let legacyPivotHDR: Float = 127.0 / 255.0
+
+    /// `legacyCurve` in a 32-bit document: pivots at 127/255 and doesn't clip (photocraft #5011,
+    /// `legacy_brightness_contrast_hdr`: brightness 25, contrast 30 maps (0.4910, 0.0009, 0.9301) to
+    /// (0.6280, −0.0721, 1.2553)).
+    @inline(__always) static func legacyCurveHDR(_ v: Float, _ p: (pre: Float, k: Float, post: Float)) -> Float {
+        (v + p.pre - legacyPivotHDR) * p.k + legacyPivotHDR + p.post
+    }
+
+    /// A Channel Mixer row in a 32-bit document (photocraft #5011): each source weight cut to 1/1024 toward
+    /// zero, the constant counted at 255/512.
+    public static func mixerRowHDR(_ r: SIMD4<Float>) -> SIMD4<Float> {
+        func cut(_ v: Float) -> Float { (v * 1024).rounded(.towardZero) / 1024 }
+        return SIMD4(cut(r.x), cut(r.y), cut(r.z), r.w * 255 / 512)
+    }
+
+    /// Table steps the end slopes of `lutExtended` are measured over (photocraft `TONE_SLOPE_SPAN`).
+    static let toneSlopeSpan = 16
+
+    /// `lut` continued past 0…1 along the slope of the table's end segments, as Photoshop applies a curve
+    /// to float samples (photocraft #8782). Inside the domain, and for non-finite samples, it is `lut`.
+    @inline(__always) public static func lutExtended(_ t: [Float], _ v: Float) -> Float {
+        let n = t.count
+        if !v.isFinite || (v >= 0 && v <= 1) || n < 2 { return lut(t, v) }
+        let k = min(toneSlopeSpan, n - 1)
+        let perUnit = Float(n - 1) / Float(k)
+        return v < 0 ? t[0] + v * (t[k] - t[0]) * perUnit : t[n - 1] + (v - 1) * (t[n - 1] - t[n - 1 - k]) * perUnit
+    }
+
+    /// Whether an edited Curves continues past 0…1 instead of clipping: an RGB curve in a 32-bit RGB
+    /// document (photocraft #8782, `float_tone_extrapolates`).
+    public static func floatToneExtrapolates(_ adj: Adjustment, _ depth: SampleType?, _ mode: ColorMode) -> Bool {
+        if case .curves(let cv) = adj, cv.space == .rgb, depth == .f32, mode == .rgb { return true }
+        return false
+    }
+
     /// Modern Brightness curve (`brightness` −150…150).
     public static func modernBrightness(_ v0: Float, _ brightness: Float) -> Float {
         if brightness == 0 { return v0 }
@@ -789,14 +826,14 @@ public enum AdjustMath {
 
     // MARK: Black & White, dither, 3D LUT
 
-    public static func blackWhiteGray(_ c: SIMD3<Float>, _ weights: [Float]) -> Float {
+    public static func blackWhiteGray(_ c: SIMD3<Float>, _ weights: [Float], hi: Float = 1) -> Float {
         let (r, g, b) = (c.x, c.y, c.z)
         let mx = max(r, g, b), mn = min(r, g, b)
         let mid = r + g + b - mx - mn
         let primary = (r >= g && r >= b) ? 0 : (g >= b ? 2 : 4)
         let secondary = (b <= r && b <= g) ? 1 : (r <= g ? 3 : 5)
         let w = weights.count >= 6 ? weights : [40, 60, 40, 60, 20, 80]
-        return min(max(mn + (mid - mn) * w[secondary] / 100 + (mx - mid) * w[primary] / 100, 0), 1)
+        return min(max(mn + (mid - mn) * w[secondary] / 100 + (mx - mid) * w[primary] / 100, 0), hi)
     }
 
     /// Ordered-dither offset in −0.5…0.5 (4×4 Bayer) for document pixel (x, y).
@@ -1185,7 +1222,11 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .brightnessContrast(let bc) where bc.legacy:
             let (b, c) = (bc.brightness, bc.contrast)
             let p = AdjustMath.legacyBrightnessContrast(b, c)
-            map(&buf) { SIMD3(AdjustMath.legacyCurve($0.x, p), AdjustMath.legacyCurve($0.y, p), AdjustMath.legacyCurve($0.z, p)) }
+            if depth == .f32 {
+                map(&buf) { SIMD3(AdjustMath.legacyCurveHDR($0.x, p), AdjustMath.legacyCurveHDR($0.y, p), AdjustMath.legacyCurveHDR($0.z, p)) }
+            } else {
+                map(&buf) { SIMD3(AdjustMath.legacyCurve($0.x, p), AdjustMath.legacyCurve($0.y, p), AdjustMath.legacyCurve($0.z, p)) }
+            }
         case .brightnessContrast(let bc):
             let t = luts[0]
             // Modern: one curve per channel (M2). Light: Contrast through ProPhoto (M1); CMYK ink
@@ -1235,6 +1276,15 @@ public struct PreparedAdjustment: @unchecked Sendable {
             let luts = self.luts, identity = self.identity
             switch space {
             case .rgb:
+                // In a 32-bit RGB document an edited curve continues past 0…1 along its end slopes
+                // (photocraft #8782, `lut_extended`).
+                if AdjustMath.floatToneExtrapolates(adj, depth, mode) {
+                    map(&buf) { c in
+                        SIMD3(identity[0] ? c.x : AdjustMath.lutExtended(luts[0], c.x), identity[1] ? c.y : AdjustMath.lutExtended(luts[1], c.y),
+                              identity[2] ? c.z : AdjustMath.lutExtended(luts[2], c.z))
+                    }
+                    return
+                }
                 map(&buf) { c in
                     SIMD3(identity[0] ? c.x : AdjustMath.lut(luts[0], c.x), identity[1] ? c.y : AdjustMath.lut(luts[1], c.y),
                           identity[2] ? c.z : AdjustMath.lut(luts[2], c.z))
@@ -1268,6 +1318,14 @@ public struct PreparedAdjustment: @unchecked Sendable {
         case .channelMixer(let cm):
             let (matrix, monochrome) = (cm.matrix, cm.monochrome)
             let mtx = matrix.count >= 3 ? matrix : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+            if depth == .f32 {
+                // 32-bit (photocraft #5011): each source percentage is cut to 1/1024 toward zero, the
+                // constant counts 255/512 of its value, and nothing clips.
+                let m = mtx.map { AdjustMath.mixerRowHDR($0) }
+                func mixHDR(_ row: SIMD4<Float>, _ c: SIMD3<Float>) -> Float { row.x * c.x + row.y * c.y + row.z * c.z + row.w }
+                map(&buf) { c in monochrome ? SIMD3(repeating: mixHDR(m[0], c)) : SIMD3(mixHDR(m[0], c), mixHDR(m[1], c), mixHDR(m[2], c)) }
+                return
+            }
             func mix(_ row: SIMD4<Float>, _ c: SIMD3<Float>) -> Float { min(max(row.x * c.x + row.y * c.y + row.z * c.z + row.w, 0), 1) }
             map(&buf) { c in monochrome ? SIMD3(repeating: mix(mtx[0], c)) : SIMD3(mix(mtx[0], c), mix(mtx[1], c), mix(mtx[2], c)) }
         case .photoFilter(let pf):
@@ -1276,16 +1334,24 @@ public struct PreparedAdjustment: @unchecked Sendable {
             let setLum = preserve && !linearDoc
             let m = photoMatrix, tr = transfer
             map(&buf) { c in
-                let l = SIMD3(tr.decode(c.x), tr.decode(c.y), tr.decode(c.z))
-                var f = SIMD3(tr.encode((m[0] * l).sum()), tr.encode((m[1] * l).sum()), tr.encode((m[2] * l).sum()))
+                // 32-bit samples are linear already and may go negative: the matrix applies to them as they are.
+                let l = linearDoc ? c : SIMD3(tr.decode(c.x), tr.decode(c.y), tr.decode(c.z))
+                var f = linearDoc ? SIMD3((m[0] * l).sum(), (m[1] * l).sum(), (m[2] * l).sum())
+                    : SIMD3(tr.encode((m[0] * l).sum()), tr.encode((m[1] * l).sum()), tr.encode((m[2] * l).sum()))
                 if setLum { f = Blend.setLum(f, Blend.lum(c)) }
-                return simd_clamp(f, .zero, SIMD3(repeating: 1))
+                // 32-bit results aren't clipped (photocraft #5011: white filters to 1.19 red).
+                return linearDoc ? f : simd_clamp(f, .zero, SIMD3(repeating: 1))
             }
         case .blackWhite(let bw):
             let (weights, tint) = (bw.weights, bw.tint)
+            // 32-bit greys keep their superwhites up to 16 (photocraft #8537), and the tint, the Color blend
+            // of the grey, doesn't clip at 1 (#5011: white tints to 1.05, 1.00, 0.87).
+            let hdr = depth == .f32
             map(&buf) { c in
-                let g = AdjustMath.blackWhiteGray(c, weights)
-                if let t = tint { return simd_clamp(Blend.setLum(t, g), .zero, SIMD3(repeating: 1)) }
+                let g = AdjustMath.blackWhiteGray(c, weights, hi: hdr ? 16 : 1)
+                if let t = tint {
+                    return hdr ? Blend.setLum(t, g, top: .greatestFiniteMagnitude) : simd_clamp(Blend.setLum(t, g), .zero, SIMD3(repeating: 1))
+                }
                 return SIMD3(repeating: g)
             }
         case .gradientMap(let gm):

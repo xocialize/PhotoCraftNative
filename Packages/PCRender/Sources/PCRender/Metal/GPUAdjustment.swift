@@ -73,7 +73,7 @@ struct GPUAdjustment {
                 let (b, c) = (bc.brightness, bc.contrast)
                 kind = 4
                 let l = AdjustMath.legacyBrightnessContrast(b, c)
-                p[0] = SIMD4(l.pre, l.k, AdjustMath.legacyPivot, l.post)
+                p[0] = SIMD4(l.pre, l.k, ctx.depth == .f32 ? AdjustMath.legacyPivotHDR : AdjustMath.legacyPivot, l.post)
             case .brightnessContrast(let bc):
                 // Modern, and Light on CMYK ink planes: the curve per channel (kind 7). Light: four
                 // stages through ProPhoto (kind 5: the stage LUTs, ProPhoto ← sRGB rows, sRGB ←
@@ -103,7 +103,9 @@ struct GPUAdjustment {
                 case .rgb:
                     kind = 7
                     rows(Array(prep.luts.prefix(3)))
-                    p[0] = SIMD4(prep.identity[0] ? 1 : 0, prep.identity[1] ? 1 : 0, prep.identity[2] ? 1 : 0, 0)
+                    // p0.w: continue past 0…1 along the end slopes (`AdjustMath.floatToneExtrapolates`).
+                    p[0] = SIMD4(prep.identity[0] ? 1 : 0, prep.identity[1] ? 1 : 0, prep.identity[2] ? 1 : 0,
+                                 AdjustMath.floatToneExtrapolates(adj, ctx.depth, ctx.mode) ? 1 : 0)
                 case .lab: kind = 9; rows(Array(prep.luts.prefix(3)))
                 case .cmyk: kind = 10; rows(prep.luts)
                 }
@@ -119,7 +121,8 @@ struct GPUAdjustment {
             case .channelMixer(let cm):
                 let (matrix, monochrome) = (cm.matrix, cm.monochrome)
                 kind = 13
-                let m = matrix.count >= 3 ? matrix : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+                let m0 = matrix.count >= 3 ? matrix : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]
+                let m = ctx.depth == .f32 ? m0.map { AdjustMath.mixerRowHDR($0) } : m0
                 p[0] = m[0]; p[1] = m[1]; p[2] = m[2]; p[3].x = monochrome ? 1 : 0
             case .photoFilter(let pf):
                 let preserve = pf.preserveLuminosity
