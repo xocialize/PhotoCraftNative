@@ -85,8 +85,15 @@ public struct MaskSpec: Hashable, Sendable {
         self.pixel = pixel; self.density = density; self.feather = feather; self.vector = vector; self.vectorFeather = vectorFeather
     }
 
-    /// Gaussian sigma of a feather of `px` pixels (sigma = feather, capped at 1000).
-    public static func featherSigma(_ px: Float) -> Float { px.isFinite ? min(max(px, 0), 1000) : 0 }
+    /// Gaussian sigma of a feather of `px` pixels (photocraft #5163 / #9476, `feather_sigma`): the feather,
+    /// widened for small ones. Photoshop's 1 px feather has the variance 1.18, not 1, and from 1 to 10 px
+    /// sigma² = feather² + 1/6 keeps its edge within 2 levels (sigma = feather was 8 off at 1 px); below
+    /// 1 px the extra variance shrinks with the feather. Capped at 1000.
+    public static func featherSigma(_ px: Float) -> Float {
+        guard px.isFinite && px > 0 else { return 0 }
+        let f = min(px, 1000)
+        return min((f * f + min(f, 1) / 6).squareRoot(), 1000)
+    }
 
     /// Whether the mask is built canvas-wide (a feathered pixel or vector mask).
     public var hasFeather: Bool {

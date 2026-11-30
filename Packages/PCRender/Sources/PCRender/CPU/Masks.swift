@@ -111,32 +111,43 @@ struct CombinedMask: Sendable {
 }
 
 enum MaskMath {
-    /// Box radius of the three-pass Gaussian of `sigma` (Wells 1986).
-    static func gaussianRadius(_ sigma: Float) -> Int {
-        if sigma <= 0 { return 0 }
-        let ideal = (12 * sigma * sigma / 3 + 1).squareRoot()
-        return ((Int(ideal.rounded(.down)) | 1) - 1) / 2
+    /// The box pass whose three-fold repetition has exactly the variance sigma² (an "extended box",
+    /// Gwosdek et al. 2011; photocraft #5163 `BoxPass::for_sigma`): weight 1 on ±r around each sample and
+    /// `end` (0…1) on the two samples just beyond. Whole boxes only reach the variances r(r + 1)/3 per
+    /// pass (12 at a 3 px feather against 9.17, 2 at 1 px against 1.17). Nil when there is nothing to blur.
+    static func boxPass(_ sigma: Float) -> (r: Int, end: Float)? {
+        guard sigma.isFinite && sigma > 0 else { return nil }
+        let v = Double(min(sigma, 1000)) * Double(min(sigma, 1000)) / 3
+        func varOf(_ r: Int) -> Double { Double(r) * Double(r + 1) / 3 }
+        var r = max(Int(((12 * v + 1).squareRoot() - 1) / 2), 0)
+        while r > 0 && varOf(r) > v { r -= 1 }
+        while varOf(r + 1) <= v { r += 1 }
+        let (rf, n) = (Double(r), 2 * Double(r) + 1)
+        let end = (n * (rf * (rf + 1) / 3 - v)) / (2 * v - 2 * (rf + 1) * (rf + 1))
+        return (r, Float(min(max(end, 0), 1)))
     }
 
-    /// One clamped box pass of radius `r` over a line (running f32 sum, as photocraft).
-    static func blurLine(_ line: UnsafeMutableBufferPointer<Float>, _ scratch: UnsafeMutableBufferPointer<Float>, _ r: Int) {
+    /// One clamped extended-box pass over a line (`boxPass`; running f32 sum, as photocraft).
+    static func blurLine(_ line: UnsafeMutableBufferPointer<Float>, _ scratch: UnsafeMutableBufferPointer<Float>, _ r: Int, _ end: Float) {
         let n = line.count
         if n == 0 { return }
         for i in 0..<n { scratch[i] = line[i] }
         @inline(__always) func get(_ i: Int) -> Float { scratch[min(max(i, 0), n - 1)] }
         var acc: Float = 0
         for i in -r...r { acc += get(i) }
-        let cnt = Float(2 * r + 1)
+        let cnt = Float(2 * r + 1) + 2 * end
+        var below = get(-r - 1)
         for i in 0..<n {
-            line[i] = acc / cnt
-            acc += get(i + r + 1) - get(i - r)
+            let above = get(i + r + 1), leaving = get(i - r)
+            line[i] = (acc + end * (below + above)) / cnt
+            acc += above - leaving
+            below = leaving
         }
     }
 
-    /// Three clamped box passes per axis (an approximate Gaussian of `sigma`).
+    /// Three clamped extended-box passes per axis: a Gaussian-like blur with exactly the variance sigma².
     static func gaussian(_ v: inout [Float], _ w: Int, _ h: Int, _ sigma: Float) {
-        let r = gaussianRadius(sigma)
-        if r == 0 || w == 0 || h == 0 || v.count != w * h { return }
+        guard let (r, end) = boxPass(sigma), w > 0, h > 0, v.count == w * h else { return }
         func rows(_ buf: inout [Float], _ lw: Int, _ lh: Int) {
             buf.withUnsafeMutableBufferPointer { p in
                 let P = UnsafeSendable(p)
@@ -145,7 +156,7 @@ enum MaskMath {
                     defer { scratch.deallocate() }
                     for y in range {
                         let line = UnsafeMutableBufferPointer(rebasing: P.value[(y * lw)..<(y * lw + lw)])
-                        for _ in 0..<3 { blurLine(line, scratch, r) }
+                        for _ in 0..<3 { blurLine(line, scratch, r, end) }
                     }
                 }
             }

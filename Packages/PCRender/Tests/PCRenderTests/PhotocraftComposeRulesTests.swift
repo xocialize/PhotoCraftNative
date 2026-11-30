@@ -225,4 +225,46 @@ import PCFoundation
         }
         #expect(shown(32895, 128, 255) && !shown(32894, 128, 255), "the reporter's RGB16 boundary")
     }
+
+    /// photocraft #5163 / #9476 (`feather_sigma_widens_only_small_feathers`): small feathers spread wider
+    /// than sigma = feather (Photoshop's 1 px feather has the variance 1.18), larger ones barely change.
+    @Test func featherSigmaWidensOnlySmallFeathers() {
+        let half = MaskSpec.featherSigma(0.5)
+        #expect(half.isFinite && MaskSpec.featherSigma(0) < half && half < MaskSpec.featherSigma(1), "0.5 px: \(half)")
+        #expect(abs(MaskSpec.featherSigma(1) * MaskSpec.featherSigma(1) - (1 + 1.0 / 6)) < 1e-5)
+        for f in [Float(3), 6] { #expect(abs(MaskSpec.featherSigma(f) - f) < 0.05, "\(f) px") }
+    }
+
+    /// photocraft #5163 (`feather_blur_has_the_exact_variance`): three extended-box passes blur an impulse
+    /// with exactly the variance sigma² and keep its total (whole boxes reach only r(r + 1)/3 per pass).
+    @Test func featherBlurHasTheExactVariance() {
+        for sigma in [Float(0.3), 1, 2.6, 3, 6, 13.7, 40] {
+            let (w, c) = (801, 400)
+            var v = [Float](repeating: 0, count: w)
+            v[c] = 1
+            MaskMath.gaussian(&v, w, 1, sigma)
+            let reach = Int(8 * sigma) + 4
+            var variance = 0.0
+            for i in (c - reach)...(c + reach) { variance += Double(v[i]) * Double((i - c) * (i - c)) }
+            #expect(abs(variance.squareRoot() - Double(sigma)) < 1e-3 * Double(max(sigma, 1)), "sigma \(sigma): \(variance.squareRoot())")
+            #expect(abs(v.reduce(0, +) - 1) < 1e-4, "sigma \(sigma) keeps the total")
+        }
+        #expect(MaskMath.boxPass(0) == nil && MaskMath.boxPass(.nan) == nil)
+        if let p = MaskMath.boxPass(.greatestFiniteMagnitude) { #expect(p.r < 2000 && p.end >= 0 && p.end < 1) } else { Issue.record("no pass for the cap") }
+    }
+
+    /// A feathered pixel mask renders the same on the CPU and Metal (`DT.render`), at a small and a large
+    /// feather.
+    @Test func featheredPixelMaskParity() {
+        for feather in [Float(1), 4.5] {
+            var d = DT.docWhite(40, 40)
+            var l = DT.solidLayer("sq", DT.rect(0, 0, 40, 40), DT.rgba(0.1, 0.3, 0.8))
+            var m = Surface(format: PixelFormat(mode: .grayscale, sample: .u8, alpha: false))
+            m.fill(DT.rect(0, 0, 40, 40), with: [0])
+            m.fill(DT.rect(10, 10, 30, 30), with: [1])
+            l.mask = LayerMask(surface: m, feather: feather)
+            d.layers.append(l)
+            _ = DT.render(d, tol: 1.5 / 255)
+        }
+    }
 }

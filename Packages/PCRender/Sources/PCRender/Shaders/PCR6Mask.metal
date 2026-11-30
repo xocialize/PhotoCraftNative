@@ -32,14 +32,18 @@ kernel void pcr_mask_box(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_po
     if (k0 >= n || line >= op.size.y) return;
     bool vertical = op.p[0].x > 0.5f;
     int r = op.aux.x;
-    float cnt = float(2 * r + 1);
+    float end = op.p[1].y;  // the extended box's end weight (`MaskMath.boxPass`)
+    float cnt = float(2 * r + 1) + 2.0f * end;
     float acc = 0.0f;
     for (int i = k0 - r; i <= k0 + r; i++) acc += pcr_mask_at(a, vertical, line, i, n);
+    float below = pcr_mask_at(a, vertical, line, k0 - r - 1, n);
     int k1 = min(k0 + seg, n);
     for (int i = k0; i < k1; i++) {
-        float v = acc / cnt;
+        float above = pcr_mask_at(a, vertical, line, i + r + 1, n), leaving = pcr_mask_at(a, vertical, line, i - r, n);
+        float v = (acc + end * (below + above)) / cnt;
         if (vertical) out.write(float4(v, 0.0f, 0.0f, 1.0f), uint2(line, i)); else out.write(float4(v, 0.0f, 0.0f, 1.0f), uint2(i, line));
-        acc += pcr_mask_at(a, vertical, line, i + r + 1, n) - pcr_mask_at(a, vertical, line, i - r, n);
+        acc += above - leaving;
+        below = leaving;
     }
 }
 

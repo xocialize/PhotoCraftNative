@@ -118,43 +118,62 @@ extension LayerMenuCommands {
 
         // MARK: Feathered masks
 
-        /// photocraft-compose `feather_sigma`: the Gaussian sigma of a feather of `px` pixels.
-        static func featherSigma(_ px: Float) -> Float { px.isFinite ? min(max(px, 0), 1000) : 0 }
+        /// photocraft-compose `feather_sigma` (#5163 / #9476): the Gaussian sigma of a feather of `px` pixels,
+        /// sigma² = feather² + min(feather, 1) / 6, as PCRender's `MaskSpec.featherSigma`.
+        static func featherSigma(_ px: Float) -> Float {
+            guard px.isFinite && px > 0 else { return 0 }
+            let f = min(px, 1000)
+            return min((f * f + min(f, 1) / 6).squareRoot(), 1000)
+        }
 
         /// Rounds to the 16-bit mask format's levels (the compositor's combined masks are 16-bit).
         static func q16(_ v: Float) -> Float { Float(UInt16(min(max(v, 0), 1) * 65535 + 0.5)) / 65535 }
 
-        /// One clamped box pass of radius `r` over a line (running f32 sum).
-        static func blurLine(_ line: inout [Float], _ r: Int) {
+        /// The extended box whose three passes have exactly the variance sigma² (PCRender's
+        /// `MaskMath.boxPass`, photocraft `BoxPass::for_sigma`).
+        static func boxPass(_ sigma: Float) -> (r: Int, end: Float)? {
+            guard sigma.isFinite && sigma > 0 else { return nil }
+            let v = Double(min(sigma, 1000)) * Double(min(sigma, 1000)) / 3
+            func varOf(_ r: Int) -> Double { Double(r) * Double(r + 1) / 3 }
+            var r = max(Int(((12 * v + 1).squareRoot() - 1) / 2), 0)
+            while r > 0 && varOf(r) > v { r -= 1 }
+            while varOf(r + 1) <= v { r += 1 }
+            let (rf, n) = (Double(r), 2 * Double(r) + 1)
+            let end = (n * (rf * (rf + 1) / 3 - v)) / (2 * v - 2 * (rf + 1) * (rf + 1))
+            return (r, Float(min(max(end, 0), 1)))
+        }
+
+        /// One clamped extended-box pass over a line (running f32 sum), as PCRender's `MaskMath.blurLine`.
+        static func blurLine(_ line: inout [Float], _ r: Int, _ end: Float) {
             let n = line.count
             if n == 0 { return }
             let scratch = line
             func get(_ i: Int) -> Float { scratch[min(max(i, 0), n - 1)] }
             var acc: Float = 0
             for i in -r...r { acc += get(i) }
-            let cnt = Float(2 * r + 1)
+            let cnt = Float(2 * r + 1) + 2 * end
+            var below = get(-r - 1)
             for i in 0..<n {
-                line[i] = acc / cnt
-                acc += get(i + r + 1) - get(i - r)
+                let above = get(i + r + 1), leaving = get(i - r)
+                line[i] = (acc + end * (below + above)) / cnt
+                acc += above - leaving
+                below = leaving
             }
         }
 
-        /// Three clamped box passes per axis (an approximate Gaussian of `sigma`).
+        /// Three clamped extended-box passes per axis: exactly the variance sigma².
         static func gaussian(_ v: inout [Float], _ w: Int, _ h: Int, _ sigma: Float) {
-            if sigma <= 0 || w == 0 || h == 0 || v.count != w * h { return }
-            let ideal = (12 * sigma * sigma / 3 + 1).squareRoot()
-            let r = (max(Int(ideal.rounded(.down)) | 1, 1) - 1) / 2
-            if r == 0 { return }
+            guard let (r, end) = boxPass(sigma), w > 0, h > 0, v.count == w * h else { return }
             var line = [Float](repeating: 0, count: w)
             for y in 0..<h {
                 for x in 0..<w { line[x] = v[y * w + x] }
-                for _ in 0..<3 { blurLine(&line, r) }
+                for _ in 0..<3 { blurLine(&line, r, end) }
                 for x in 0..<w { v[y * w + x] = line[x] }
             }
             var column = [Float](repeating: 0, count: h)
             for x in 0..<w {
                 for y in 0..<h { column[y] = v[y * w + x] }
-                for _ in 0..<3 { blurLine(&column, r) }
+                for _ in 0..<3 { blurLine(&column, r, end) }
                 for y in 0..<h { v[y * w + x] = column[y] }
             }
         }

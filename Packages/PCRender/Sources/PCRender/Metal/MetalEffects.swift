@@ -419,8 +419,7 @@ extension MetalCompositor {
             return try me.run("pcr_mask_gather", o, tex)
         }
         func gaussian(_ src: any MTLTexture, _ sigma: Float) throws -> any MTLTexture {
-            let r = MaskMath.gaussianRadius(sigma)
-            if r == 0 { return src }
+            guard let (r, end) = MaskMath.boxPass(sigma) else { return src }
             var cur = src
             for vertical in [false, true] {
                 for _ in 0..<3 {
@@ -429,6 +428,7 @@ extension MetalCompositor {
                     o.size = SIMD2(Int32(n), Int32(lines))
                     o.p0.x = vertical ? 1 : 0
                     o.aux.x = Int32(r)
+                    o.p1.y = end
                     let seg = max(64, 2 * r)
                     o.p1.x = Float(seg)
                     cur = try me.run("pcr_mask_box", o, [Slot.a: cur], grid: ((n + seg - 1) / seg, lines))

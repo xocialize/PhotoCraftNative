@@ -170,9 +170,11 @@ import PCFoundation
         l.mask = LayerMask(surface: m, feather: 2)
         l.visible = false
         d.layers.append(l)
-        #expect(FilterBake.bounds(l, canvas: d.bounds) == window.outset(by: FilterBake.featherReach(2)))
+        // Clipped to the canvas: the 2 px feather's sigma (2.04, AB-T-0685) reaches a pixel past its top.
+        let reach = window.outset(by: FilterBake.featherReach(2)).intersect(d.bounds)
+        #expect(FilterBake.bounds(l, canvas: d.bounds) == reach)
         let s = try #require(try DT.cpu.bakeFilterLayer(d, layer: l.id))
-        #expect(ContentBounds.of(s) == window.outset(by: FilterBake.featherReach(2)))
+        #expect(ContentBounds.of(s) == reach)
         l.mask?.enabled = false
         #expect(FilterBake.bounds(l, canvas: d.bounds) == d.bounds)
         #expect(try DT.cpu.bakeFilterLayer(d, layer: d.layers[0].id) == nil, "not a filter layer")
