@@ -482,6 +482,12 @@ public enum EffectMath {
             return hmap.get(x + 1, y) > bevelHeightEps || hmap.get(x - 1, y) > bevelHeightEps
                 || hmap.get(x, y + 1) > bevelHeightEps || hmap.get(x, y - 1) > bevelHeightEps
         }
+        // The gloss contour remaps the shading `n · light` before it splits into highlight (above what
+        // it maps a flat face's `sin(altitude)` to) and shadow (photocraft #7360). Applied to the two
+        // amounts instead, a contour that starts high (Rolling Slope - Descending) lit every pixel the
+        // light missed, so a bevelled shape's flat face took the full highlight where Photoshop leaves
+        // it at the layer's colour. The Linear contour changes nothing either way.
+        let gloss = contourLUT(b.glossContour)
         func shadeInto(_ depth: Float, _ kind: Int) -> (FxMap, FxMap) {
             var hi = FxMap(w: w, h: h), sh = FxMap(w: w, h: h)
             for y in 0..<h {
@@ -493,7 +499,7 @@ public enum EffectMath {
                     let len = (n.x * n.x + n.y * n.y + 1).squareRoot()
                     let shade = (n.x * lv.x + n.y * lv.y + n.z * lv.z) / len
                     let region: Float = kind == 0 ? shape.v[i] : ((shape.v[i] < 1 - insideEps && onBevel(x, y)) ? 1 : 0)
-                    let k = shade - se
+                    let k = gloss.map { lutAt($0, shade) - lutAt($0, se) } ?? shade - se
                     if k > 0 {
                         hi.v[i] = min(max(k / max(1 - se, 1e-3), 0), 1) * region
                     } else {
@@ -501,8 +507,7 @@ public enum EffectMath {
                     }
                 }
             }
-            let l = contourLUT(b.glossContour)
-            return (applyLUT(hi, l), applyLUT(sh, l))
+            return (hi, sh)
         }
         switch g.paint {
         case .inner, .outer:

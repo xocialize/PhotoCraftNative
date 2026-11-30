@@ -133,6 +133,11 @@ enum FxFixtures {
         c.append(("bevel-contour-texture-soften", [bevel(.innerBevel, .smooth, contour: BevelContour(contour: ring, range: 0.5),
                                                          texture: BevelTexture(name: "Checks", id: "pat-1", scale: 2, depth: 0.6, invert: true, link: true),
                                                          soften: 2, up: false, gloss: cone)]))
+        // photocraft #7360: a gloss contour that starts at 100 % takes the contour-mapped shading on both renderers.
+        c.append(("bevel-gloss-starting-high", [bevel(.innerBevel, .smooth, soften: 2,
+                                                      gloss: .custom(.init(name: "descending", points: [CurvePoint(input: 0, output: 1),
+                                                                                                         CurvePoint(input: 0.4, output: 0.4),
+                                                                                                         CurvePoint(input: 1, output: 0)])))]))
         c.append(("color-overlay", [.colorOverlay(.init(common: FxCommon(.color, 0.75), color: .rgb(0.1, 0.5, 0.9)))]))
         for st in GradientStyle.allCases {
             var g = gradient; g.style = st; g.reverse = st == .angle

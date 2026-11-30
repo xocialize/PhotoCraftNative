@@ -167,7 +167,8 @@ inline bool pcr_on_bevel(PCR_MIN h, int2 p, int2 size, bool reachPast) {
 }
 
 /// One shading value (`bevelMaps` / `shadeInto`): highlight (which = 0) or shadow of the height map
-/// at `p` for gradient scale `depth`, times `region`, through the gloss contour.
+/// at `p` for gradient scale `depth`, times `region`, with the shading through the gloss contour
+/// (photocraft #7360: a flat face's shading is the neutral).
 inline float pcr_bevel_part(PCR_MIN h, int2 p, int2 size, float4 lv, float depth, float region, bool shadow, bool useLut,
                             device const float* lut, int n) {
     float gx = (pcr_ra(h, p + int2(1, 0), size) - pcr_ra(h, p - int2(1, 0), size)) * 0.5f * depth;
@@ -176,14 +177,14 @@ inline float pcr_bevel_part(PCR_MIN h, int2 p, int2 size, float4 lv, float depth
     float len = sqrt(nn.x * nn.x + nn.y * nn.y + 1.0f);
     float shade = (nn.x * lv.x + nn.y * lv.y + nn.z * lv.z) / len;
     float se = lv.w;
-    float k = shade - se;
+    float k = useLut ? pcr_lut_at(lut, n, shade) - pcr_lut_at(lut, n, se) : shade - se;
     float v = 0.0f;
     if (shadow) {
         if (k <= 0.0f) v = clamp(-k / max(se, 1e-3f), 0.0f, 1.0f) * region;
     } else if (k > 0.0f) {
         v = clamp(k / max(1.0f - se, 1e-3f), 0.0f, 1.0f) * region;
     }
-    return useLut ? pcr_lut_at(lut, n, v) : v;
+    return v;
 }
 
 /// Bevel shading of the height map A over the shape S: p0 = (light vector, sin altitude),
