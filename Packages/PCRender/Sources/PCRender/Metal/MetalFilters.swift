@@ -84,7 +84,7 @@ extension MetalCompositor {
         let filtered = try texture(region.width, region.height)
         switch b.spec.filter {
         case .gaussianBlur(let g):
-            let w = FilterMath.gaussianWeights(sigma: g.radius * b.spec.scale)
+            let w = FilterMath.gaussianWeights(sigma: FilterMath.gaussianBlurSigma(radius: g.radius * b.spec.scale))
             let r = Int32((w.count - 1) / 2)
             guard let wb = kernels.buffer(w) else { throw MetalCompositorError.gpu("blur weights") }
             // Rows of the horizontal pass: the region's ± R, where the backdrop has any.

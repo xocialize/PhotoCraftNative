@@ -150,6 +150,29 @@ enum FilterMath {
         return w
     }
 
+    /// The standard deviation Gaussian Blur samples for `radius` (AB-T-0685): below 1, the width whose
+    /// sampled kernel has exactly the variance `radius²`, as the destructive filter does
+    /// (`BlurCore.gaussianBlurKernel`, photocraft #8544), so the filter and the adjustment layer agree;
+    /// from 1 up, `radius`. Sampling the curve at whole pixels leaves a small radius almost no blur
+    /// (variance 0.008 at 0.3). Photoshop blurs wider than either (measured 2026-11-30: variance about
+    /// radius² + 0.2 from 0.3 to 2), which is not fitted yet.
+    static func gaussianBlurSigma(radius: Float) -> Float {
+        guard radius >= 0.05 && radius < 1 else { return radius }
+        func variance(_ k: [Float]) -> Float {
+            let r = Float(k.count / 2)
+            var s: Float = 0
+            for (i, w) in k.enumerated() { s += w * (Float(i) - r) * (Float(i) - r) }
+            return s
+        }
+        let target = radius * radius
+        var lo = radius, hi = radius + 1
+        for _ in 0..<40 {
+            let mid = 0.5 * (lo + hi)
+            if variance(gaussianWeights(sigma: mid)) < target { lo = mid } else { hi = mid }
+        }
+        return 0.5 * (lo + hi)
+    }
+
     /// R of `gaussianWeights(sigma:)`: ⌈3σ⌉, at least 1.
     static func gaussianRadius(sigma: Float) -> Int { max(1, Int((3 * max(sigma, 1e-3)).rounded(.up))) }
 
@@ -191,7 +214,7 @@ enum FilterMath {
     static func reach(_ spec: FilterSpec) -> Int32 {
         switch spec.filter {
         case .grain, .addNoise: return 0
-        case .gaussianBlur(let b): return Int32(gaussianRadius(sigma: b.radius * spec.scale))
+        case .gaussianBlur(let b): return Int32(gaussianRadius(sigma: gaussianBlurSigma(radius: b.radius * spec.scale)))
         case .motionBlur(let m):
             // Bilinear taps reach one pixel past the line's end.
             return Int32(gaussianRadius(sigma: motionSigma(m, scale: spec.scale))) + 1
@@ -257,7 +280,7 @@ enum FilterCPU {
         var result: [SIMD4<Float>]
         switch spec.filter {
         case .gaussianBlur(let b):
-            result = gaussian(pm, a, sigma: b.radius * spec.scale, out: out)
+            result = gaussian(pm, a, sigma: FilterMath.gaussianBlurSigma(radius: b.radius * spec.scale), out: out)
         case .motionBlur(let m):
             result = motion(pm, a, taps: FilterMath.motionTaps(m, scale: spec.scale), out: out)
         default:

@@ -155,4 +155,27 @@ import PCFoundation
         #expect(DT.close4(DT.render(doc(clipped: false)).get(1, 1), DT.black), "unclipped: the invert reaches the white background")
         #expect(DT.close4(DT.render(doc(clipped: true)).get(1, 1), DT.white), "with a layer clipped to the group: the background stays white")
     }
+
+    /// AB-T-0685: below radius 1 the Gaussian Blur adjustment layer samples the width whose kernel has the
+    /// variance radius², as the destructive filter does (photocraft #8544), so the two agree. Sampled at
+    /// whole pixels, 0.3 had a variance of 0.008 and almost no blur. An impulse through the adjustment
+    /// layer spreads with that variance, on the CPU and Metal (`DT.render`).
+    @Test func smallGaussianBlurAdjustmentHasTheVarianceOfItsRadius() {
+        for radius in [Float(0.2), 0.3, 0.5, 0.8] {
+            let w = FilterMath.gaussianWeights(sigma: FilterMath.gaussianBlurSigma(radius: radius))
+            let c = Float(w.count / 2)
+            let v = w.enumerated().reduce(Float(0)) { $0 + $1.element * (Float($1.offset) - c) * (Float($1.offset) - c) }
+            #expect(abs(v - radius * radius) < 1e-4, "\(radius): kernel variance \(v)")
+            var d = Document(name: "g", size: PixelSize(width: 15, height: 15), mode: .rgb, depth: .f32)
+            d.layers.append(DT.solidLayer("black", DT.rect(0, 0, 15, 15), DT.black, format: d.pixelFormat))
+            d.layers.append(DT.solidLayer("dot", DT.rect(7, 7, 8, 8), DT.white, format: d.pixelFormat))
+            d.layers.append(FilterFixtures.layer(.gaussianBlur(.init(radius: radius))))
+            let r = DT.render(d)
+            var total: Float = 0, second: Float = 0
+            for x in Int32(0)..<15 { let col = (0..<15).reduce(Float(0)) { $0 + r.get(x, Int32($1)).x }; total += col; second += col * Float((x - 7) * (x - 7)) }
+            #expect(abs(second / total - radius * radius) < 2e-3, "\(radius): rendered variance \(second / total)")
+        }
+        // From 1 up the sampled kernel is unchanged.
+        #expect(FilterMath.gaussianBlurSigma(radius: 1.5) == 1.5 && FilterMath.gaussianBlurSigma(radius: 0.02) == 0.02)
+    }
 }
