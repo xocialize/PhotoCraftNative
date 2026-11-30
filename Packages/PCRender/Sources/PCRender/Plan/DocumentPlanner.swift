@@ -512,8 +512,19 @@ final class PlanEmitter {
     }
 
     /// [before, after] → finished (channel restrictions, then Blend If judged on the layer's own
-    /// colours, or on the result for adjustment layers).
+    /// colours; an adjustment layer's own colour is its result at full strength, before Opacity and
+    /// its mask mix it in, photocraft #9542).
     func finishLayer(_ l: Layer, _ w: SIMD3<Float>?, _ bi: Bool) {
+        if bi, case .adjustment(let adj) = l.content, adj.asFilter?.samplesNeighbours != true {
+            // [before, after] → [before, after, before] → [before, after, before adjusted] → [before, own, after].
+            // A filter that reads around each pixel (a blur) builds its backdrop in a program of its
+            // own (`adjusted`); it is still judged by its mixed result.
+            ops.append(.pick(1))
+            if let f = adj.asFilter { ops.append(.filter(FilterSpec(f))) } else { ops.append(.adjust(planAdjustment(adj))) }
+            ops.append(.swap)
+            ops.append(.finishLayer(FinishLayer(channels: w, blendIf: l.blendIf, hasOwn: true)))
+            return
+        }
         var hasOwn = false
         // A group's own colour plans its children again, which doubles the plan at every level of
         // Blend If groups inside one another. Past `maxBlendIfGroupDepth` a group is judged by its

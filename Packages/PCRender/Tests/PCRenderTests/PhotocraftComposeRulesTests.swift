@@ -99,4 +99,22 @@ import PCFoundation
             #expect(!DT.close4(byFill, byOpacity, 1.0 / 255), "\(mode): Fill 40 % \(byFill * 255) vs Opacity 40 % \(byOpacity * 255)")
         }
     }
+
+    /// photocraft #9542: an adjustment layer's "This Layer" range judges its result at full strength,
+    /// before Opacity mixes it in. Photoshop: Invert at 40 % over (64, 128, 192) with Red / This Layer
+    /// black at 150 keeps the effect, (115, 128, 140), as Invert's red (191) passes 150; with white at
+    /// 150 it drops it. Judged after Opacity (red 115) the two came out the other way round.
+    @Test func adjustmentBlendIfJudgesTheResultBeforeOpacity() {
+        for (black, white, want) in [(UInt8(150), UInt8(255), [Float(115), 128, 140]), (0, 150, [64, 128, 192])] {
+            var d = DT.docWhite(1, 1)
+            d.layers.append(DT.solidLayer("base", DT.rect(0, 0, 1, 1), DT.rgba(64.0 / 255, 128.0 / 255, 192.0 / 255)))
+            var inv = DT.adjustment(.invert)
+            inv.opacity = 0.4
+            inv.blendIf.set(1, BlendRangePair(DT.range(SIMD2(black, black), SIMD2(white, white)), .full))
+            d.layers.append(inv)
+            let p = DT.render(d).get(0, 0)
+            let got = [p.x, p.y, p.z].map { ($0 * 255).rounded() }
+            #expect((0..<3).allSatisfy { abs(got[$0] - want[$0]) <= 1 }, "black \(black) white \(white): \(got) vs Photoshop \(want)")
+        }
+    }
 }
