@@ -629,7 +629,7 @@ extension CellRun {
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: .color(s.color.rgb), blend: s.common.blend,
-                              opacity: s.common.opacity, knock: s.knocksOut ? seeThrough : nil, clip: clip, region: region)
+                              opacity: s.common.opacity, knock: s.knocksOut ? 1 - EffectsCPU.shadowKnockoutFill(spec.blend, min(max(fill, 0), 1)) : nil, clip: clip, region: region)
             }
         }
         for (i, e) in rev {

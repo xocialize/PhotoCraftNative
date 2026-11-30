@@ -35,4 +35,24 @@ import PCFoundation
         #expect(DT.close4(DT.render(doc(.linear)).get(20, 20), fill), "Linear leaves the flat face too")
         #expect(!DT.close4(d.get(20, 11), fill), "the slopes are still shaded")
     }
+
+    /// photocraft #5304: Layer Knocks Out Drop Shadow keeps the shadow out from under the layer's shape. In
+    /// Normal an opaque layer covers it anyway; in a mode that blends with what is beneath, the shadow
+    /// showed through: a white Exclusion square on white read white (white over the black shadow)
+    /// instead of black, and a red Multiply square read black instead of red.
+    @Test func shadowKnockoutBeneathALayerInABlendingMode() {
+        for (blend, colour, inside) in [(BlendMode.exclusion, DT.white, DT.black), (.multiply, DT.rgba(1, 0, 0), DT.rgba(1, 0, 0))] {
+            for depth in [SampleType.u8, .u16, .f32] {
+                var d = DT.docWhite(40, 40, depth: depth)
+                var l = DT.solidLayer("sq", DT.rect(10, 10, 30, 30), colour, format: d.pixelFormat)
+                l.blend = blend
+                l.effects.items = [.dropShadow(DT.shadow(0, 90))]
+                d.layers.append(l)
+                #expect(DT.close4(DT.render(d).get(20, 20), inside), "\(blend) \(depth): \(DT.render(d).get(20, 20))")
+                // Not knocked out, the shadow shows through the blend, as in Photoshop with the box unticked.
+                if case .dropShadow(var s) = d.layers[1].effects.items[0] { s.knocksOut = false; d.layers[1].effects.items[0] = .dropShadow(s) }
+                #expect(!DT.close4(DT.render(d).get(20, 20), inside), "\(blend) \(depth) without knockout")
+            }
+        }
+    }
 }

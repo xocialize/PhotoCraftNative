@@ -122,6 +122,15 @@ enum EffectsCPU {
     /// see-through (ps-corpus fill-vs-opacity: at 40 % fill the shadow is gone under the layer;
     /// photocraft's `1 − a·(1 − fill)` left 40 % of it, 32 levels), and at 100 % fill an
     /// anti-aliased edge isn't attenuated twice (`shadowKnockoutNeedsSeeThroughFill`).
+    /// The fill a knocked-out drop shadow is judged against (photocraft #5304, `shadow_see_through`). In a
+    /// normal mode an opaque layer covers the shadow anyway, so only see-through fill knocks it out (and
+    /// anti-aliased edges are not attenuated twice). In any other mode the layer blends with what is
+    /// beneath it, shadow and all (Exclusion or Difference would invert it, Multiply darken by it), and
+    /// Photoshop keeps it out from under the shape: knocked out wholly, as at 0 % fill.
+    @inline(__always) static func shadowKnockoutFill(_ blend: BlendMode, _ fill: Float) -> Float {
+        blend == .normal || blend == .dissolve || blend == .passThrough ? fill : 0
+    }
+
     @inline(__always) static func knockout(_ a0: Float, _ fill0: Float) -> Float {
         let a = min(max(a0, 0), 1), f = min(max(fill0, 0), 1)
         let d = 1 - f * a
@@ -172,7 +181,10 @@ enum EffectsCPU {
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
                 var m = fx(i, 0)
-                if s.knocksOut { for k in 0..<n { m[k] *= knockout(shape[k], fill) } }
+                if s.knocksOut {
+                    let f = shadowKnockoutFill(spec.blend, fill)
+                    for k in 0..<n { m[k] *= knockout(shape[k], f) }
+                }
                 paintColor(&work, m, s.color.rgb, s.common.blend, s.common.opacity, space)
             }
         }
