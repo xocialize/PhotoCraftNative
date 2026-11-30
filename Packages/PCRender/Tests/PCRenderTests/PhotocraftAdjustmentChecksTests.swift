@@ -44,4 +44,61 @@ import PCFoundation
         #expect(abs(g.x - g.y) < 1e-6 && abs(g.y - g.z) < 1e-6 && abs(g.x - (0.4 + 0.6 * 0.17)) < 1e-4, "\(g)")
         Self.renderBoth(a, measured.map { $0.0 / 255 } + [SIMD3(repeating: 0.4)])
     }
+
+    static func ch(_ ib: Float, _ iw: Float, _ g: Float, _ ob: Float, _ ow: Float) -> LevelsChannel {
+        LevelsChannel(inBlack: ib / 255, inWhite: iw / 255, gamma: g, outBlack: ob / 255, outWhite: ow / 255)
+    }
+
+    /// photocraft #5143 (`levels_matches_photoshop`): Photoshop 2026 on a 0…255 ramp. Gamma 2 lifts the
+    /// shadows along the toe (within 4 levels); gamma 0.5 is exact; white stays white.
+    @Test func levelsMatchesPhotoshop() {
+        func level(_ g: Float, _ x: Float) -> Float { (AdjustMath.levelsQ(LevelsChannel(gamma: g), x / 255, nil) * 255).rounded() }
+        for (x, ps) in [(Float(1), Float(4)), (8, 30), (16, 55), (32, 90), (64, 128), (128, 181), (192, 221), (224, 239)] {
+            #expect(abs(level(2, x) - ps) <= 4, "gamma 2 at \(x): \(level(2, x)) vs \(ps)")
+        }
+        for x in [Float(0), 32, 64, 128, 192, 255] { #expect(level(0.5, x) == (powf(x / 255, 2) * 255).rounded(), "gamma 0.5 at \(x)") }
+        #expect(AdjustMath.levelsQ(LevelsChannel(gamma: 2.5), 0, nil) == 0 && abs(AdjustMath.levelsQ(LevelsChannel(gamma: 2.5), 1, nil) - 1) < 5e-4)
+    }
+
+    /// photocraft #5143 (`levels_steps_match_photoshop`): every Levels step lands on a whole level at 8 bits.
+    /// Level → Photoshop's level, exact: psd-tools levels_rgb.psd (each channel, then the master), the
+    /// photocraft corpus's rgb8 levels.psd and psd-tools levels_grayscale.psd.
+    @Test func levelsStepsMatchPhotoshop() {
+        let id = LevelsChannel()
+        func run(_ adj: Adjustment, _ xs: [Float]) -> [SIMD3<Float>] { xs.map { (Self.apply(adj, SIMD3(repeating: $0 / 255)) * 255).rounded(.toNearestOrAwayFromZero) } }
+        let rgb = Adjustment.levels(.init(master: Self.ch(0, 213, 1.22, 48, 255), perChannel: [Self.ch(0, 255, 0.47, 0, 194), id, Self.ch(61, 255, 0.47, 0, 213)]))
+        let xs: [Float] = [2, 8, 9, 15, 16, 43, 45, 48, 55, 61, 72, 79, 84, 89, 90, 101, 106, 120, 150, 180, 200]
+        let want: [[Float]] = [[48, 48, 48, 50, 50, 58, 58, 58, 63, 63, 69, 72, 76, 79, 79, 86, 89, 100, 123, 153, 174],
+                               [51, 63, 63, 72, 72, 103, 106, 109, 116, 122, 133, 141, 145, 149, 150, 160, 165, 178, 204, 228, 244],
+                               [48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 50, 51, 54, 54, 54, 63, 63, 76, 102, 136, 164]]
+        for (k, p) in run(rgb, xs).enumerated() {
+            for c in 0..<3 { #expect(p[c] == want[c][k], "levels_rgb channel \(c) at \(xs[k]): \(p[c]) vs \(want[c][k])") }
+        }
+        let oracles: [(LevelsChannel, [Float], [Float])] = [
+            (Self.ch(15, 230, 1.3, 10, 245), [0, 21, 22, 49, 82, 118, 154, 176, 195, 215, 235, 251], [10, 25, 27, 66, 106, 144, 178, 198, 215, 232, 245, 245]),
+            (Self.ch(44, 214, 1.78, 0, 255), [44, 45, 46, 47, 48, 49, 50, 51, 53, 55, 57, 60, 65, 70, 80, 100, 150, 200, 214],
+             [0, 7, 10, 17, 20, 26, 29, 35, 43, 51, 58, 66, 79, 89, 107, 137, 196, 243, 255]),
+        ]
+        for (c, xs, want) in oracles {
+            for (p, (x, w)) in zip(run(.levels(.init(master: c)), xs), zip(xs, want)) { #expect(p.x == w, "levels at \(x): \(p.x) vs \(w)") }
+        }
+        Self.renderBoth(rgb, xs.map { SIMD3(repeating: $0 / 255) })
+    }
+
+    /// photocraft ae8809c02: the shadow toe stays a well-behaved curve for any gamma (rising, finite, never
+    /// steeper than its initial slope 2^gamma); just above 1 it no longer turns black into NaN.
+    @Test func levelsGammaToeIsMonotoneForAnyGamma() {
+        for g in [Float(1.0001), 1.01, 1.0105422, 1.02, 1.05, 1.5, 3, 9.99, 1e6, .infinity] {
+            var last: Float = 0
+            for k in 0...4096 {
+                let u = Float(k) / 4096
+                let t = AdjustMath.levelsGamma(u, g)
+                #expect(t.isFinite && t >= 0 && t <= 1 + 1e-6, "gamma \(g) at \(u): \(t)")
+                #expect(t >= last - 1e-6, "gamma \(g) falls at \(u)")
+                #expect(k == 0 || t - last <= powf(2, g) / 4096 + 1e-4, "gamma \(g) jumps at \(u)")
+                last = t
+            }
+            #expect(abs(AdjustMath.levelsGamma(1, g) - 1) < 1e-6, "gamma \(g): white")
+        }
+    }
 }

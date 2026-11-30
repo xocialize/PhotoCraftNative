@@ -489,31 +489,45 @@ public enum AdjustMath {
 
     // MARK: Levels / Curves
 
-    /// Levels on samples with `quantum` steps per unit (whole levels, as Photoshop).
+    /// Levels on samples with `quantum` steps per unit (8-bit: 255). photocraft #5143: Photoshop works on
+    /// whole levels in three steps, each rounded half up to a whole level: the input-range stretch, the
+    /// midtone gamma (`levelsGamma`) and the output range. So a 44..214 range maps 45, 46, 47, 48 → 2,
+    /// 3, 5, 6 before the gamma, and an output range narrower than 0..255 merges neighbouring levels.
     public static func levelsQ(_ ch: LevelsChannel, _ v0: Float, _ quantum: Float?) -> Float {
         let range = max(ch.inWhite - ch.inBlack, 1e-6)
+        let q: Float? = quantum.flatMap { $0.isFinite && $0 >= 1 ? $0 : nil }
+        func whole(_ x: Float) -> Float { q.map { (x * $0 + 0.5).rounded(.down) / $0 } ?? x }
         let u: Float
-        if let q = quantum, q.isFinite, q >= 1 {
+        if let q {
             let v = (v0 * q).rounded() / q
             u = ((min(max((v - ch.inBlack) / range, 0), 1) * q + 0.5 + 1e-3).rounded(.down)) / q
         } else {
             u = min(max((v0 - ch.inBlack) / range, 0), 1)
         }
-        let g = max(ch.gamma, 0.01)
-        let t: Float
-        if g > 1 {
-            let power = powf(u, 1 / g)
-            let line = 0.93 * powf(2, g) * u
-            if power <= 1e-6 || line <= 1e-6 {
-                t = min(power, line)
-            } else {
-                let p: Float = 10
-                t = powf(powf(power, -p) + powf(line, -p), -1 / p)
-            }
-        } else {
-            t = powf(u, 1 / g)
-        }
-        return ch.outBlack + t * (ch.outWhite - ch.outBlack)
+        let t = whole(levelsGamma(u, max(ch.gamma, 0.01)))
+        return whole(ch.outBlack + t * (ch.outWhite - ch.outBlack))
+    }
+
+    /// Exponent of Levels' shadow toe (photocraft's fit, `LEVELS_TOE_POWER`).
+    static let levelsToePower: Float = 2.2
+
+    /// Levels' midtone gamma `g` on `u` in 0…1 (photocraft #5143, `levels_gamma`): `u^(1/g)`, except that
+    /// above 1, where that curve is infinitely steep at black, Photoshop starts along a toe `a·u − b·u^q`
+    /// of slope `a = 2^g` that joins the curve with the same value and slope (q fitted upstream on
+    /// whole-level oracles at gamma 1.16 to 2.0: all but 2 of 1118 levels exact). Below 1 the power
+    /// curve is exact.
+    public static func levelsGamma(_ u: Float, _ g: Float) -> Float {
+        let c = 1 / g
+        if g <= 1 { return powf(u, c) }
+        let (a, q) = (powf(2, g), levelsToePower)
+        // Where the toe meets the curve: a·u1 − b·u1^q = u1^c and a − q·b·u1^(q−1) = c·u1^(c−1).
+        let u1 = powf((1 - c / q) / (a * (1 - 1 / q)), 1 / (1 - c))
+        if u >= u1 || u1 <= 0 { return powf(u, c) }
+        let b = (a * u1 - powf(u1, c)) / powf(u1, q)
+        // Just above gamma 1 the toe shrinks to nothing: u1^q underflows while u1 doesn't, and the power
+        // curve is the toe's limit (otherwise b = inf and black turns NaN, photocraft ae8809c02).
+        if !b.isFinite { return powf(u, c) }
+        return a * u - b * powf(u, q)
     }
 
     /// Levels in a 32-bit document: unclipped, plain mirrored power curve.
