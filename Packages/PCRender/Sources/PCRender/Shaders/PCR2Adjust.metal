@@ -364,11 +364,11 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
         case 11: {
             float dh = 0.0f, ds = 0.0f, dl = 0.0f;
             if (p1.x > 0.5f) {
+                // Range edits in full however dull the colour (photocraft #4645, `AdjustMath` CPU path).
                 float h0 = pcr_rgb_to_hsl(c).x;
-                float chroma = min((max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b)) * 4.0f, 1.0f);
-                dh = pcr_lut(lut, PCR_LUTN, h0) * chroma;
-                ds = pcr_lut(lut + PCR_LUTN, PCR_LUTN, h0) * chroma;
-                dl = pcr_lut(lut + 2 * PCR_LUTN, PCR_LUTN, h0) * chroma;
+                dh = pcr_lut(lut, PCR_LUTN, h0);
+                ds = pcr_lut(lut + PCR_LUTN, PCR_LUTN, h0);
+                dl = pcr_lut(lut + 2 * PCR_LUTN, PCR_LUTN, h0);
             }
             float3 out = pcr_hue_saturation(c, p0.x + dh, clamp(p0.y + ds, -1.0f, 1.0f), clamp(p0.z, -1.0f, 1.0f), p0.w > 0.5f);
             return pcr_range_lightness(out, dl);

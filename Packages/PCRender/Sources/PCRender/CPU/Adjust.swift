@@ -1175,11 +1175,13 @@ public struct PreparedAdjustment: @unchecked Sendable {
             map(&buf) { c in
                 var (dh, ds, dl): (Float, Float, Float) = (0, 0, 0)
                 if !tables.isEmpty {
+                    // Range edits follow the pixel's original hue, in full however dull the colour (photocraft
+                    // #4645, Photoshop's merged images). Greys stay grey: no hue to shift, no saturation to
+                    // scale, and range Lightness moves towards a channel they share.
                     let h0 = AdjustMath.rgbToHSL(c).x
-                    let chroma = min((max(c.x, c.y, c.z) - min(c.x, c.y, c.z)) * 4, 1)
-                    dh = AdjustMath.lut(tables[0], h0) * chroma
-                    ds = AdjustMath.lut(tables[1], h0) * chroma
-                    dl = AdjustMath.lut(tables[2], h0) * chroma
+                    dh = AdjustMath.lut(tables[0], h0)
+                    ds = AdjustMath.lut(tables[1], h0)
+                    dl = AdjustMath.lut(tables[2], h0)
                 }
                 let out = AdjustMath.hueSaturation(c, hue + dh, min(max(saturation / 100 + ds, -1), 1), min(max(lightness / 100, -1), 1), colorize)
                 return AdjustMath.rangeLightness(out, dl)
