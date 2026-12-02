@@ -65,6 +65,9 @@ enum RetouchCommands: CommandModule {
         b.flow = pct("flow", 100, 1, 100)
         // Brush Settings › Brush Tip Shape › Spacing, as the Brush uses it (#2140).
         b.spacing = pct("spacing", base.spacing * 100, 1, 1000)
+        // The options bar's Smoothing, 0…100; it keeps the tool brush's other smoothing options. A ⇧-click line sends
+        // 0 (photocraft #11887). Without it the stroke smooths as the tool brush does.
+        if p["smoothing"] != nil { b.smoothing.amount = pct("smoothing", 0, 0, 100) }
         b.erase = false
         return b
     }
@@ -351,8 +354,9 @@ enum RetouchCommands: CommandModule {
             let fmt = surf.format
             let (bounds, cov) = Retouch.strokeCoverage(stroke)
             let paint = Region.read(srcSurface.format == fmt ? srcSurface : srcSurface.convertedAny(to: fmt), bounds)
+            // Normal mode restores the state's pixels, transparency included (photocraft #14701).
             return Retouch.applyCoverage(&surf, rect: bounds, cov: cov, opacity: stroke.brush.opacity, selection: sel, lockTransparency: lock,
-                                         paint: paint, blend: mode)
+                                         paint: paint, blend: mode, replace: true)
         }
         return ["damage": .rect(dmg)]
     }
@@ -635,7 +639,7 @@ enum RetouchCommands: CommandModule {
 
     /// The brush every retouching command shares, plus the tool's own params.
     static func brushParams(_ extra: String) -> String {
-        #"{"points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
+        #"{"points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=tool smoothing,"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
             + extra + "}"
     }
 

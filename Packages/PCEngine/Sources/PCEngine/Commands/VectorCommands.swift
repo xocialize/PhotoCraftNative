@@ -377,6 +377,12 @@ enum VectorCommands: CommandModule {
 
     static func liveJSON(_ l: LiveShape) -> JSONValue { .encoded(l) }
 
+    /// `cornerRadius` (a triangle's or polygon's rounding, px), clamped to 0…1e6; `prev` when absent or not finite.
+    static func cornerRadius(_ p: JSONValue, _ prev: Double) -> Double {
+        guard let v = f64(p, "cornerRadius") else { return prev }
+        return v.isFinite ? min(max(v, 0), 1e6) : prev
+    }
+
     /// Builds a live shape from `kind` + geometry params (photocraft `live_from_params`).
     static func liveFromParams(_ cmd: String, _ kind: String, _ p: JSONValue, _ prev: LiveShape?) throws -> LiveShape {
         var prevRect: SIMD4<Double>?
@@ -401,15 +407,15 @@ enum VectorCommands: CommandModule {
         case "ellipse":
             return .ellipse(rect: try rect())
         case "triangle":
-            // An opened triangle keeps its kind and rounding through a geometry edit (photocraft #13350); the radius
-            // itself has no parameter here yet.
-            // Only for a triangle that is already there: creating one is not ported, so the kind is refused like any
-            // other unknown one.
-            guard case .triangle(_, let pc)? = prev else { throw EngineError.bad(cmd, "unknown kind `\(kind)`") }
-            return .triangle(rect: try rect(), cornerRadius: pc)
+            // A triangle filling its box, apex at the top centre (photocraft #13350): an opened one keeps its rounding
+            // through a geometry edit; `cornerRadius` sets it.
+            var pc = 0.0
+            if case .triangle(_, let c)? = prev { pc = c }
+            return .triangle(rect: try rect(), cornerRadius: cornerRadius(p, pc))
         case "polygon", "star":
             var (ps, pr, pc): (UInt32, Double, Double) = (5, kind == "star" ? 0.5 : 1, 0)
             if case .polygon(_, let sides, let ratio, let c)? = prev { (ps, pr, pc) = (sides, ratio, c) }
+            pc = cornerRadius(p, pc)
             let sides = f64(p, "sides").map { UInt32(min(max($0.rounded(), 3), 100)) } ?? ps
             let ratio = f64(p, "starRatio").map { min(max($0, 0.01), 1) } ?? (kind == "star" && pr >= 1 ? 0.5 : pr)
             return .polygon(rect: try rect(), sides: sides, starRatio: kind == "polygon" && f64(p, "starRatio") == nil ? 1 : ratio,
@@ -628,6 +634,7 @@ enum VectorCommands: CommandModule {
         case "roundedRect", "roundRect": "Rounded Rectangle"
         case "ellipse": "Ellipse"
         case "polygon": "Polygon"
+        case "triangle": "Triangle"
         case "star": "Star"
         case "line": "Line"
         default: "Shape"
@@ -856,6 +863,22 @@ enum VectorCommands: CommandModule {
         ]
     }
 
+    /// History names a tool's path edits may record themselves under instead of Work Path or Save Path.
+    static let toolHistoryNames = ["Freeform Pen", "Line Tool", "Triangle Tool", "Ellipse Tool"]
+    /// The Pen's per-click steps (photocraft #12890): each click or drag is the step the reference application names.
+    public static let penStepNames = ["New Work Path", "New Anchor Point", "Close Path", "New Path Component", "Pick-up Path",
+                                      "Drag Anchor Point"]
+
+    /// `historyName`, validated before any edit so a bad value cannot change the document (photocraft `pen_history_name`).
+    static func penHistoryName(_ p: JSONValue, _ cmd: String, _ fallback: String) throws -> String {
+        guard let v = p["historyName"], v != .null else { return fallback }
+        guard let n = v.stringValue, (toolHistoryNames + penStepNames).contains(n) else {
+            throw EngineError.bad(cmd, "`historyName` must be \"Freeform Pen\", \"Line Tool\", \"Triangle Tool\", \"Ellipse Tool\" or a Pen step name: "
+                + "\"New Work Path\", \"New Anchor Point\", \"Close Path\", \"New Path Component\", \"Pick-up Path\", \"Drag Anchor Point\"")
+        }
+        return n
+    }
+
     static func pathSet(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let cmd = "path.set"
         guard let pv = p["path"] else { throw EngineError.bad(cmd, "missing `path`") }
@@ -866,7 +889,8 @@ enum VectorCommands: CommandModule {
             guard let op = opFrom(o) else { throw EngineError.bad(cmd, "unknown op `\(o)`") }
             append = op
         }
-        try s.edit(isWork(name) ? "Work Path" : "Save Path") { doc, _ in
+        let label = try penHistoryName(p, cmd, isWork(name) ? "Work Path" : "Save Path")
+        try s.edit(label) { doc, _ in
             func merge(_ old: VectorPath?, _ new: VectorPath) -> VectorPath {
                 guard var o = old, let op = append else { return new }
                 o.subpaths.append(contentsOf: new.subpaths.map { $0.withOp(op) })
@@ -1611,9 +1635,9 @@ enum VectorCommands: CommandModule {
     static func register(into r: inout CommandRegistry) {
         let stroke = ##""stroke":{"width":px,"color":"#rrggbb"|fill,"opacity":0..100,"align":"inside|center|outside","cap":"butt|round|square","join":"miter|round|bevel","miterLimit":n,"dashes":[multiples of width],"dashOffset":n}|null"##
         let fill = ##""fill":"#rrggbb"|[r,g,b,a]|{"gradient":{"stops":[[t,"#hex"]],"angle":deg,"scale":%,"style":"linear|radial|angle|reflected|diamond","reverse":bool}}|{"pattern":name}|null (no fill)"##
-        let shapeCreateParams = ##"{"kind":"rect|roundedRect|ellipse|polygon|star|line|path"="rect","rect":[x,y,w,h] (rect/roundedRect/ellipse/polygon/star),"radii":[tl,tr,br,bl]|r (roundedRect=10),"sides":3..100=5,"starRatio":0..1 (star=0.5),"from":[x,y],"to":[x,y],"weight":px=1 (line),"path":{…} (kind path),"## + fill + "=foreground," + stroke + ##"=none,"name":str?,"addTo":layerId? + "op":"combine|subtract|intersect|exclude" (append to an existing shape layer)} → shape.info. "## + pathForm
+        let shapeCreateParams = ##"{"kind":"rect|roundedRect|ellipse|triangle|polygon|star|line|path"="rect","rect":[x,y,w,h] (rect/roundedRect/ellipse/triangle/polygon/star),"radii":[tl,tr,br,bl]|r (roundedRect=10),"cornerRadius":px=0 (triangle/polygon/star),"sides":3..100=5,"starRatio":0..1 (star=0.5),"from":[x,y],"to":[x,y],"weight":px=1 (line),"path":{…} (kind path),"## + fill + "=foreground," + stroke + ##"=none,"name":str?,"addTo":layerId? + "op":"combine|subtract|intersect|exclude" (append to an existing shape layer)} → shape.info. "## + pathForm
         let shapeEditParams = ##"{"layer":id?,"path":{…}? (replaces; drops live shape),"kind":str?,"rect":[x,y,w,h]?,"radii":[tl,tr,br,bl]|r?,"sides":n?,"starRatio":r?,"from":[x,y]?,"to":[x,y]?,"weight":px? (live-shape params regenerate the path),"move":[dx,dy]?,"transform":[a,b,c,d,e,f]?,"op":"combine|…"? + "subpath":index? (default all but the first),"fillRule":"nonzero|evenodd"?,"## + fill + "?," + stroke + ##"? (merged into the current stroke),"name":str?} → shape.info"##
-        let pathSetParams = ##"{"name":str|"work"="work","path":{…},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing)}. "## + pathForm
+        let pathSetParams = ##"{"name":str|"work"="work","path":{…},"op":"combine|subtract|intersect|exclude"? (append to the existing path with this op instead of replacing),"historyName":"Freeform Pen|Line Tool|Triangle Tool|Ellipse Tool|New Work Path|New Anchor Point|Close Path|New Path Component|Pick-up Path|Drag Anchor Point"? (the History row; default Work Path or Save Path)}. "## + pathForm
         let vmEditParams = ##"{"layer":id?,"path":{…}?,"enabled":bool?,"linked":bool?,"density":0..100?,"feather":px?,"invert":true?}. "## + pathForm
 
         r.add([

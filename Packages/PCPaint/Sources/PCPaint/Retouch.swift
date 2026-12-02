@@ -129,10 +129,12 @@ public enum Retouch {
 
     /// Composite a paint image through a coverage map onto `target`. `paint` must cover `rect`;
     /// `cov` has one value per pixel of `rect`. The per-pixel weight is `cov × opacity × selection`.
-    /// Non-normal blend modes composite in straight RGBA (W3C formula).
+    /// Non-normal blend modes composite in straight RGBA (W3C formula). With `replace` (the History Brush, photocraft
+    /// #14701), Normal mode mixes the paint in at the weight, alpha included, so a transparent paint pixel clears what
+    /// is there; other modes, locked transparency and targets without alpha composite as usual.
     @discardableResult
     public static func applyCoverage(_ target: inout Surface, rect: PixelRect, cov: [Float], opacity: Float, selection: Surface?,
-                                     lockTransparency: Bool, paint: Region, blend: BlendMode) -> PixelRect {
+                                     lockTransparency: Bool, paint: Region, blend: BlendMode, replace: Bool = false) -> PixelRect {
         if rect.isEmpty { return .empty }
         let fmt = target.format
         let n = fmt.channels
@@ -152,7 +154,11 @@ public enum Retouch {
                     if lockTransparency, let a, px[a] <= 0 { continue }
                     let src = pd.baseAddress! + paint.index(x, y) * paint.ch
                     if blend == .normal {
-                        overNative(fmt, px, src, k, lockTransparency)
+                        if replace, !lockTransparency, let a {
+                            mixPremultiplied(UnsafeMutableBufferPointer(start: px, count: n), UnsafeBufferPointer(start: src, count: n), a, k)
+                        } else {
+                            overNative(fmt, px, src, k, lockTransparency)
+                        }
                     } else {
                         let d = toRGBA(fmt, px)
                         let sr = toRGBA(fmt, src)

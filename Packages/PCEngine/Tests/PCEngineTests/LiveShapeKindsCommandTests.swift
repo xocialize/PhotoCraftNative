@@ -1,6 +1,6 @@
 // The live shapes photocraft added after the port's base (triangle #13350, polygon corner radius #13308, arrow line
-// #6408) keep their kind and parameters through the commands that already edit a live shape (AB-T-0684). Creating them
-// and setting their own parameters (`cornerRadius`, the arrow fields) is not ported.
+// #6408) keep their kind and parameters through the commands that already edit a live shape (AB-T-0684). A triangle
+// and a polygon's `cornerRadius` can be created and set (AB-A-0368); the arrow fields are not ported.
 // After photocraft-engine's `transform_shape` and `live_from_params` (crates/engine-core/src/cmd/vector_cmds), MIT OR
 // Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 
@@ -75,9 +75,8 @@ import Testing
         #expect(longer.live == .arrowLine(from: SIMD2(10, 10), to: SIMD2(300, 10), weight: 6, start: false, end: true, width: 31, length: 31, concavity: 25))
         #expect(longer.path == longer.live?.path && longer.path.subpaths.count == 2)
 
-        // Creating a triangle is not ported: the kind is refused where there is no triangle to edit.
-        #expect(throws: EngineError.self) { try s.execute("shape.create", ["kind": "triangle", "rect": [0, 0, 10, 10]]) }
-        #expect(throws: EngineError.self) { try s.execute("shape.edit", ["layer": .int(Int(arrow.rawValue)), "kind": "triangle", "rect": [0, 0, 10, 10]]) }
+        // Creating a triangle is ported too (VrmxStudioEngineFixesTests); without a box it is still refused.
+        #expect(throws: EngineError.self) { try s.execute("shape.create", ["kind": "triangle"]) }
 
         let poly = try add(.polygon(rect: SIMD4(0, 0, 200, 200), sides: 5, starRatio: 1, cornerRadius: 6))
         try s.execute("shape.edit", ["layer": .int(Int(poly.rawValue)), "sides": 6])
