@@ -30,7 +30,8 @@ struct LeafBinding {
 }
 
 final class ResidencyCache: @unchecked Sendable {
-    let device: any MTLDevice
+    let context: MetalContext
+    var device: any MTLDevice { context.device }
     /// Bytes resident pages may hold.
     var budget: Int
     /// A tighter cap set by the compositor (memory budget, relief); nil: `budget`.
@@ -112,7 +113,7 @@ final class ResidencyCache: @unchecked Sendable {
         var total: Int { pages + images + gather }
     }
 
-    init(device: any MTLDevice, budget: Int) { self.device = device; self.budget = budget }
+    init(context: MetalContext, budget: Int) { self.context = context; self.budget = budget }
 
     var residentBytes: Int { entries.values.reduce(0) { $0 + $1.bytes } }
 
@@ -187,23 +188,22 @@ final class ResidencyCache: @unchecked Sendable {
     }
 
     /// Binds `leaf` for the document area `cell` (a page cell or an image's rect); `gather`: for a
-    /// feathered mask's build rather than a cell.
-    func bind(_ id: LeafID, _ leaf: RenderLeaf, values: Bool, cell: PixelRect, gather: Bool = false) -> LeafBinding {
+    /// feathered mask's build rather than a cell. Throws `MetalCompositorError.unsupported` for a page
+    /// past the GPU's texture limit (an image leaf is one page, whatever the cell).
+    func bind(_ id: LeafID, _ leaf: RenderLeaf, values: Bool, cell: PixelRect, gather: Bool = false) throws -> LeafBinding {
         switch leaf {
-        case .surface(let s): return bindSurface(id, s, values: values, cell: cell, gather: gather)
-        case let .reduced(s, level, sampled): return bindReduced(id, s, level: level, sampled: sampled, values: values, cell: cell, gather: gather)
-        case let .image(img, outside, version): return bindImage(id, img, outside: outside, version: version, values: values, gather: gather)
+        case .surface(let s): return try bindSurface(id, s, values: values, cell: cell, gather: gather)
+        case let .reduced(s, level, sampled): return try bindReduced(id, s, level: level, sampled: sampled, values: values, cell: cell, gather: gather)
+        case let .image(img, outside, version): return try bindImage(id, img, outside: outside, version: version, values: values, gather: gather)
         }
     }
 
-    private func makeTexture(_ w: Int, _ h: Int, _ f: MTLPixelFormat) -> (any MTLTexture)? {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: max(1, w), height: max(1, h), mipmapped: false)
-        d.usage = [.shaderRead]
-        d.storageMode = .shared
-        return device.makeTexture(descriptor: d)
+    private func makeTexture(_ w: Int, _ h: Int, _ f: MTLPixelFormat) throws -> (any MTLTexture)? {
+        try MetalCompositorError.requireFits(context, w, h, "a layer's pixels")
+        return context.makeTexture(width: w, height: h, pixelFormat: f, usage: [.shaderRead], storage: .shared)
     }
 
-    private func bindImage(_ id: LeafID, _ img: FloatImage, outside: SIMD4<Float>, version: UInt64, values: Bool, gather: Bool) -> LeafBinding {
+    private func bindImage(_ id: LeafID, _ img: FloatImage, outside: SIMD4<Float>, version: UInt64, values: Bool, gather: Bool) throws -> LeafBinding {
         let key = Key(leaf: id, cell: SIMD2(Int32.min, Int32.min), values: values, level: frameLevel)
         let rect = img.rect
         if rect.isEmpty { return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside) }
@@ -212,7 +212,7 @@ final class ResidencyCache: @unchecked Sendable {
             return LeafBinding(texture: e.texture, origin: SIMD2(rect.x0, rect.y0), size: SIMD2(Int32(rect.width), Int32(rect.height)), outside: outside)
         }
         let fmt: MTLPixelFormat = values ? .r32Float : .rgba32Float
-        guard let tex = makeTexture(rect.width, rect.height, fmt) else { return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside) }
+        guard let tex = try makeTexture(rect.width, rect.height, fmt) else { return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside) }
         if values {
             let v = LeafReader.values(.image(img, outside: outside, version: version), rect)
             v.withUnsafeBytes { tex.replace(region: MTLRegionMake2D(0, 0, rect.width, rect.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: rect.width * 4) }
@@ -227,7 +227,7 @@ final class ResidencyCache: @unchecked Sendable {
         return LeafBinding(texture: tex, origin: SIMD2(rect.x0, rect.y0), size: SIMD2(Int32(rect.width), Int32(rect.height)), outside: outside)
     }
 
-    private func bindSurface(_ id: LeafID, _ s: Surface, values: Bool, cell: PixelRect, gather: Bool) -> LeafBinding {
+    private func bindSurface(_ id: LeafID, _ s: Surface, values: Bool, cell: PixelRect, gather: Bool) throws -> LeafBinding {
         let outside = ResidencyCache.surfaceOutside(s, values: values)
         // The tile area inside the cell (rounded out to whole tiles).
         let tiles = cell.tiles
@@ -244,7 +244,7 @@ final class ResidencyCache: @unchecked Sendable {
         }
         var made = false
         if entry == nil {
-            guard let tex = makeTexture(area.width, area.height, fmt) else { return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside) }
+            guard let tex = try makeTexture(area.width, area.height, fmt) else { return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside) }
             let e = Entry(texture: tex, rect: area, format: s.format, defaultBits: defaultBits, version: 0, bytes: area.area * ResidencyCache.bytesPerPixel(fmt))
             entries[key] = e
             entry = e
@@ -281,9 +281,9 @@ final class ResidencyCache: @unchecked Sendable {
 
     /// Binds a surface at a level of detail for the level cell `cell` (or a mask build's area): one
     /// block per source tile, rewritten when the tile's generation changed.
-    private func bindReduced(_ id: LeafID, _ s: Surface, level: Int, sampled: Bool, values: Bool, cell: PixelRect, gather: Bool) -> LeafBinding {
+    private func bindReduced(_ id: LeafID, _ s: Surface, level: Int, sampled: Bool, values: Bool, cell: PixelRect, gather: Bool) throws -> LeafBinding {
         let outside = ResidencyCache.surfaceOutside(s, values: values)
-        guard var page = reducedPage(id, s, level: level, sampled: sampled, values: values, cell: cell) else {
+        guard var page = try reducedPage(id, s, level: level, sampled: sampled, values: values, cell: cell) else {
             return LeafBinding(texture: nil, origin: .zero, size: .zero, outside: outside)
         }
         let e = page.entry
@@ -301,13 +301,13 @@ final class ResidencyCache: @unchecked Sendable {
     /// `cells` up to their source tiles in one parallel pass (AB-T-0289): a render's first frame
     /// otherwise checks and fills them a leaf at a time as its cells bind them. The pages count as
     /// used by this frame (no eviction takes them before the cells bind them), not as shown.
-    func prefill(_ uses: [(id: LeafID, leaf: RenderLeaf, values: Bool)], cells: [PixelRect]) {
+    func prefill(_ uses: [(id: LeafID, leaf: RenderLeaf, values: Bool)], cells: [PixelRect]) throws {
         var pages: [ReducedPage] = []
         var seen = Set<ObjectIdentifier>()
         for u in uses {
             guard case let .reduced(s, level, sampled) = u.leaf else { continue }
             for cell in cells {
-                if let p = reducedPage(u.id, s, level: level, sampled: sampled, values: u.values, cell: cell), p.entry.filled != frame,
+                if let p = try reducedPage(u.id, s, level: level, sampled: sampled, values: u.values, cell: cell), p.entry.filled != frame,
                    seen.insert(ObjectIdentifier(p.entry)).inserted {
                     pages.append(p)
                 }
@@ -360,7 +360,7 @@ final class ResidencyCache: @unchecked Sendable {
         }
     }
 
-    private func reducedPage(_ id: LeafID, _ s: Surface, level: Int, sampled: Bool, values: Bool, cell: PixelRect) -> ReducedPage? {
+    private func reducedPage(_ id: LeafID, _ s: Surface, level: Int, sampled: Bool, values: Bool, cell: PixelRect) throws -> ReducedPage? {
         let tiles = LevelOfDetail.documentRect(cell, level: level).tiles
         guard let first = tiles.first, let last = tiles.last else { return nil }
         let alignedDoc = first.rect.union(last.rect)
@@ -379,6 +379,7 @@ final class ResidencyCache: @unchecked Sendable {
         var made = false
         if entry == nil {
             made = true
+            try MetalCompositorError.requireFits(context, area.width, area.height, "a layer's pixels")
             let align = max(device.minimumLinearTextureAlignment(for: fmt), 1)
             let rowBytes = (area.width * bpp + align - 1) / align * align
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: area.width, height: area.height, mipmapped: false)

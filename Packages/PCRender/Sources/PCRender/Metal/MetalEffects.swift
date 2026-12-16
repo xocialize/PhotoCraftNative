@@ -88,6 +88,7 @@ extension MetalCompositor {
         }
 
         func new(_ ww: Int? = nil, _ hh: Int? = nil) throws -> any MTLTexture {
+            try c.requireFits(ww ?? w, hh ?? h, "an effect map or mask")
             guard let t = c.mapTexture(ww ?? w, hh ?? h) else { throw MetalCompositorError.gpu("map texture") }
             return t
         }
@@ -107,6 +108,7 @@ extension MetalCompositor {
         }
 
         func upload(_ v: [Float]) throws -> any MTLTexture {
+            try c.requireFits(w, h, "an effect map")
             guard let t = c.valuesTexture(v, w, h) else { throw MetalCompositorError.gpu("field texture") }
             return t
         }
@@ -119,7 +121,7 @@ extension MetalCompositor {
         /// One box pass (`EffectMath.boxLine`): `n` source samples per line, output k reads x0 + k.
         func box(_ src: any MTLTexture, vertical: Bool, n: Int, x0: Int, outLen: Int, lines: Int, bw: Float) throws -> any MTLTexture {
             let (r, f, norm) = EffectMath.boxGeom(bw)
-            guard let out = vertical ? c.mapTexture(lines, outLen) : c.mapTexture(outLen, lines) else { throw MetalCompositorError.gpu("box texture") }
+            let out = vertical ? try new(lines, outLen) : try new(outLen, lines)
             var o = PCROp()
             o.origin = SIMD2(region.x0, region.y0)
             o.size = SIMD2(Int32(outLen), Int32(lines))
@@ -182,6 +184,8 @@ extension MetalCompositor {
         let key = CPUCompositor.FxKey(layer: spec.layerID, shapeVersion: shapeVersion, effects: spec.effects, region: region,
                                       light: ctx.globalLight, vectorShape: spec.vectorShape, outline: spec.outline)
         if let hit = fxCache[key] { fxCache[key] = (hit.maps, nextTick()); frameFx.insert(key); return hit.maps }
+        // Before the shape is read or rendered for maps that can't be made.
+        try requireFits(region.width, region.height, "effect maps")
         let allocatedBefore = mapBytesAllocated
         let shapeTex: any MTLTexture
         var cpuShape: FxMap?
@@ -351,7 +355,7 @@ extension MetalCompositor {
             if soft && g.paint == .both { h = try me.tent(h, g.chiselSoft) }
         }
         if let c = b.contour { h = try me.finish(h, lut: EffectMath.bevelContourLUT(c)) }
-        if let t = b.texture, let tile = source.pattern(id: t.id, name: t.name), tile.isPaintable, let pt = patternTexture(tile) {
+        if let t = b.texture, let tile = source.pattern(id: t.id, name: t.name), tile.isPaintable, let pt = try patternTexture(tile) {
             let unit = abs(b.depth) > 1e-6 ? max(abs(g.depth / b.depth), 1e-3) : max(g.width, 1)
             let pl = PatternPlacement(anchor: spec.anchor, link: t.link, phase: t.phase, scale: t.scale, angle: 0)
             var o = me.op()
@@ -429,7 +433,7 @@ extension MetalCompositor {
         }
         let me = MapEncoder(c: self, enc: try encoder(), region: area)
         func gather(_ id: LeafID, _ leaf: RenderLeaf, density: Float) throws -> any MTLTexture {
-            let b = residency.bind(id, leaf, values: true, cell: area, gather: true)
+            let b = try residency.bind(id, leaf, values: true, cell: area, gather: true)
             var o = me.op()
             o.leafOutside = b.outside
             if b.texture != nil { o.flags |= PCROp.flagLeaf; o.leafOrigin = b.origin; o.leafSize = b.size }
@@ -520,7 +524,7 @@ extension CellRun {
 
     /// Sets the paint fields of `op` (aux.y, colour, gradient geometry / stops, pattern) and returns
     /// the stops buffer and pattern texture to bind.
-    func setPaint(_ src: FxPaintSource, _ op: inout PCROp) -> ((any MTLBuffer)?, (any MTLTexture)?) {
+    func setPaint(_ src: FxPaintSource, _ op: inout PCROp) throws -> ((any MTLBuffer)?, (any MTLTexture)?) {
         switch src {
         case .color(let c):
             op.aux.y = 0; op.color = SIMD4(c, 1)
@@ -544,7 +548,7 @@ extension CellRun {
             op.aux.y = 2
             op.p4 = SIMD4(Float(pl.origin.x), Float(pl.origin.y), Float(pl.cs.x), Float(pl.cs.y))
             op.p5 = SIMD4(Float(pl.invScale), Float(tile.width), Float(tile.height), 0)
-            return (nil, compositor.patternTexture(tile))
+            return (nil, try compositor.patternTexture(tile))
         case .none:
             return (nil, nil)
         }
@@ -574,7 +578,7 @@ extension CellRun {
         case let .insideStroke(m, width): o.aux.x = 3; o.p3.y = width; tex[Slot.leaf] = m
         }
         if let knock { o.flags |= PCROp.fxKnock; o.p3.z = knock }
-        let (buf, pat) = setPaint(src, &o)
+        let (buf, pat) = try setPaint(src, &o)
         if let pat { tex[Slot.pattern] = pat }
         let out = fresh()
         tex[Slot.out] = out
@@ -764,7 +768,7 @@ extension CellRun {
                 if n == 0 { o.flags |= PCROp.fxFirst }
                 let src = paintSource(st.paint, frame: frame(st), anchor: anchor)
                 if case .none = src { o.flags |= PCROp.fxNoPaint }
-                let (buf, pat) = setPaint(src, &o)
+                let (buf, pat) = try setPaint(src, &o)
                 let accOut = fresh(), coverOut = fresh(.r32Float)
                 let exact = EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer)
                 let d = exact ? ((spec.vectorShape ? maps.vdoutExact : nil) ?? maps.doutExact ?? dout) : dout

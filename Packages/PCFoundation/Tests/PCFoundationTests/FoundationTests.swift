@@ -168,6 +168,29 @@ import Testing
 
 /// The MSL blend maths (PCBlend.metal) against the Swift reference over a grid of backdrop/source
 /// pairs, every mode, at 8-bit tolerance — the parity contract every Metal port inherits.
+@Suite struct MetalTextureLimitTests {
+    /// Metal aborts the process on a texture past the device's limit (AB-A-0364); `makeTexture` returns nil.
+    @Test func aTexturePastTheDevicesLimitIsNil() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let ctx = try #require(MetalContext(device: device))
+        let max = ctx.maxTextureSide
+        #expect(max == MetalContext.maxTextureSide(of: device) && (max == 16_384 || max == 32_768))
+        #expect(ctx.makeTexture(width: max, height: 1)?.width == max && ctx.makeTexture(width: 1, height: max)?.height == max)
+        #expect(ctx.makeTexture(width: max + 1, height: 1) == nil && ctx.makeTexture(width: 1, height: max + 1) == nil)
+    }
+
+    /// A context can stand in for a smaller GPU, never for a larger one.
+    @Test func aContextsLimitCanBeLoweredOnly() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let m1 = try #require(MetalContext(device: device, maxTextureSide: 16_384))
+        #expect(m1.maxTextureSide == 16_384)
+        #expect(m1.makeTexture(width: 16_384, height: 1) != nil && m1.makeTexture(width: 16_385, height: 1) == nil)
+        #expect(MetalContext(device: device, maxTextureSide: 1 << 20)?.maxTextureSide == MetalContext.maxTextureSide(of: device))
+        let image = FloatImage(rect: PixelRect(x: 0, y: 0, width: 16_385, height: 1), channels: 1)
+        #expect(throws: MetalContextError.self) { try m1.makeTexture(from: image) }
+    }
+}
+
 @Suite struct MetalBlendParityTests {
     static let kernel = """
     kernel void blend_grid(device const float4 *bd [[buffer(0)]], device const float4 *src [[buffer(1)]],

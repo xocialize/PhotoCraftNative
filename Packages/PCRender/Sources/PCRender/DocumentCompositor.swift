@@ -161,7 +161,8 @@ public final class DocumentCompositor: @unchecked Sendable {
     }
 
     /// The GPU composite as a texture (display, export without a read-back). Lab and CMYK
-    /// documents composite natively on the GPU and are converted for display on the CPU.
+    /// documents composite natively on the GPU and are converted for display on the CPU. A texture has no
+    /// CPU to fall back to: a region past the GPU's texture limit throws `MetalCompositorError.unsupported`.
     public func renderMetal(_ doc: Document, region: PixelRect, outputFormat: MTLPixelFormat = .rgba32Float,
                             outputStorage: MTLStorageMode = .private) throws -> MetalRenderResult {
         guard let metal else { throw MetalCompositorError.noMetal }
@@ -170,6 +171,7 @@ public final class DocumentCompositor: @unchecked Sendable {
             return try metal.render(p.plan, region: region, source: p.source, outputFormat: outputFormat, outputStorage: outputStorage)
         }
         let out = try display(try runNative(p, backend: .metal), p)
+        try metal.requireFits(region.width, region.height, "a region")
         guard let tex = metal.context.makeTexture(width: region.width, height: region.height, pixelFormat: .rgba32Float,
                                                    usage: [.shaderRead, .shaderWrite], storage: .shared) else {
             throw MetalCompositorError.gpu("output texture \(region)")
@@ -208,6 +210,7 @@ public final class DocumentCompositor: @unchecked Sendable {
         }
         let out = try display(try runNative(p, backend: .metal, level: LevelOfDetail.clamp(level)), p)
         let r = out.rect
+        try metal.requireFits(r.width, r.height, "a region")
         guard let tex = metal.context.makeTexture(width: r.width, height: r.height, pixelFormat: .rgba32Float,
                                                    usage: [.shaderRead, .shaderWrite], storage: .shared) else {
             throw MetalCompositorError.gpu("output texture \(r)")

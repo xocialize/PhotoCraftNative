@@ -32,6 +32,9 @@ public enum MetalContextError: Error, CustomStringConvertible {
 public final class MetalContext: @unchecked Sendable {
     public let device: any MTLDevice
     public let queue: any MTLCommandQueue
+    /// Widest and tallest 2D texture `makeTexture` makes. Metal aborts the process on a descriptor past
+    /// the device's limit (it does not return nil), so what may be larger is checked against this first.
+    public let maxTextureSide: Int
     private let lock = NSLock()
     private var libraries: [String: any MTLLibrary] = [:]
     private var pipelines: [String: any MTLComputePipelineState] = [:]
@@ -39,12 +42,24 @@ public final class MetalContext: @unchecked Sendable {
     /// The process-wide context on the system default device (nil without Metal).
     public static let shared: MetalContext? = MetalContext()
 
-    public init?(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) {
+    /// `maxTextureSide`: a lower limit than the device's (tests of a smaller GPU's); never a higher one.
+    public init?(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice(), maxTextureSide: Int? = nil) {
         guard let device, let queue = device.makeCommandQueue() else { return nil }
         self.device = device
         self.queue = queue
+        let limit = MetalContext.maxTextureSide(of: device)
+        self.maxTextureSide = max(1, min(maxTextureSide ?? limit, limit))
         queue.label = "PhotoCraftNative"
     }
+
+    /// The device's 2D texture limit: 32,768 from Apple family 10 (M5), 16,384 before it. Metal has no
+    /// property for it (Metal Feature Set Tables, "Maximum 2D texture width and height").
+    public static func maxTextureSide(of device: any MTLDevice) -> Int {
+        device.supportsFamily(.apple10) ? 32_768 : 16_384
+    }
+
+    /// Whether a `width` × `height` texture is within `maxTextureSide`.
+    public func fitsTexture(width: Int, height: Int) -> Bool { max(width, height) <= maxTextureSide }
 
     // MARK: Libraries and pipelines
 
@@ -122,9 +137,11 @@ public final class MetalContext: @unchecked Sendable {
 
     // MARK: Textures
 
+    /// A 2D texture; nil when the device can't make it, or when it is wider or taller than `maxTextureSide`.
     public func makeTexture(width: Int, height: Int, pixelFormat: MTLPixelFormat = .rgba32Float,
                             usage: MTLTextureUsage = [.shaderRead, .shaderWrite],
                             storage: MTLStorageMode = .shared) -> (any MTLTexture)? {
+        guard fitsTexture(width: width, height: height) else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: max(1, width), height: max(1, height), mipmapped: false)
         d.usage = usage
         d.storageMode = storage
