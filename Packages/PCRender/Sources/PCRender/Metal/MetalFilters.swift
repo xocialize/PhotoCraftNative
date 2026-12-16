@@ -52,6 +52,7 @@ extension MetalCompositor {
                      format: MTLPixelFormat) throws -> GPUBackdrop {
         let area = FilterMath.backdropArea(region, reach: FilterMath.reach(b.spec), canvas: ctx.canvas)
         func texture(_ w: Int, _ h: Int) throws -> any MTLTexture {
+            try requireFits(w, h, "a blur's backdrop")
             guard let t = context.makeTexture(width: max(w, 1), height: max(h, 1), pixelFormat: .rgba32Float,
                                               usage: [.shaderRead, .shaderWrite], storage: .private) else {
                 throw MetalCompositorError.gpu("backdrop texture \(w)×\(h)")

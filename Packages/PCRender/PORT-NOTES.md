@@ -167,6 +167,13 @@ levels (`OracleComparison`: max, mean, pixels > 2 levels, rasterizer misses); th
    thread-flag tests (no equivalent), proxy thumbnails, `shape_layer_gradients_match_fill_layers`
    (needs photocraft-vector), Photoshop reference tables already ported in phase 1
    (`AdjustmentReferenceTests`, `BlendParityTests`).
+7. **Past the GPU's texture limit: the CPU (AB-A-0364).** Metal aborts the process on a 2D texture wider
+   or taller than the device's limit (`MetalContext.maxTextureSide`: 32,768 on M5, 16,384 before it). A
+   render that needs one throws `MetalCompositorError.unsupported` instead, and `DocumentCompositor`
+   composites that region on the CPU. It may be the region itself or something beside it: effect maps and
+   feathered masks with their reach, a gradient stroke's whole layer, a blur's backdrop, a Lab or CMYK
+   layer's image, a pattern. `renderMetal` and `CanvasRenderer.show` have no CPU path and throw.
+   `TextureLimitTests` runs a smaller GPU's limit through `MetalContext(maxTextureSide:)`.
 
 ## Phase 3: Photoshop's composites as the oracle
 

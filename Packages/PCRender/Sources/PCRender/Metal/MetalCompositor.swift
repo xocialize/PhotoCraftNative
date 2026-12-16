@@ -29,6 +29,15 @@ public enum MetalCompositorError: Error, CustomStringConvertible, Equatable {
     }
 }
 
+extension MetalCompositorError {
+    /// Throws `.unsupported` when `w` × `h` is past `context`'s texture limit.
+    static func requireFits(_ context: MetalContext, _ w: Int, _ h: Int, _ what: String) throws {
+        if !context.fitsTexture(width: w, height: h) {
+            throw MetalCompositorError.unsupported("\(what) of \(w) × \(h), past the GPU's texture limit of \(context.maxTextureSide)")
+        }
+    }
+}
+
 /// A composite on the GPU: straight-alpha RGBA of `rect` at the texture's origin.
 /// Where the CPU time of the last render went (seconds).
 public struct MetalRenderStats: Sendable {
@@ -124,7 +133,7 @@ public final class MetalCompositor: @unchecked Sendable {
         self.context = context
         kernels = try PCRKernels(context: context)
         pool = TexturePool(device: context.device)
-        residency = ResidencyCache(device: context.device, budget: residentBudget)
+        residency = ResidencyCache(context: context, budget: residentBudget)
         self.chunkSize = max(256, (chunkSize + 255) / 256 * 256)
     }
 
@@ -162,7 +171,14 @@ public final class MetalCompositor: @unchecked Sendable {
         return nil
     }
 
+    /// Refuses (`.unsupported`: the caller composites on the CPU) a texture past the GPU's limit, which
+    /// Metal aborts on (AB-A-0364).
+    func requireFits(_ w: Int, _ h: Int, _ what: String) throws { try MetalCompositorError.requireFits(context, w, h, what) }
+
     /// Composites `plan` over `region` on the GPU into a new region-sized texture.
+    /// Throws `MetalCompositorError.unsupported` when the region, or a texture the plan needs for it (an
+    /// effect map or feathered mask with its reach, a whole-layer image, a pattern), is wider or taller
+    /// than `MetalContext.maxTextureSide`: `DocumentCompositor`'s buffers then come from the CPU.
     /// `into`: a texture of at least the region's size to composite into (reused across frames:
     /// a fresh 4096² float texture costs its page mapping on every render); nil allocates one.
     /// `at`: where in `into` the region's corner goes.
@@ -205,6 +221,7 @@ public final class MetalCompositor: @unchecked Sendable {
         let reused = target.flatMap({ $0.width >= at.x + region.width && $0.height >= at.y + region.height ? $0 : nil })
         // A target too small for the region (at `at`) is not used: a new texture is made instead.
         let origin = reused == nil ? .zero : at
+        if reused == nil { try requireFits(region.width, region.height, "a region") }
         guard !region.isEmpty,
               let out = reused
                 ?? context.makeTexture(width: region.width, height: region.height, pixelFormat: outputFormat,
@@ -260,7 +277,7 @@ public final class MetalCompositor: @unchecked Sendable {
         // nested render (what it binds first counts as gather, `ResidencyCache.mark`).
         if prefillsLevelPages && renderCell == chunkSize && residency.building == 0 {
             let uses = Self.boundLeaves(plan).compactMap { u in source.leaf(u.id).map { (id: u.id, leaf: $0, values: u.values) } }
-            residency.prefill(uses, cells: cellRects(region, side: chunkSize).map(cellOf))
+            try residency.prefill(uses, cells: cellRects(region, side: chunkSize).map(cellOf))
         }
         lap(\.fill)
         // Effect maps and feathered masks first (their own command buffers, committed by `prepare`;
@@ -277,11 +294,18 @@ public final class MetalCompositor: @unchecked Sendable {
             cb.label = "PCRender cell \(cell)"
             guard let enc = cb.makeComputeCommandEncoder() else { throw MetalCompositorError.gpu("compute encoder") }
             var run = CellRun(compositor: self, plan: plan, prepared: prepared, source: source, cell: cell, enc: enc, format: accFormat)
-            let root = try run.execute()
-            var o = run.baseOp()
-            o.aux = SIMD2(cell.x0 - region.x0, cell.y0 - region.y0) &+ origin
-            kernels.dispatch(enc, try kernels.pipeline(alphaOnly ? "pcr_copy_alpha" : "pcr_copy_out"), op: o, grid: (cell.width, cell.height),
-                             textures: [Slot.a: root.texture, Slot.out: out])
+            do {
+                let root = try run.execute()
+                var o = run.baseOp()
+                o.aux = SIMD2(cell.x0 - region.x0, cell.y0 - region.y0) &+ origin
+                kernels.dispatch(enc, try kernels.pipeline(alphaOnly ? "pcr_copy_alpha" : "pcr_copy_out"), op: o, grid: (cell.width, cell.height),
+                                 textures: [Slot.a: root.texture, Slot.out: out])
+            } catch {
+                // Metal aborts on an encoder released before it ends. This buffer is never committed.
+                enc.endEncoding()
+                run.releaseAll()
+                throw error
+            }
             enc.endEncoding()
             cb.commit()
             committed.append(cb)
@@ -411,6 +435,9 @@ public final class MetalCompositor: @unchecked Sendable {
             if case .backdropFilter(let b) = op { p.backdrops[i] = try gpuBackdrop(b, ctx: ctx, region: region, source: source, format: format) }
         }
         let stream = PrepareStream(queue: context.queue)
+        // A throw too ends the encoder (Metal aborts on one released before that) and runs what was
+        // encoded, which the maps and masks cached so far are read from.
+        defer { stream.flush() }
         func needMask(_ m: MaskSpec?) throws {
             guard let m, m.hasFeather, p.masks[m] == nil else { return }
             p.masks[m] = try gpuMask(m, ctx: ctx, source: source, encoder: stream.encoder, near: region)
@@ -452,7 +479,8 @@ public final class MetalCompositor: @unchecked Sendable {
     }
 
     /// A premultiplied RGBA32F texture of a pattern (cached by id and version).
-    func patternTexture(_ tile: PatternTile) -> (any MTLTexture)? {
+    func patternTexture(_ tile: PatternTile) throws -> (any MTLTexture)? {
+        try requireFits(tile.width, tile.height, "a pattern")
         let key = tile.id + "\u{0}" + tile.name
         if let hit = patternCache[key], hit.version == tile.version { return hit.texture }
         guard let t = context.makeTexture(width: tile.width, height: tile.height, pixelFormat: .rgba32Float, usage: [.shaderRead]) else { return nil }
@@ -566,7 +594,7 @@ struct CellRun {
 
     /// A leaf bound for this cell.
     func bindLeaf(_ id: LeafID, values: Bool) throws -> LeafBinding {
-        compositor.residency.bind(id, try leaf(id), values: values, cell: compositor.cellOf(cell))
+        try compositor.residency.bind(id, try leaf(id), values: values, cell: compositor.cellOf(cell))
     }
 
     /// Mask fields of `op` and textures for `spec` (nil: no mask).
@@ -828,7 +856,7 @@ struct CellRun {
             o.aux = SIMD2(Int32(packed.color.count), Int32(ramp.opacity.count))
             return try run("pcr_fill_gradient", o, tex, buffers: [1: k.buffer(stops)!])
         case .pattern(let pf):
-            guard let tile = source.pattern(id: pf.id, name: pf.name), tile.isPaintable, let pt = compositor.patternTexture(tile) else {
+            guard let tile = source.pattern(id: pf.id, name: pf.name), tile.isPaintable, let pt = try compositor.patternTexture(tile) else {
                 o.leafOutside = .zero
                 o.flags &= ~(PCROp.flagMask | PCROp.flagVMask)
                 return try run("pcr_draw_leaf", o, [:])
