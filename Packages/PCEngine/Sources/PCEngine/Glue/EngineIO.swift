@@ -191,11 +191,26 @@ public enum EngineIO {
     /// Whether `ext` names an image format Open reads through a codec, camera raws included.
     public static func opensImage(_ ext: String) -> Bool { ImageFormat.from(extension: ext) != nil }
 
-    /// Whether a file starting with `head` is an image Export writes, going by its signature. PDF, which holds other
-    /// things too, isn't told by its start.
+    /// Whether a file starting with `head` (64 bytes are enough) is an image Export writes, going by its signature. PDF,
+    /// which holds other things too, isn't told by its start, nor is a format without a signature. The two whose
+    /// signature is a pair of letters need their header as well: notes can start with "P1 " or "BM".
     public static func startsAsWrittenImage(_ head: Data) -> Bool {
-        guard let f = ImageFormat.detect(head), f != .pdf else { return false }
-        return f.caps.write
+        guard let f = ImageFormat.detect(head), f.caps.write else { return false }
+        let b = [UInt8](head.prefix(64))
+        switch f {
+        case .pdf, .tga: return false
+        case .bmp:
+            // The size of the header that follows, one of the versions there are.
+            return b.count >= 18 && b[15...17] == [0, 0, 0] && [12, 16, 40, 52, 56, 64, 108, 124].contains(b[14])
+        case .pnm:
+            // Width and height, past any comments; PAM names its fields instead.
+            let lines = String(decoding: b, as: UTF8.self).split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("#") }
+            let words = lines.joined(separator: " ").split(separator: " ")
+            guard words.count >= 3 else { return false }
+            if words[0] == "P7" { return ["WIDTH", "HEIGHT", "DEPTH", "MAXVAL", "TUPLTYPE"].contains(words[1]) }
+            return Int(words[1]) != nil && Int(words[2]) != nil
+        default: return true
+        }
     }
 
     /// The lower-case extension of the file name in `path` (photocraft `file_cmds::extension`).

@@ -136,6 +136,9 @@ func cursor(_ bytes: [UInt8]) -> (UnsafeMutableRawBufferPointer) throws -> Int {
             ("main.swift", Data("print(1)".utf8)), (".env", Data("KEY=1".utf8)), (".png", Data("a dot file".utf8)), ("notes.txt", Data("P".utf8)),
             ("notes.md", Data("# Notes".utf8)), ("table.csv", Data("a,b".utf8)), ("Makefile", Data("all:".utf8)), ("empty", Data()),
             ("page.svg", Data("<svg/>".utf8)), ("photo.dng", tiff), ("photo.nef", tiff), ("scan.pcx", png), ("paper", Data("%PDF-1.7 and more text".utf8)),
+            // Notes that start like a Netpbm or a BMP file.
+            ("TODO.txt", Data("P1 fix the crash\nP2 the rest".utf8)), ("bugs", Data("P3 3 bugs left in the importer".utf8)), ("P7.md", Data("P7 later, maybe".utf8)),
+            ("car", Data("BMW service notes, all of them".utf8)), ("RIFF.txt", Data("RIFF on a theme".utf8)), ("MM.txt", Data("MM and II are markers".utf8)),
         ]
         for (name, bytes) in files {
             try bytes.write(to: inside.appendingPathComponent(name))
@@ -146,7 +149,16 @@ func cursor(_ bytes: [UInt8]) -> (UnsafeMutableRawBufferPointer) throws -> Int {
             try Data("old".utf8).write(to: inside.appendingPathComponent(name))
             #expect(try refusal(workspace, inside, name) == nil, "\(name)")
         }
-        for (name, bytes) in [("render", png), ("render.out", png), ("scan", tiff), ("doc", Data("8BPS".utf8) + Data(repeating: 0, count: 40))] {
+        func zeros(_ n: Int) -> Data { Data(repeating: 0, count: n) }
+        var bitmap = Data("BM".utf8)
+        bitmap += zeros(12)
+        bitmap += Data([40, 0, 0, 0])
+        bitmap += zeros(40)
+        let images: [(String, Data)] = [
+            ("render", png), ("render.out", png), ("scan", tiff), ("doc", Data("8BPS".utf8) + zeros(40)), ("bitmap", bitmap),
+            ("gray", Data("P5\n# a comment\n4 3\n255\n".utf8) + zeros(12)), ("pam", Data("P7\nWIDTH 4\nHEIGHT 3\n".utf8)),
+        ]
+        for (name, bytes) in images {
             try bytes.write(to: inside.appendingPathComponent(name))
             #expect(try refusal(workspace, inside, name) == nil, "\(name)")
         }
