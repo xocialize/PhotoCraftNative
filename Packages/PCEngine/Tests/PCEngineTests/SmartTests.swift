@@ -246,6 +246,116 @@ enum SmartFixture {
         #expect(!s.isEnabled("layer.smartFilter.clearSmartFilters"))
     }
 
+    /// A smart filter this build can't run, as a PSD import keeps it.
+    static func keptFilter(visible: Bool = true) -> SmartFilter {
+        SmartFilter(command: SmartCommands.unsupportedFilter, params: ["name": "Camera Raw Filter"], blend: .normal, opacity: 1, visible: visible)
+    }
+
+    /// Runs `cmd`, which must be refused with an error that contains each of `words`, and change nothing.
+    func refused(_ s: Session, _ cmd: String, _ p: JSONValue, _ words: [String], sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let before = try #require(s.active)
+        do {
+            try s.execute(cmd, p)
+            Issue.record("\(cmd) \(p.serialized()) is not refused", sourceLocation: sourceLocation)
+        } catch {
+            for w in words { #expect("\(error)".contains(w), "\(cmd): \(error)", sourceLocation: sourceLocation) }
+        }
+        #expect(s.active?.doc == before.doc, "\(cmd): the pixels and the stack are left alone", sourceLocation: sourceLocation)
+        #expect(s.active?.history.pastCount == before.history.pastCount, "\(cmd): no history state", sourceLocation: sourceLocation)
+        while (s.active?.history.pastCount ?? 0) > before.history.pastCount { _ = s.undo() }
+    }
+
+    /// A filter this build can't apply (a PSD's Camera Raw Filter) shows only in the pixels the
+    /// file came with. Hiding it, toggling the stack or moving it would re-render without it and
+    /// lose that effect for good, also once shown again, so those edits are refused (photocraft
+    /// #15448). Deleting it still re-renders from the contents.
+    @Test func smartFilterEditsKeepTheEffectOfAFilterTheyCannotReRender() throws {
+        // The sentinel a PSD import leaves, and a command of a newer photocraft kept under its own id.
+        for command in [SmartCommands.unsupportedFilter, "filter.future.cameraRaw"] {
+            let s = try F.session(8)
+            try F.paint(s)
+            let unfiltered = try F.flat(s)
+            try F.convert(s)
+            try s.execute("filter.blur.gaussianBlur", ["radius": 2])
+            // As an imported PSD leaves it: the kept filter on top, its effect only in the cached pixels.
+            try s.edit("imported") { doc, active in
+                let red = doc.pixelFormat.components(fromRGBA: SIMD4(1, 0, 0, 1))
+                try SmartCommands.updateSmart(&doc, try #require(active)) { sm in
+                    var kept = Self.keptFilter()
+                    kept.command = command
+                    sm.smartFilters.append(kept)
+                    sm.cache?.fill(PixelRect(x0: 0, y0: 0, x1: F.W, y1: F.H), with: red)
+                }
+            }
+            let baked = try F.flat(s)
+            for (cmd, p) in [
+                ("layer.smartFilter.setVisible", ["index": 1]), ("layer.smartFilter.disableSmartFilters", [:]),
+                ("layer.smartFilter.move", ["index": 1, "to": 0]), ("layer.smartFilter.setVisible", ["index": 0]),
+                ("layer.smartFilter.delete", ["index": 0]), ("layer.smartFilter.setParams", ["index": 0, "params": ["radius": 4]]),
+                ("layer.smartFilter.blendingOptions", ["index": 0, "opacity": 0.5]),
+                // A further filter re-renders the stack as well.
+                ("filter.blur.gaussianBlur", ["radius": 1]), ("image.adjustments.invert", [:]),
+                ("filter.sharpen.smartSharpen", ["amount": 65, "radius": 1]),
+            ] as [(String, JSONValue)] {
+                try refused(s, cmd, p, ["Camera Raw Filter"])
+                #expect(try F.flat(s) == baked, "\(cmd): the imported effect stays")
+            }
+            try s.execute("layer.smartFilter.delete", ["index": 1])
+            #expect(try F.activeSmart(s).smartFilters.count == 1, "deleting the kept filter goes through")
+            #expect(F.maxDiff(try F.flat(s), baked) > 0.1, "and re-renders from the contents")
+            try s.execute("layer.smartFilter.setVisible", ["index": 0])
+            #expect(try F.flat(s) == unfiltered, "then the stack edits as usual")
+            _ = s.undo()
+            _ = s.undo()
+            try s.execute("layer.smartFilter.clearSmartFilters")
+            #expect(try F.flat(s) == unfiltered, "clearing them all goes through too")
+        }
+    }
+
+    /// Two kept filters: deleting one would lose the other's effect, which the message says.
+    @Test func deletingOneOfTwoKeptFiltersPointsAtClearingTheStack() throws {
+        let s = try F.session(8)
+        try F.paint(s)
+        try F.convert(s)
+        try s.edit("imported") { doc, active in
+            try SmartCommands.updateSmart(&doc, try #require(active)) { sm in
+                var second = Self.keptFilter()
+                second.params = ["name": "Liquify"]
+                sm.smartFilters = [Self.keptFilter(), second]
+            }
+        }
+        try refused(s, "layer.smartFilter.delete", ["index": 1], ["Camera Raw Filter", "clear the smart filters instead"])
+        try refused(s, "layer.smartFilter.setVisible", ["index": 1], ["Camera Raw Filter", "delete it first"])
+        try s.execute("layer.smartFilter.clearSmartFilters")
+        #expect(try F.activeSmart(s).smartFilters.isEmpty)
+    }
+
+    /// A kept filter with no baked effect cannot be activated by a re-render that cannot apply it.
+    @Test func smartFilterActivationRefusesMissingEffectsAndLeavesTheStackEditable() throws {
+        for (visible, enabled, command, params) in [
+            (false, true, "layer.smartFilter.setVisible", ["index": 0, "visible": true]),
+            (true, false, "layer.smartFilter.disableSmartFilters", ["enabled": true]),
+        ] as [(Bool, Bool, String, JSONValue)] {
+            let s = try F.session(8)
+            try F.paint(s)
+            try F.convert(s)
+            try s.edit("imported hidden effect") { doc, active in
+                try SmartCommands.updateSmart(&doc, try #require(active)) { sm in
+                    sm.filtersEnabled = enabled
+                    sm.smartFilters.append(Self.keptFilter(visible: visible))
+                }
+            }
+            let unfiltered = try F.flat(s)
+            try refused(s, command, params, ["Camera Raw Filter", "cannot render"])
+            // A hidden or disabled kept filter does not prevent adding a supported one and removing
+            // the unsupported entry. The supported blur can then be made visible normally.
+            try s.execute("filter.blur.gaussianBlur", ["radius": 2])
+            try s.execute("layer.smartFilter.delete", ["index": 0])
+            if !enabled { try s.execute("layer.smartFilter.disableSmartFilters", ["enabled": true]) }
+            #expect(F.maxDiff(try F.flat(s), unfiltered) > 0.01, "the remaining supported stack can still be rendered")
+        }
+    }
+
     /// Issue #466: an explicit `layer` target is checked instead of the active layer, which stays
     /// active; without one the commands still follow the active layer (menus).
     @Test func smartFilterCommandsCheckAnExplicitLayerTarget() throws {

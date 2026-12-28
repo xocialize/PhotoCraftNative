@@ -489,6 +489,7 @@ extension SmartCommands {
         let svc = services ?? decodeOnly
         let renderable = sourceBytes(doc.metadata, try smart(doc, id).source, fs: svc.fileSystem) != nil
         if renderable {
+            try refuseKeptFilter(try smart(doc, id))
             try updateSmart(&doc, id) { sm in
                 if let sel = selection, sm.filterMask == nil { sm.filterMask = maskFromSelection(sel) }
                 sm.smartFilters.append(sf)

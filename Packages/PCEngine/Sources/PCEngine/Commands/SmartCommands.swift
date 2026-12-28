@@ -193,16 +193,55 @@ enum SmartCommands: CommandModule {
     /// job when started with `Session.start`, so the window keeps drawing (with progress,
     /// cancellable) while a long filter stack recomputes (photocraft `edit_filters`).
     static func editFilters(_ s: Session, _ p: JSONValue, _ label: String, _ f: (inout SmartObject) throws -> Void) throws -> JSONValue {
+        try editFiltersExcluding(s, p, label) { try f(&$0); return nil }
+    }
+
+    /// `editFilters` whose edit returns the index of the filter it deletes, if any: that one's
+    /// effect is meant to go (photocraft `edit_filters_excluding`).
+    static func editFiltersExcluding(_ s: Session, _ p: JSONValue, _ label: String,
+                                     _ f: (inout SmartObject) throws -> Int?) throws -> JSONValue {
         let id = try s.layerParam(p)
         guard let d = s.active else { throw EngineError.noDocument }
-        var edited = try smart(d.doc, id)
-        try f(&edited)
+        let current = try smart(d.doc, id)
+        var edited = current
+        let removed = try f(&edited)
+        if !edited.smartFilters.isEmpty {
+            try refuseKeptFilter(current, removed: removed)
+            try refuseUnrenderableFilters(edited)
+        }
         let ready = edited
         let services = s.services
         return try s.editJob(label, { doc, _, ctx in
             try updateSmart(&doc, id) { $0 = ready }
             try refreshOrFail(&doc, id, services: services, ctx: ctx)
         }, finish: { _ in ["layer": .id(id)] })
+    }
+
+    /// Whether `f` shows in `sm` but can't be re-rendered here: a filter of another application or
+    /// of a newer version, whose effect is only in the cached pixels.
+    static func isKept(_ f: SmartFilter, in sm: SmartObject) -> Bool {
+        sm.filtersEnabled && f.visible && CommandRegistry.standardRegistry.spec(f.command)?.availability != .available
+    }
+
+    static func filterName(_ f: SmartFilter) -> String { f.params["name"]?.stringValue ?? f.command }
+
+    /// Refuses an edit that would re-render `sm` without the effect of a filter it keeps, other
+    /// than the one the edit deletes (photocraft `refuse_kept_filter`, #15448).
+    static func refuseKeptFilter(_ sm: SmartObject, removed: Int? = nil) throws {
+        guard let kept = sm.smartFilters.enumerated().first(where: { $0.offset != removed && isKept($0.element, in: sm) }) else { return }
+        // Deleting one of several kept filters re-renders without the others too, so "delete it
+        // first" would send the user in a circle: they can only go together.
+        let removedIsKept = removed.map { isKept(sm.smartFilters[$0], in: sm) } ?? false
+        let advice = removedIsKept ? "clear the smart filters instead" : "delete it first"
+        throw other("the \(filterName(kept.element)) smart filter is not supported, so changing the smart filters would lose its effect; \(advice)")
+    }
+
+    /// Refuses a stack whose render would leave out a filter it shows: a re-render can never bring
+    /// a skipped effect into the pixels. Hidden and disabled ones stay editable (photocraft
+    /// `refuse_unrenderable_filters`).
+    static func refuseUnrenderableFilters(_ sm: SmartObject) throws {
+        guard let f = sm.smartFilters.first(where: { isKept($0, in: sm) }) else { return }
+        throw other("the \(filterName(f)) smart filter is not supported, so PhotoCraft cannot render it when enabled")
     }
 
     static func filterIndex(_ cmd: String, _ p: JSONValue, _ sm: SmartObject) throws -> Int {
@@ -227,7 +266,7 @@ enum SmartCommands: CommandModule {
         return try editFilters(s, p, "Edit Smart Filter") { sm in
             let i = try filterIndex(cmd, p, sm)
             if sm.smartFilters[i].command == unsupportedFilter {
-                throw bad(cmd, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can be hidden, moved or deleted)")
+                throw bad(cmd, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)")
             }
             if case .object(var old) = sm.smartFilters[i].params, case .object(let n) = new {
                 old.merge(n) { $1 }
@@ -255,8 +294,10 @@ enum SmartCommands: CommandModule {
     }
 
     static func deleteFilter(_ s: Session, _ p: JSONValue) throws -> JSONValue {
-        try editFilters(s, p, "Delete Smart Filter") { sm in
-            sm.smartFilters.remove(at: try filterIndex("layer.smartFilter.delete", p, sm))
+        try editFiltersExcluding(s, p, "Delete Smart Filter") { sm in
+            let i = try filterIndex("layer.smartFilter.delete", p, sm)
+            sm.smartFilters.remove(at: i)
+            return i
         }
     }
 
