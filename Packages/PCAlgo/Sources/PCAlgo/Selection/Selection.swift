@@ -246,9 +246,29 @@ public enum Selection {
 
     // MARK: Lasso
 
+    /// The most edge samples a polygon may need (photocraft `MAX_EDGE_SAMPLES`): every edge is visited on each sub-row
+    /// it spans, so many tall, overlapping edges multiply work the outline's size never shows.
+    public static let maxEdgeSamples: UInt64 = 1 << 28
+
+    /// The edge samples `polygon` costs over the rows of `area`, to compare with `maxEdgeSamples` before calling it
+    /// (photocraft `polygon_edge_samples`). Points that aren't finite cost what they reach of the rows.
+    public static func polygonEdgeSamples(_ points: [SIMD2<Float>], area: PixelRect, antiAlias: Bool) -> UInt64 {
+        let sub: UInt64 = antiAlias ? 4 : 1
+        let y0 = Float(area.y0), y1 = Float(area.y1)
+        var sum: UInt64 = 0
+        for i in points.indices {
+            let a = points[i], b = points[(i + 1) % points.count]
+            guard a.y < b.y || b.y < a.y else { continue }
+            let span = Float.minimum(Float.maximum(a.y, b.y), y1) - Float.maximum(Float.minimum(a.y, b.y), y0)
+            sum += (UInt64(SelectionKit.usizeCast(span)) + 1) * sub
+        }
+        return sum
+    }
+
     /// Anti-aliased polygon (even-odd) coverage over `area`: exact horizontal coverage on 4
     /// sub-rows per pixel row (1 without anti-aliasing, where a pixel is in when its centre is).
     /// CPU only: per-scanline crossing lists don't map onto per-pixel threads, and it is cheap.
+    /// The work is `polygonEdgeSamples`: refuse an outline past `maxEdgeSamples` first.
     public static func polygon(_ points: [SIMD2<Float>], area: PixelRect, antiAlias: Bool) -> [Float] {
         let w = area.width, h = area.height
         var m = [Float](repeating: 0, count: w * h)
@@ -256,19 +276,34 @@ public enum Selection {
         let sub = antiAlias ? 4 : 1
         let fsub = Float(sub)
         let ax0 = Float(area.x0)
+        // The edges from the top one down, so a row only visits the edges that reach it.
+        struct Edge { let a: SIMD2<Float>, b: SIMD2<Float>, top: Float, bottom: Float }
+        var edges: [Edge] = []
+        edges.reserveCapacity(points.count)
+        for i in points.indices {
+            let a = points[i], b = points[(i + 1) % points.count]
+            if a.y < b.y { edges.append(Edge(a: a, b: b, top: a.y, bottom: b.y)) }
+            if b.y < a.y { edges.append(Edge(a: a, b: b, top: b.y, bottom: a.y)) }
+        }
+        edges.sort { $0.top < $1.top }
         m.withUnsafeMutableBufferPointer { mb in
             let d = UnsafeSendable(mb)
             parallelChunks(h, minChunk: 4) { rows in
                 var xs: [Float] = []
+                var next = 0
+                var active: [Edge] = []
                 for py in rows {
+                    let rowTop = Float(area.y0) + Float(py), rowBottom = rowTop + 1
+                    active.removeAll { $0.bottom < rowTop }
+                    while next < edges.count, edges[next].top <= rowBottom {
+                        if edges[next].bottom >= rowTop { active.append(edges[next]) }
+                        next += 1
+                    }
                     for s in 0..<sub {
                         let y = Float(area.y0) + Float(py) + (Float(s) + 0.5) / fsub
                         xs.removeAll(keepingCapacity: true)
-                        for i in 0..<points.count {
-                            let a = points[i], b = points[(i + 1) % points.count]
-                            if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
-                                xs.append(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
-                            }
+                        for e in active where e.top <= y && e.bottom > y {
+                            xs.append(e.a.x + (y - e.a.y) / (e.b.y - e.a.y) * (e.b.x - e.a.x))
                         }
                         xs.sort { SelectionKit.totalLess($0, $1) }
                         var k = 0

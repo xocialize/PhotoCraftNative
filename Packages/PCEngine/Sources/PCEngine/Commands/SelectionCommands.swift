@@ -635,7 +635,11 @@ public enum SelectionCommands: CommandModule {
         // Select › Modify › Feather's range.
         guard feather >= 0 && feather <= 1000 else { throw EngineError.bad(cmd, "feather must be a number in 0..1000") }
         guard let area = s.active?.doc.bounds else { throw EngineError.noDocument }
-        var mask = Selection.polygon(pts, area: area, antiAlias: b(p, "antiAlias", true))
+        let antiAlias = b(p, "antiAlias", true)
+        guard Selection.polygonEdgeSamples(pts, area: area, antiAlias: antiAlias) <= Selection.maxEdgeSamples else {
+            throw EngineError.bad(cmd, "the outline has too many edges over too many rows to rasterize")
+        }
+        var mask = Selection.polygon(pts, area: area, antiAlias: antiAlias)
         if feather > 0 { mask = try Selection.feather(mask, w: area.width, h: area.height, radius: feather, on: .cpu) }
         return try setSelection(s, label, area, mask, mode(p))
     }

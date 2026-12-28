@@ -281,7 +281,15 @@ extension Selection {
         case (_, let o?):
             if b.isEmpty { return nonempty(o) }
             let p = prevU8(o)
-            let out: [Float] = zip(p, region.mask).map { a, n in Float(mode == .add ? max(a, n) : (a > n ? a - n : 0)) / 255 }
+            // One value per channel of the old selection: one loaded from a `.pcraft` can be any format (photocraft
+            // #25501), and each channel takes the combined coverage.
+            let ch = o.channels
+            var out: [Float] = []
+            out.reserveCapacity(p.count * ch)
+            for (a, n) in zip(p, region.mask) {
+                let v = Float(mode == .add ? max(a, n) : (a > n ? a - n : 0)) / 255
+                for _ in 0..<ch { out.append(v) }
+            }
             var s = o
             s.writeRegion(b, out)
             s.prune()

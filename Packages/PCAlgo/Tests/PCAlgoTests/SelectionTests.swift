@@ -295,7 +295,78 @@ enum SelTest {
         #expect(Selection.polygon([SIMD2(0, 0), SIMD2(1, 1)], area: a, antiAlias: true).allSatisfy { $0 == 0 })
     }
 
+    /// photocraft `many_tall_overlapping_edges_are_refused_before_rasterising`: every edge is visited on each row it
+    /// spans, which the outline's size doesn't show.
+    @Test func manyTallOverlappingEdgesArePastTheLimit() {
+        let clip = PixelRect(x: 0, y: 0, width: 4, height: 32768)
+        let pts = (0..<20_000).map { $0 % 2 == 0 ? SIMD2<Float>(1, 0) : SIMD2(2, 32768) }
+        #expect(Selection.polygonEdgeSamples(pts, area: clip, antiAlias: true) > Selection.maxEdgeSamples)
+        #expect(Selection.polygonEdgeSamples(Array(pts.prefix(20)), area: clip, antiAlias: true) <= Selection.maxEdgeSamples)
+        // Only the rows of the area count, level edges cost nothing, and coordinates that aren't numbers don't trap.
+        let a = PixelRect(x: 0, y: 10, width: 20, height: 10)
+        #expect(Selection.polygonEdgeSamples([SIMD2(0, -1e30), SIMD2(5, 1e30), SIMD2(9, 1e30)], area: a, antiAlias: false) == 22)
+        let inf = Float.infinity
+        #expect(Selection.polygonEdgeSamples([SIMD2(0, -inf), SIMD2(.nan, inf), SIMD2(3, .nan), SIMD2(1, 12)], area: a, antiAlias: true) <= 4 * 44)
+    }
+
+    /// The polygon as it was: every sub-row visits every edge.
+    static func oldPolygon(_ points: [SIMD2<Float>], _ area: PixelRect, _ aa: Bool) -> [Float] {
+        let w = area.width, sub = aa ? 4 : 1, ax0 = Float(area.x0)
+        var m = [Float](repeating: 0, count: area.area)
+        for py in 0..<area.height {
+            for s in 0..<sub {
+                let y = Float(area.y0) + Float(py) + (Float(s) + 0.5) / Float(sub)
+                var xs: [Float] = []
+                for i in points.indices {
+                    let a = points[i], b = points[(i + 1) % points.count]
+                    if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) { xs.append(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) }
+                }
+                xs.sort()
+                for k in stride(from: 0, to: xs.count - 1, by: 2) {
+                    let (l, r) = (xs[k] - ax0, xs[k + 1] - ax0)
+                    for x in 0..<w {
+                        if aa {
+                            m[py * w + x] += max(0, min(r, Float(x) + 1) - max(l, Float(x))) / Float(sub)
+                        } else if Float(x) + 0.5 >= l && Float(x) + 0.5 < r { m[py * w + x] = 1 }
+                    }
+                }
+            }
+        }
+        return aa ? m.map { min($0, 1) } : m
+    }
+
+    /// Visiting only the edges a row reaches gives the same mask, for outlines that cross themselves, leave the area
+    /// and put points on whole rows.
+    @Test func polygonsVisitOnlyTheEdgesARowReaches() {
+        var seed: UInt32 = 7
+        func rnd(_ n: UInt32) -> Float { seed = seed &* 1_664_525 &+ 1_013_904_223; return Float((seed >> 8) % n) }
+        let area = PixelRect(x: 3, y: -5, width: 60, height: 90)
+        for trial in 0..<40 {
+            let pts = (0..<(3 + trial)).map { _ in SIMD2(rnd(100) - 20, trial % 2 == 0 ? rnd(140) - 30 : rnd(1400) / 10 - 30) }
+            for aa in [true, false] {
+                let new = Selection.polygon(pts, area: area, antiAlias: aa), old = Self.oldPolygon(pts, area, aa)
+                let worst = zip(new, old).map { abs($0 - $1) }.max()!
+                #expect(worst < 1e-4, "trial \(trial), antiAlias \(aa): off by \(worst)")
+            }
+        }
+    }
+
     // MARK: Surfaces
+
+    /// photocraft `combine_region_adds_to_and_subtracts_from_a_multi_channel_selection` (#25501): a selection from a
+    /// file can have any number of channels, and one value a pixel was written to it.
+    @Test func combineRegionTakesAMultiChannelSelection() {
+        for fmt in [PixelFormat.rgba8, .cmyka8] {
+            let bounds = PixelRect(x0: 10, y0: 10, x1: 20, y1: 20)
+            let region = SelectionRegion(bbox: bounds, mask: [UInt8](repeating: 255, count: 100))
+            var old = Surface(format: fmt)
+            old.fill(PixelRect(x0: 0, y0: 0, x1: 15, y1: 15), with: [Float](repeating: 1, count: fmt.channels))
+            let added = Selection.combineRegion(old, region, mode: .add)
+            #expect(added.map { [$0.pixel(x: 5, y: 5)[0], $0.pixel(x: 18, y: 18)[0], $0.pixel(x: 25, y: 25)[0]] } == [1, 1, 0], "\(fmt)")
+            let less = Selection.combineRegion(old, region, mode: .subtract)
+            #expect(less.map { [$0.pixel(x: 5, y: 5)[0], $0.pixel(x: 12, y: 12)[0]] } == [1, 0], "\(fmt)")
+        }
+    }
 
     /// photocraft `combine_modes`.
     @Test func combineModes() {
