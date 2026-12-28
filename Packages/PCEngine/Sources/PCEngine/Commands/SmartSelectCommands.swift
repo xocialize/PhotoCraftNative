@@ -257,7 +257,7 @@ enum SmartSelectCommands: CommandModule {
                 layer.mask = mask
                 let layerId = layer.id
                 doc.layers.append(layer)
-                let i = s.addDocument(doc)
+                let i = s.addUnsavedDocument(doc)
                 return ["output": .string(output), "document": .int(i), "layer": .id(layerId), "selected": false]
             }
             let newId = try s.edit("Select and Mask") { doc, act in

@@ -71,7 +71,7 @@ enum HistoryCommands: CommandModule {
         }
         doc.reassignLayerIds()
         let name = doc.name
-        let index = s.addDocument(doc)
+        let index = s.addUnsavedDocument(doc)
         return ["document": .int(index), "name": .string(name)]
     }
 

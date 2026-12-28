@@ -490,7 +490,7 @@ enum IntelligenceBridge: CommandModule {
         return try s.runAsyncJob("Super Resolution", lockDocument: false, work: { ctx in
             try await ai.superResolution(doc, source: src, factor: f, progress: progressHandler(ctx))
         }, apply: { s, out, _ in
-            let i = s.addDocument(out.document)
+            let i = s.addUnsavedDocument(out.document)
             var o = receipt(out.receipt)
             o["document"] = .int(i)
             o["width"] = .int(out.document.size.width)
@@ -526,7 +526,7 @@ enum IntelligenceBridge: CommandModule {
         return try s.runAsyncJob("SDR to HDR", lockDocument: false, work: { ctx in
             try await ai.sdrToHDR(doc, source: src, options: opts, progress: progressHandler(ctx))
         }, apply: { s, out, _ in
-            let i = s.addDocument(out.document)
+            let i = s.addUnsavedDocument(out.document)
             var o = receipt(out.receipt)
             o["document"] = .int(i)
             if let peak = out.receipt.metrics["peakNits"] { o["peakNits"] = .number(peak) }

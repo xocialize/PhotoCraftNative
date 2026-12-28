@@ -533,7 +533,7 @@ enum PhotoCommands: CommandModule {
             ]
             return PhotomergeOutput(doc: doc, info: result)
         }, apply: { s, out, _ in
-            out.info.setting("document", .int(s.addDocument(out.doc)))
+            out.info.setting("document", .int(s.addUnsavedDocument(out.doc)))
         })
     }
 
@@ -707,7 +707,7 @@ enum PhotoCommands: CommandModule {
         var surf = Surface(format: fmt)
         surf.writeRegion(area, PixelCodec.fromRGBA(fmt, rgba: px))
         doc.layers.append(Layer(name: "Background", content: .raster(surf)))
-        let idx = s.addDocument(doc)
+        let idx = s.addUnsavedDocument(doc)
         let ev0 = exposures[order[0]]
         return [
             "document": .int(idx),
@@ -762,7 +762,7 @@ enum PhotoCommands: CommandModule {
             bg.locks.transparency = true
             bg.locks.position = true
             nd.layers.append(bg)
-            let idx = s.addDocument(nd)
+            let idx = s.addUnsavedDocument(nd)
             out.append(["document": .int(idx), "width": .int(pw), "height": .int(ph), "angle": .number(f.angle), "center": .doubles([f.center.x, f.center.y])])
         }
         return ["photos": .array(out)]

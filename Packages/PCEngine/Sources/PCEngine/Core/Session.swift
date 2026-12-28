@@ -132,6 +132,18 @@ public final class Session {
         return i
     }
 
+    /// `addDocument` for a document a command made out of others' pixels (Paste as New, Duplicate,
+    /// Split Channels, HDR…): it has unsaved changes from the start, since closing it would lose
+    /// what isn't in any file (photocraft `add_unsaved_document`).
+    @discardableResult
+    func addUnsavedDocument(_ doc: Document) -> Int {
+        let i = addDocument(doc)
+        // `savedRevision` 0 is before every revision, so no undo makes it look saved.
+        documents[i].savedRevision = 0
+        publish()
+        return i
+    }
+
     /// Closes document `index`; returns its state.
     @discardableResult
     public func close(_ index: Int) -> DocState? {

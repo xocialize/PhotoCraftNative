@@ -433,7 +433,7 @@ enum EditCommands: CommandModule {
         var doc = Document(name: "Untitled", size: PixelSize(width: w, height: h), mode: fmt.mode, depth: fmt.sample)
         let surf = moved.format == target ? moved : moved.convertedAny(to: target)
         doc.layers.append(Layer.raster(doc.nextLayerName("Layer"), surface: surf))
-        let i = s.addDocument(doc)
+        let i = s.addUnsavedDocument(doc)
         return ["document": .int(i), "width": .int(w), "height": .int(h)]
     }
 

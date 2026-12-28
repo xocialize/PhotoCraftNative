@@ -338,7 +338,7 @@ extension FileCommands {
             stack.layers = []
             stack.layers = [try layersToSmart(s, stack, stem(firstPath), layers)]
         }
-        let i = s.addDocument(stack)
+        let i = s.addUnsavedDocument(stack)
         return ["document": .int(i), "layers": .int(n)]
     }
 

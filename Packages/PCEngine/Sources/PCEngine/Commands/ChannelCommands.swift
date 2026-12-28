@@ -671,7 +671,7 @@ public enum ChannelCommands: CommandModule {
         if p["document"] == .string("new") {
             // Photoshop makes a multichannel document; ours is grayscale with the channel as pixels.
             let doc = grayDocument(ch.name, src.doc, readPlane(ch.surface, area))
-            let i = s.addDocument(doc)
+            let i = s.addUnsavedDocument(doc)
             return ["document": .int(i)]
         }
         let di = try docIndex(s, p, "document")
@@ -1032,7 +1032,7 @@ public enum ChannelCommands: CommandModule {
             docs.append(grayDocument("\(doc.name)_\(ch.name)", doc, readPlane(ch.surface, area)))
         }
         if p["closeOriginal"]?.boolValue ?? true { s.close(idx) }
-        let made = docs.map { s.addDocument($0) }
+        let made = docs.map { s.addUnsavedDocument($0) }
         return ["documents": .array(made.map { .int($0) })]
     }
 
@@ -1103,7 +1103,7 @@ public enum ChannelCommands: CommandModule {
             out.channels.append(AlphaChannel(name: "Alpha \(k + 1)", surface: planeSurface(pl, area, cf)))
         }
         for i in srcs.sorted().reversed() { s.close(i) }
-        let i = s.addDocument(out)
+        let i = s.addUnsavedDocument(out)
         return ["document": .int(i)]
     }
 
@@ -1191,7 +1191,7 @@ public enum ChannelCommands: CommandModule {
             return ["channel": .int(i)]
         case "newDocument":
             guard let like = s.active?.doc else { throw EngineError.noDocument }
-            let i = s.addDocument(grayDocument(name ?? "Untitled", like, out))
+            let i = s.addUnsavedDocument(grayDocument(name ?? "Untitled", like, out))
             return ["document": .int(i)]
         case "selection":
             let selected = try s.edit("Calculations") { doc, _ -> Bool in
