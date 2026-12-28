@@ -112,6 +112,91 @@ func cursor(_ bytes: [UInt8]) -> (UnsafeMutableRawBufferPointer) throws -> Int {
         #expect(loaded.size == PixelSize(width: 16, height: 12))
     }
 
+    /// The refusal of a write over `name`, whose bytes stay; nil when it was replaced.
+    func refusal(_ w: AuthorizedWorkspace, _ dir: URL, _ name: String) throws -> String? {
+        let url = dir.appendingPathComponent(name), before = try? Data(contentsOf: url)
+        do { try w.write(name, Data("new".utf8)) } catch {
+            #expect((try? Data(contentsOf: url)) == before, "\(name) changed")
+            #expect(contents(dir).allSatisfy { !$0.hasSuffix(".tmp") })
+            return "\(error)"
+        }
+        #expect(try Data(contentsOf: url) == Data("new".utf8))
+        return nil
+    }
+
+    /// photocraft `write_refuses_to_replace_files_photocraft_reads_but_does_not_write` (#9439, #14355): the write root is
+    /// often a project folder, so source, settings and notes in it are never replaced, nor are images that can only be
+    /// opened, whatever they hold.
+    @Test func writeReplacesOnlyKindsOfFileItWrites() throws {
+        let (inside, _, workspace) = try workspaceRoots("replaces")
+        let kept = "already exists and is not an image or document file PhotoCraft writes; save to a new name"
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(repeating: 0, count: 80)
+        let tiff = Data([0x49, 0x49, 0x2A, 0, 8, 0, 0, 0]) + Data(repeating: 0, count: 80)
+        let files: [(String, Data)] = [
+            ("main.swift", Data("print(1)".utf8)), (".env", Data("KEY=1".utf8)), (".png", Data("a dot file".utf8)), ("notes.txt", Data("P".utf8)),
+            ("notes.md", Data("# Notes".utf8)), ("table.csv", Data("a,b".utf8)), ("Makefile", Data("all:".utf8)), ("empty", Data()),
+            ("page.svg", Data("<svg/>".utf8)), ("photo.dng", tiff), ("photo.nef", tiff), ("scan.pcx", png), ("paper", Data("%PDF-1.7 and more text".utf8)),
+        ]
+        for (name, bytes) in files {
+            try bytes.write(to: inside.appendingPathComponent(name))
+            #expect(try refusal(workspace, inside, name)?.contains(kept) == true, "\(name)")
+        }
+        // By name, whatever they hold; without a name for it, by what they hold.
+        for name in ["a.psd", "a.PSB", "a.pcraft", "a.ora", "a.png", "a.JPG", "a.tiff", "a.webp", "a.pdf", "a.gif"] {
+            try Data("old".utf8).write(to: inside.appendingPathComponent(name))
+            #expect(try refusal(workspace, inside, name) == nil, "\(name)")
+        }
+        for (name, bytes) in [("render", png), ("render.out", png), ("scan", tiff), ("doc", Data("8BPS".utf8) + Data(repeating: 0, count: 40))] {
+            try bytes.write(to: inside.appendingPathComponent(name))
+            #expect(try refusal(workspace, inside, name) == nil, "\(name)")
+        }
+        // A new file may have any name.
+        try workspace.write("fresh.csv", Data("a".utf8))
+        #expect(try refusal(workspace, inside, "fresh.csv")?.contains(kept) == true)
+        // A link is judged by its own name or what it leads to, and is itself what is replaced.
+        for (link, to) in [("gone.txt", "nowhere"), ("text.link", "notes.md"), ("image.link", "image")] {
+            try FileManager.default.createSymbolicLink(atPath: inside.appendingPathComponent(link).path, withDestinationPath: to)
+        }
+        try png.write(to: inside.appendingPathComponent("image"))
+        #expect(try refusal(workspace, inside, "gone.txt")?.contains(kept) == true)
+        #expect(try refusal(workspace, inside, "text.link")?.contains(kept) == true)
+        #expect(try refusal(workspace, inside, "image.link") == nil)
+        #expect(try Data(contentsOf: inside.appendingPathComponent("image")) == png)
+    }
+
+    /// photocraft `write_replaces_a_jpeg_without_an_extension` and `write_refuses_to_replace_a_broken_jpeg_without_an_extension`:
+    /// a JPEG-LS file starts like a JPEG, so the frame marker decides.
+    @Test func aJPEGWithoutAnExtensionIsToldByItsFrame() throws {
+        let (inside, _, workspace) = try workspaceRoots("jpeg")
+        let app: [UInt8] = [0xFF, 0xE0, 0x00, 0x10] + [UInt8](repeating: 0x4A, count: 14)
+        let long: [UInt8] = [0xFF, 0xE1, 0x01, 0x02] + [UInt8](repeating: 0xFF, count: 256)
+        let frame: [UInt8] = [0x00, 0x0B, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]
+        let cases: [(String, [UInt8], Bool)] = [
+            ("baseline", [0xFF, 0xD8] + app + [0xFF, 0xC0] + frame, true), ("progressive", [0xFF, 0xD8] + app + long + [0xFF, 0xFF, 0xFF, 0xC2] + frame, true),
+            ("tables", [0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x04, 0, 0, 0xFF, 0xC1] + frame, true), ("lossless", [0xFF, 0xD8] + app + [0xFF, 0xF7] + frame, false),
+            ("scan-first", [0xFF, 0xD8] + app + [0xFF, 0xDA] + frame, false), ("cut", [0xFF, 0xD8] + app, false), ("short", [0xFF, 0xD8, 0xFF, 0xE0, 0, 1, 0, 0], false),
+            ("padded", [0xFF, 0xD8, 0xFF] + [UInt8](repeating: 0xFF, count: 200) + [0xC0] + frame, false),
+        ]
+        for (name, bytes, replaced) in cases {
+            try Data(bytes).write(to: inside.appendingPathComponent(name))
+            #expect(try (refusal(workspace, inside, name) == nil) == replaced, "\(name)")
+        }
+    }
+
+    /// photocraft `write_refuses_a_directory_target_before_opening_it` and `write_refuses_a_fifo_target_without_blocking`.
+    @Test(.timeLimit(.minutes(1))) func writeRefusesWhatIsNotARegularFile() throws {
+        let (inside, _, workspace) = try workspaceRoots("not-regular")
+        try FileManager.default.createDirectory(at: inside.appendingPathComponent("dir.png"), withIntermediateDirectories: false)
+        #expect(mkfifo(inside.appendingPathComponent("pipe").path, 0o600) == 0 && mkfifo(inside.appendingPathComponent("pipe.png").path, 0o600) == 0)
+        for name in ["dir.png", "pipe", "pipe.png"] {
+            do {
+                try workspace.write(name, Data("x".utf8))
+                Issue.record("\(name) was replaced")
+            } catch { #expect("\(error)".contains("`\(name)` already exists and is not a regular file"), "\(error)") }
+        }
+        #expect(contents(inside) == ["dir.png", "pipe", "pipe.png"])
+    }
+
     @Test func writeReplacesAtomicallyAndLeavesNoTempFile() throws {
         let (inside, _, workspace) = try workspaceRoots("atomic")
         let tmps = { (dir: URL) in contents(dir).filter { $0.hasSuffix(".tmp") } }
@@ -120,7 +205,7 @@ func cursor(_ bytes: [UInt8]) -> (UnsafeMutableRawBufferPointer) throws -> Int {
         try workspace.write("sub/out.psd", Data("replacement".utf8))
         #expect(try Data(contentsOf: inside.appendingPathComponent("sub/out.psd")) == Data("replacement".utf8))
         #expect(tmps(inside.appendingPathComponent("sub")).isEmpty)
-        // Renaming over a directory fails: nothing is left behind and the directory survives.
+        // A directory is refused: nothing is left behind and the directory survives.
         try FileManager.default.createDirectory(at: inside.appendingPathComponent("adir"), withIntermediateDirectories: true)
         #expect(throws: EngineError.self) { try workspace.write("adir", Data("x".utf8)) }
         var isDir: ObjCBool = false

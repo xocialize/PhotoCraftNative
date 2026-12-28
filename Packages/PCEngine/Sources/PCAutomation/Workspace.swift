@@ -254,11 +254,16 @@ public struct AuthorizedWorkspace: Sendable, Equatable {
     /// to a temporary file beside the target, which is flushed and renamed over it (photocraft
     /// `atomic_write`, through the directory capability). On failure the previous file is
     /// untouched and the temporary file is removed. The parent directory must already exist.
+    ///
+    /// A new file may have any name. An existing one is replaced only when it is an image or a document of a kind this
+    /// app writes, by its name or else by what it holds, so source, settings and notes that share the root are never
+    /// lost (photocraft #9439, #14355).
     public func write(_ path: String, _ data: Data) throws {
         let relative = try Self.requestPath(path, write)
         guard let root = write else { throw AutomationError.absent("write") }
         let parts = relative.split(separator: "/").map(String.init)
         let leaf = parts.last ?? relative
+        try Self.checkReplaces(root, relative, leaf, path)
         let parent = parts.dropLast().joined(separator: "/")
         let tmp = parent.isEmpty ? Self.tempName(leaf) : parent + "/" + Self.tempName(leaf)
         let fd = openat(root.fd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_RESOLVE_BENEATH, 0o666)
@@ -279,6 +284,66 @@ public struct AuthorizedWorkspace: Sendable, Equatable {
             _ = Self.syncFile(dir)
             Darwin.close(dir)
         }
+    }
+
+    /// Refuses `write` over anything but a regular file of a kind this app writes. Only a regular file is opened: a FIFO
+    /// would hold the call, and every request behind it, until something wrote to it.
+    static func checkReplaces(_ root: Root, _ relative: String, _ leaf: String, _ path: String) throws {
+        var st = stat()
+        if fstatat(root.fd, relative, &st, AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH) != 0 { return }
+        // Links are followed for this check; a dangling one, or one that leaves the root, is judged by its name.
+        if fstatat(root.fd, relative, &st, AT_RESOLVE_BENEATH) == 0, (st.st_mode & S_IFMT) != S_IFREG {
+            throw AutomationError.badRequest("automation write refused: `\(path)` already exists and is not a regular file")
+        }
+        let ext = EngineIO.fileExtension(leaf) ?? ""
+        if EngineIO.writes(ext) { return }
+        // A file named as an image this app only reads is refused whatever it holds: a camera raw starts like a TIFF.
+        if !EngineIO.opensImage(ext), holdsWrittenImage(root, relative) { return }
+        throw AutomationError.badRequest(
+            "automation write refused: `\(path)` already exists and is not an image or document file PhotoCraft writes; save to a new name")
+    }
+
+    /// Whether the file at `relative` starts like an image this app writes (photocraft `holds_image`).
+    static func holdsWrittenImage(_ root: Root, _ relative: String) -> Bool {
+        let fd = openat(root.fd, relative, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_RESOLVE_BENEATH)
+        if fd < 0 { return false }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard let head = try? file.read(upToCount: 64), EngineIO.startsAsWrittenImage(head) else { return false }
+        if head.starts(with: [0xFF, 0xD8]) { return isFramedJPEG(file) }
+        return true
+    }
+
+    /// Whether the JPEG in `file` reaches a JPEG frame header: a JPEG-LS file, which isn't written, starts the same and
+    /// can carry metadata first (photocraft `jpeg_frame_format`). Broken files are not JPEGs.
+    static func isFramedJPEG(_ file: FileHandle) -> Bool {
+        guard (try? file.seek(toOffset: 2)) != nil else { return false }
+        func byte() -> UInt8? { (try? file.read(upToCount: 1))?.first }
+        for _ in 0...4096 {
+            var padding = 0
+            guard var b = byte() else { return false }
+            // To the next marker, past the fill bytes in front of it.
+            while b != 0xFF {
+                padding += 1
+                guard padding <= 64, let next = byte() else { return false }
+                b = next
+            }
+            while b == 0xFF {
+                padding += 1
+                guard padding <= 65, let next = byte() else { return false }
+                b = next
+            }
+            switch b {
+            case 0xC4, 0xC8, 0xCC: break
+            case 0xC0...0xCF: return true
+            case 0x01, 0xD0...0xD7: continue
+            case 0xF7, 0x00, 0xD8, 0xD9, 0xDA: return false
+            default: break
+            }
+            guard let hi = byte(), let lo = byte() else { return false }
+            let length = UInt64(hi) << 8 | UInt64(lo)
+            guard length >= 2, let at = try? file.offset(), (try? file.seek(toOffset: at + length - 2)) != nil else { return false }
+        }
+        return false
     }
 
     /// photocraft `atomic::temp_name`: a short hidden name unique to this process and call.

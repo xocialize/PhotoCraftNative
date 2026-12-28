@@ -183,6 +183,21 @@ public enum EngineIO {
     /// Import-only formats PCIO refuses to write, with the reason.
     static let pcioRefuses: Set<String> = ["pdn", "af", "afdesign", "afphoto", "afpub"]
 
+    /// Whether Save or Export writes files with the lower-case extension `ext`.
+    public static func writes(_ ext: String) -> Bool {
+        pcioWrites.contains(ext) || ext == "psdt" || ImageFormat.from(extension: ext)?.caps.write == true
+    }
+
+    /// Whether `ext` names an image format Open reads through a codec, camera raws included.
+    public static func opensImage(_ ext: String) -> Bool { ImageFormat.from(extension: ext) != nil }
+
+    /// Whether a file starting with `head` is an image Export writes, going by its signature. PDF, which holds other
+    /// things too, isn't told by its start.
+    public static func startsAsWrittenImage(_ head: Data) -> Bool {
+        guard let f = ImageFormat.detect(head), f != .pdf else { return false }
+        return f.caps.write
+    }
+
     /// The lower-case extension of the file name in `path` (photocraft `file_cmds::extension`).
     public static func fileExtension(_ path: String) -> String? {
         let name = DocState.fileName(path)
