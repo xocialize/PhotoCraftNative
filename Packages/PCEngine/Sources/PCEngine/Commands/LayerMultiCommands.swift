@@ -584,7 +584,7 @@ enum LayerMulti: CommandModule {
             let fmt = doc.pixelFormat.with(alpha: true)
             var merged = Layer.raster(top.name, format: fmt)
             merged.locks = top.locks
-            let px = try Pixels.compositeLayers(solo, format: fmt, renderer: renderer)
+            let px = try Pixels.compositeLayersUncropped(solo, format: fmt, renderer: renderer)
             merged.withRaster { $0 = px }
             for id in ids.dropLast() { doc.remove(id) }
             doc.updateLayer(topId) { $0 = merged }

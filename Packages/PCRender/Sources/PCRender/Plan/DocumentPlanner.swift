@@ -42,6 +42,9 @@ public struct PlanOptions: Sendable {
     /// Composite Lab and CMYK documents in their own colour model, as Photoshop does (`NativeSpace`;
     /// CMYK documents with adjustments that mix channels composite in display RGB).
     public var nativeCompositing = true
+    /// Pixels outside the canvas whose layer effects are wanted too (a merge that keeps them): effects are otherwise
+    /// built only as far past the canvas as they can reach onto it. nil = the canvas alone.
+    public var effectArea: PixelRect? = nil
     public init() {}
 }
 
@@ -153,6 +156,8 @@ final class PlanEmitter {
     let doc: Document
     let region: PixelRect
     let canvas: PixelRect
+    /// Where layer effects and split shapes are built: the canvas, joined by `PlanOptions.effectArea`.
+    let effectArea: PixelRect
     let mode: ColorMode
     let depth: SampleType
     let source: DocumentRenderSource
@@ -174,6 +179,7 @@ final class PlanEmitter {
 
     init(doc: Document, region: PixelRect, source: DocumentRenderSource, cache: DocumentLeafCache, rasterizer: any LayerRasterizer, options: PlanOptions) {
         self.doc = doc; self.region = region; canvas = doc.bounds; mode = doc.mode; depth = doc.depth
+        effectArea = options.effectArea.map { $0.isEmpty ? doc.bounds : doc.bounds.union($0) } ?? doc.bounds
         self.source = source; self.cache = cache; self.rasterizer = rasterizer; self.options = options
         native = source.context.native
         // Blurs read their backdrop past the region (their programs run over it plus their reach,
@@ -308,7 +314,7 @@ final class PlanEmitter {
     /// A stroked shape's (fill, vector stroke, masks) leaves (`split_parts`).
     func splitParts(_ l: Layer) -> (fill: LeafID, stroke: LeafID, mask: MaskSpec?)? {
         guard case .shape(let sh) = l.content, sh.stroke != nil else { return nil }
-        guard let parts = cache.split(l, sh, canvas: canvas, depth: depth, rasterizer) else {
+        guard let parts = cache.split(l, sh, canvas: effectArea, depth: depth, rasterizer) else {
             source.recordMiss(RasterMiss(layer: l.id, kind: .shapeSplit))
             return nil
         }
@@ -474,11 +480,22 @@ final class PlanEmitter {
     func effectsOverBuildCap(_ l: Layer) -> Bool {
         guard LayerGeometry.hasEffects(l) else { return false }
         let src = LayerGeometry.effectsSource(l)
+        return Self.overBuildCap(src, effectRegion(src))
+    }
+
+    /// The pixels the effects of `src` (an `effects_source` layer) are built for. Past the canvas only while that stays
+    /// under the build cap: the effects on the canvas come first.
+    func effectRegion(_ src: Layer) -> PixelRect {
         let m = LayerGeometry.margin(src)
-        let region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
+        let whole = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m)
+        let wide = whole.intersect(effectArea.inflated(m))
+        return effectArea == canvas || !Self.overBuildCap(src, wide) ? wide : whole.intersect(canvas.inflated(m))
+    }
+
+    static func overBuildCap(_ src: Layer, _ region: PixelRect) -> Bool {
         let (px, o1) = UInt64(max(region.width, 0)).multipliedReportingOverflow(by: UInt64(max(region.height, 0)))
-        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(Self.fxMapCount(src) + 1) * 4)
-        return o1 || o2 || bytes > Self.maxFxBuildBytes
+        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(fxMapCount(src) + 1) * 4)
+        return o1 || o2 || bytes > maxFxBuildBytes
     }
 
     func withoutEffectsOverCap(_ l: Layer) -> Layer {
@@ -685,8 +702,7 @@ final class PlanEmitter {
 
     /// The EffectsSpec of `src` (an `effects_source` layer).
     func effectsSpec(_ src: Layer, split: (fill: LeafID, stroke: LeafID, mask: MaskSpec?)?) -> EffectsSpec {
-        let m = LayerGeometry.margin(src)
-        let region = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m).intersect(canvas.inflated(m))
+        let region = effectRegion(src)
         let bounds = LayerGeometry.paintBounds(src) ?? LayerGeometry.layerBounds(src, canvas: canvas, pixels: pixels)
         var isShape = false
         if case .shape = src.content { isShape = true }

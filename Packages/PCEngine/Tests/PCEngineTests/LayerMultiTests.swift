@@ -591,6 +591,109 @@ fileprivate func tiles(_ s: Session, _ id: LayerId) throws -> [String] {
         }
     }
 
+    @Test func mergeKeepsPixelsOutsideTheCanvas() throws {
+        // photocraft #5067: the merged layer was cropped to the 100×80 canvas.
+        let s = try session(8)
+        let a = try rectLayer(s, rect(-30, -20, 10, 10))
+        let b = try rectLayer(s, rect(90, 70, 140, 120))
+        try selectAll(s, [a, b])
+        let m = try layerResult(try s.execute("layer.mergeLayers"))
+        #expect(try bounds(s, m) == rect(-30, -20, 140, 120))
+        let surf = try #require(try doc(s).layer(m)?.surface)
+        #expect(surf.pixel(x: -10, y: -5)[3] == 1)
+        #expect(surf.pixel(x: 130, y: 110)[3] == 1)
+        #expect(surf.pixel(x: 50, y: 40)[3] == 0)
+    }
+
+    @Test func mergeDownAndMergeGroupKeepPixelsOutsideTheCanvas() throws {
+        var s = try session(8)
+        var a = try rectLayer(s, rect(-30, -20, 10, 10))
+        var b = try rectLayer(s, rect(90, 70, 140, 120))
+        try s.execute("layer.mergeDown", ["layer": .id(b)])
+        #expect(try bounds(s, a) == rect(-30, -20, 140, 120))
+
+        s = try session(8)
+        a = try rectLayer(s, rect(-30, -20, 10, 10))
+        b = try rectLayer(s, rect(90, 70, 140, 120))
+        try selectAll(s, [a, b])
+        let g = try layerResult(try s.execute("layer.groupLayers"))
+        try s.execute("layer.mergeGroup", ["layer": .id(g)])
+        #expect(try bounds(s, g) == rect(-30, -20, 140, 120))
+    }
+
+    @Test func mergingIntoTheBackgroundStaysCanvasSized() throws {
+        let s = try session(8)
+        let background = try #require(try doc(s).layers.first)
+        #expect(try doc(s).isBackground(background.id))
+        let a = try rectLayer(s, rect(-30, -20, 10, 10))
+        try s.execute("layer.mergeDown", ["layer": .id(a)])
+        #expect(try bounds(s, background.id) == rect(0, 0, 100, 80))
+    }
+
+    /// The layer's own effects are baked in past the canvas too: moved into view after the merge, the part that was
+    /// outside looks as it would have without merging.
+    /// Merge Down bakes the pair's effects as they looked: a Pattern Overlay finds the document's pattern, a shadow its light.
+    @Test func mergeDownBakesEffectsWithTheDocumentsPatternsAndLight() throws {
+        let s = try session(8)
+        let (a, b) = (try rectLayer(s, rect(10, 10, 50, 50)), try rectLayer(s, rect(30, 30, 70, 60)))
+        var tile = Surface(format: .rgba8)
+        tile.fill(rect(0, 0, 8, 8), with: [0, 1, 0, 1])
+        tile.fill(rect(0, 0, 4, 4), with: [0, 0, 1, 1])
+        let pattern = Pattern(name: "check", surface: tile, width: 8, height: 8)
+        try s.edit("fx") { doc, _ in
+            doc.patterns = [pattern]
+            doc.globalLight = GlobalLight(angle: -45, altitude: 30)
+            doc.updateLayer(a) { $0.effects.items = [.patternOverlay(.init(common: FxCommon(.normal, 1), name: pattern.name, id: pattern.id))] }
+            doc.updateLayer(b) { $0.effects.items = [Effect.defaultDropShadow()] }
+        }
+        let before = try composite(s)
+        #expect(before.px[45 * 100 + 12].x < 0.1, "the overlay covers the red layer")
+        try s.execute("layer.mergeDown", ["layer": .id(b)])
+        let after = try composite(s)
+        let worst = zip(before.px, after.px).map { p, q in (0 ..< 4).map { abs(p[$0] - q[$0]) }.max() ?? 0 }.max() ?? 0
+        #expect(worst <= 1.5 / 255, "off by \(worst)")
+    }
+
+    @Test func mergeBakesEffectsOutsideTheCanvas() throws {
+        for depth in [8, 16, 32] {
+            func scene() throws -> (Session, [LayerId]) {
+                let s = try session(depth)
+                let a = try rectLayer(s, rect(-60, 20, 20, 40))
+                let b = try rectLayer(s, rect(-50, 50, -40, 60))
+                try s.edit("fx") { doc, _ in
+                    var fx = Effects()
+                    fx.items = [Effect.defaultDropShadow()]
+                    for id in [a, b] { doc.updateLayer(id) { $0.effects = fx } }
+                }
+                return (s, [a, b])
+            }
+            let (plain, ids) = try scene()
+            for id in ids { try plain.execute("layer.translate", ["layer": .id(id), "dx": 70]) }
+            let expected = try composite(plain)
+            let (s, both) = try scene()
+            try selectAll(s, both)
+            let m = try layerResult(try s.execute("layer.mergeLayers"))
+            try s.execute("layer.translate", ["layer": .id(m), "dx": 70])
+            let actual = try composite(s)
+            let worst = zip(expected.px, actual.px).map { a, b -> Float in
+                let d = a - b
+                return max(abs(d.x), abs(d.y), abs(d.z), abs(d.w))
+            }.max() ?? 0
+            #expect(worst <= 1.5 / 255, "depth \(depth): off by \(worst)")
+        }
+    }
+
+    @Test func aMergeTooLargeToRenderIsRefusedAndChangesNothing() throws {
+        let s = try session(8)
+        let far: Int32 = 1_500_000_000
+        let a = try rectLayer(s, rect(-far, 0, -far + 4, 4))
+        let b = try rectLayer(s, rect(far, 0, far + 4, 4))
+        try selectAll(s, [a, b])
+        let before = try doc(s)
+        #expect(throws: (any Error).self) { try s.execute("layer.mergeLayers") }
+        #expect(try doc(s) == before)
+    }
+
     @Test func mergingGroupChildrenPreservesTheirComposite() throws {
         for depth in [8, 16, 32] {
             let s = try session(depth)

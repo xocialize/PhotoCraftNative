@@ -617,7 +617,7 @@ enum CoreCommands: CommandModule {
             solo.clipped = false
             var tmp = doc
             tmp.layers = [solo]
-            var merged = Layer(name: group.name, content: .raster(try Pixels.compositeLayers(tmp, format: fmt, renderer: renderer)))
+            var merged = Layer(name: group.name, content: .raster(try Pixels.compositeLayersUncropped(tmp, format: fmt, renderer: renderer)))
             merged.id = group.id
             merged.opacity = group.opacity
             merged.blend = group.blend == .passThrough ? .normal : group.blend

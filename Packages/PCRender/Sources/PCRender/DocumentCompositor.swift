@@ -56,9 +56,11 @@ public final class DocumentCompositor: @unchecked Sendable {
         return metal.transientEstimate(region: PixelRect(x: 0, y: 0, width: width, height: rows), outputFormat: .rgba32Float)
     }
 
-    /// Plans `doc` over `region`.
-    public func plan(_ doc: Document, region: PixelRect) -> DocumentPlan {
-        DocumentPlanner.build(document: doc, region: region, rasterizer: rasterizer, cache: cache, subRenderer: cpu, options: options)
+    /// Plans `doc` over `region`; `effectArea`: as `PlanOptions.effectArea`.
+    public func plan(_ doc: Document, region: PixelRect, effectArea: PixelRect? = nil) -> DocumentPlan {
+        var options = options
+        if let effectArea { options.effectArea = effectArea }
+        return DocumentPlanner.build(document: doc, region: region, rasterizer: rasterizer, cache: cache, subRenderer: cpu, options: options)
     }
 
     /// The backend a render of `plan` uses (`.cpu` when the GPU is unavailable or can't run it).
@@ -75,9 +77,9 @@ public final class DocumentCompositor: @unchecked Sendable {
     public static let maxRenderPixels: UInt64 = 1 << 30
 
     /// The composite of `doc` over `region` (straight-alpha RGBA).
-    public func render(_ doc: Document, region: PixelRect) throws -> RGBABuffer {
+    public func render(_ doc: Document, region: PixelRect, effectArea: PixelRect? = nil) throws -> RGBABuffer {
         if region.isEmpty { return RGBABuffer(transparent: region) }
-        let p = plan(doc, region: region)
+        let p = plan(doc, region: region, effectArea: effectArea)
         return try run(p)
     }
 
@@ -245,20 +247,23 @@ public final class DocumentCompositor: @unchecked Sendable {
     }
 
     /// `render_bands`: `rect` in horizontal bands, top to bottom, each handed to `sink`.
-    public func renderBands(_ doc: Document, rect: PixelRect, bandRows: Int32 = 0, _ sink: (RGBABuffer) throws -> Void) throws {
+    public func renderBands(_ doc: Document, rect: PixelRect, bandRows: Int32 = 0, effectArea: PixelRect? = nil,
+                            _ sink: (RGBABuffer) throws -> Void) throws {
         if rect.isEmpty { return }
         let rows = DocumentCompositor.bandRows(width: rect.width, requested: bandRows)
         var y = rect.y0
         while y < rect.y1 {
             let y1 = Int32(clamping: min(Int64(y) + Int64(rows), Int64(rect.y1)))
-            try sink(try render(doc, region: PixelRect(x0: rect.x0, y0: y, x1: rect.x1, y1: y1)))
+            try sink(try render(doc, region: PixelRect(x0: rect.x0, y0: y, x1: rect.x1, y1: y1), effectArea: effectArea))
             y = y1
         }
     }
 
     /// `composite_to_surface`: the composite over `rect` in `format` (optionally flattened over an
     /// opaque `background`), written band by band; transparent pixels are left at the default.
-    public func compositeToSurface(_ doc: Document, rect: PixelRect? = nil, format: PixelFormat, background: SIMD3<Float>? = nil) throws -> Surface {
+    /// `effectArea`: as `PlanOptions.effectArea`.
+    public func compositeToSurface(_ doc: Document, rect: PixelRect? = nil, format: PixelFormat, background: SIMD3<Float>? = nil,
+                                   effectArea: PixelRect? = nil) throws -> Surface {
         var s = Surface(format: format)
         let empty = s.defaultPixelValue
         let n = format.channels
@@ -272,7 +277,7 @@ public final class DocumentCompositor: @unchecked Sendable {
             let rows = DocumentCompositor.bandRows(width: r.width, requested: 0)
             while y < r.y1 {
                 let band = PixelRect(x0: r.x0, y0: y, x1: r.x1, y1: Int32(clamping: min(Int64(y) + Int64(rows), Int64(r.y1))))
-                let p = plan(doc, region: band)
+                let p = plan(doc, region: band, effectArea: effectArea)
                 let res = try runNative(p, backend: backend)
                 var data = [Float](repeating: 0, count: band.area * n)
                 let inks = res.native == .lab ? [] : NativeConvert.inks(res.buffer, res.black ?? res.buffer, paper: paper)
@@ -296,7 +301,7 @@ public final class DocumentCompositor: @unchecked Sendable {
             s.prune()
             return s
         }
-        try renderBands(doc, rect: rect ?? doc.bounds) { band in
+        try renderBands(doc, rect: rect ?? doc.bounds, effectArea: effectArea) { band in
             let b = background.map { band.over(background: $0) } ?? band
             var data = [Float](repeating: 0, count: b.px.count * n)
             for (i, p) in b.px.enumerated() {

@@ -78,9 +78,11 @@ public final class EngineRenderer: Sendable {
 
     /// The composite over `rect` as a surface in `format`, flattened over `background` when given
     /// (photocraft `composite_to_surface` / `flatten_to_surface`).
-    public func compositeToSurface(_ doc: Document, rect: PixelRect? = nil, format: PixelFormat, background: SIMD3<Float>? = nil) throws -> Surface {
+    /// `effectArea`: pixels outside the canvas whose layer effects are wanted too (`PlanOptions.effectArea`).
+    public func compositeToSurface(_ doc: Document, rect: PixelRect? = nil, format: PixelFormat, background: SIMD3<Float>? = nil,
+                                   effectArea: PixelRect? = nil) throws -> Surface {
         lock.lock(); defer { lock.unlock() }
-        do { return try compositor.compositeToSurface(doc, rect: rect, format: format, background: background) } catch {
+        do { return try compositor.compositeToSurface(doc, rect: rect, format: format, background: background, effectArea: effectArea) } catch {
             throw EngineError.other("compositing failed: \(error)")
         }
     }

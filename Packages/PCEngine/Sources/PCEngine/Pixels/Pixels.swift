@@ -29,6 +29,38 @@ public enum Pixels {
         return try renderer.compositeToSurface(solo, rect: area, format: format, background: background)
     }
 
+    /// `compositeLayers` without cropping to the canvas: merging layers keeps their pixels outside it (photocraft
+    /// #5067 `composite_layers_uncropped`).
+    public static func compositeLayersUncropped(_ solo: Document, format: PixelFormat, renderer: EngineRenderer = .shared) throws -> Surface {
+        let canvas = solo.bounds
+        var area = PixelRect.empty
+        for l in solo.layers where l.visible {
+            let b = LayerGeometry.compositeBoundsUncropped(l, canvas: canvas, pixels: { renderer.rasterizer.surfaceFor($0, solo) }) ?? canvas
+            if !b.isEmpty { area = area.isEmpty ? b : area.union(b) }
+        }
+        if area.isEmpty { return Surface(format: format) }
+        try checkRenderArea(area, format)
+        return try renderer.compositeToSurface(solo, rect: area, format: format, effectArea: area)
+    }
+
+    /// Most bytes of tiles one new layer may take (photocraft `MAX_LAYER_BYTES`).
+    static let maxLayerBytes: UInt64 = 32 << 30
+
+    /// Refuses, before anything is rendered, a merge whose layer would be past `maxLayerBytes`, or whose bands (the
+    /// area's full width) would be past the compositor's limit: layers millions of pixels apart (photocraft
+    /// `check_render_area`).
+    static func checkRenderArea(_ area: PixelRect, _ format: PixelFormat) throws {
+        let (w, h) = (UInt64(Int64(area.x1) - Int64(area.x0)), UInt64(Int64(area.y1) - Int64(area.y0)))
+        let rows = min(h, UInt64(DocumentCompositor.bandRows(width: Int(w), requested: 0)))
+        let perTile = UInt64(tileSize) * UInt64(tileSize) * UInt64(format.bytesPerPixel)
+        // One more tile a side: the area may straddle their edges.
+        let (tiles, o1) = (w / UInt64(tileSize) + 2).multipliedReportingOverflow(by: h / UInt64(tileSize) + 2)
+        let (bytes, o2) = tiles.multipliedReportingOverflow(by: perTile)
+        if w * rows > DocumentCompositor.maxRenderPixels || o1 || o2 || bytes > maxLayerBytes {
+            throw EngineError.other("merging the layers would render a \(w) × \(h) px area, more than one layer can hold; the document was not changed")
+        }
+    }
+
     /// Runs `body` over the tiles of `r` in parallel and writes each tile's output back.
     static func perTile(_ s: inout Surface, _ r: PixelRect, _ body: @Sendable (PixelRect, [Float]) -> [Float]?) {
         perTile(&s, r, r.tiles, body)
@@ -252,10 +284,12 @@ public enum Pixels {
     /// mode and locks (Layer › Merge Down).
     public static func mergeDown(_ doc: Document, lower: Layer, upper: Layer, renderer: EngineRenderer = .shared) throws -> Layer {
         let format = doc.pixelFormat
-        var tmp = Document(name: "merge", size: doc.size, mode: format.mode, depth: format.sample)
-        tmp.iccProfile = doc.iccProfile
+        // The pair is rendered with the document's own global light, patterns and colour profile.
+        var tmp = doc
         tmp.layers = [lower, upper]
-        let s = try compositeLayers(tmp, format: format, renderer: renderer)
+        // A Background stays canvas-sized; any other layer keeps the pixels outside the canvas (photocraft #5067).
+        let s = doc.isBackground(lower.id) ? try compositeLayers(tmp, format: format, renderer: renderer)
+            : try compositeLayersUncropped(tmp, format: format, renderer: renderer)
         var merged = Layer(name: lower.name, content: .raster(s))
         merged.id = lower.id
         merged.blend = lower.blend

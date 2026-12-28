@@ -305,12 +305,22 @@ public enum LayerGeometry {
 
     /// `composite_bounds`: where the layer (and its effects) can be non-transparent; nil = anywhere.
     public static func compositeBounds(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect? {
+        compositeBounds(l, canvas: canvas, crop: true, pixels: pixels)
+    }
+
+    /// `composite_bounds_uncropped`: `compositeBounds` with the pixels outside the canvas (what a merge keeps). The
+    /// canvas is still the extent of canvas-sized layers.
+    public static func compositeBoundsUncropped(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect? {
+        compositeBounds(l, canvas: canvas, crop: false, pixels: pixels)
+    }
+
+    private static func compositeBounds(_ l: Layer, canvas: PixelRect, crop: Bool, pixels: Pixels) -> PixelRect? {
         if !transparentOutside(l, pixels: pixels) { return nil }
         var own = PixelRect.empty
         switch l.content {
         case .group(let g) where g.artboard == nil:
             for c in g.children where c.visible {
-                guard let b = compositeBounds(c, canvas: canvas, pixels: pixels) else { return nil }
+                guard let b = compositeBounds(c, canvas: canvas, crop: crop, pixels: pixels) else { return nil }
                 own = own.union(b)
             }
             own = own.inflated(filterReach(g.children))
@@ -318,7 +328,8 @@ public enum LayerGeometry {
         default: own = layerBounds(l, canvas: canvas, pixels: pixels)
         }
         if own.isEmpty { return .empty }
-        return own.inflated(hasEffects(l) ? margin(l) : 0).intersect(canvas)
+        let all = own.inflated(hasEffects(l) ? margin(l) : 0)
+        return crop ? all.intersect(canvas) : all
     }
 
     /// `change_bounds`: pixels showing / hiding / restyling the layer can change; nil = anywhere.
