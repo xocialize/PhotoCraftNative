@@ -640,6 +640,15 @@ public enum PSDExport {
         return m == l.effects.enabled && items == l.effects.items
     }
 
+    /// Whether a type layer's text and styles are still the file's: those of the `TySh` block the
+    /// layer keeps from it. A layer without a record isn't from the file; a record with no block beside it is taken as
+    /// it stands.
+    static func keepsFileType(_ l: Layer, _ t: TextLayer) -> Bool {
+        guard let now = t.psdRaw else { return false }
+        guard let file = l.psdBlocks.first(where: { $0.key == FourCC("TySh").psdKey })?.data else { return true }
+        return file == now || PSDText.sameType(file, now)
+    }
+
     static func contentsUuid(_ contentsId: SmartContentsId, _ bytes: [UInt8]) -> String {
         var h = BLAKE3()
         h.update(withUnsafeBytes(of: contentsId.rawValue.littleEndian) { Array($0) })
@@ -1840,18 +1849,23 @@ struct Exporter {
         // Photoshop 27.11 refuses files with a `Txt2` written by `PSDText.buildTxt2` ("General
         // Photoshop error"; the files open once it is dropped, and type files without `Txt2` open
         // fine). Until the offending field is known the export writes no generated `Txt2`: the
-        // file's own block is kept only while the text is unmodified, which is when regenerating
-        // it gives back the file's bytes (`buildTxt2` returns `previous` itself then). Optical
-        // kerning, which only `Txt2` can say, is written as Metrics with a warning.
+        // file's own block is kept only while the type is unmodified, which is when regenerating
+        // it gives back the file's bytes (`buildTxt2` returns `previous` itself then) and every
+        // layer's styles are the file's: Photoshop takes a layer's character and paragraph
+        // styles from `Txt2` over its `TySh`, so beside a stale one a new size or colour is lost
+        // (measured with Photoshop 28.1). Optical kerning, which only `Txt2` can say, is written as
+        // Metrics with a warning.
         var textLayers: [(index: Int32, layer: TextLayer)] = []
         var opticalNames: [String] = []
+        var typeEdited = false
         for l in walk {
             guard case let .text(t) = l.content else { continue }
             textLayers.append((textIndex[l.id] ?? 0, t))
+            if !PSDExport.keepsFileType(l, t) { typeEdited = true }
             if PSDText.needsTxt2([(0, t)]) { opticalNames.append(l.name) }
         }
         let previous = doc.metadata.psdGlobalBlocks.first { FourCC($0.key) == "Txt2" }?.data
-        txt2 = previous.flatMap { p in PSDText.buildTxt2(textLayers, previous: p) == p ? p : nil }
+        txt2 = typeEdited ? nil : previous.flatMap { p in PSDText.buildTxt2(textLayers, previous: p) == p ? p : nil }
         // Progress: one unit per layer record, then the merged composite (#3389).
         let units = Float(walk.count) + 2
         let layersShare = Float(walk.count) / units

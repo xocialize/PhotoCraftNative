@@ -150,9 +150,11 @@ import Testing
             }
         }
         let prev = PSDText.engineDataBareBytes(outer.entries ?? [])
-        func save(_ text: String) throws -> ExportResult {
+        func save(_ text: String, record: Bool = true) throws -> ExportResult {
             var doc = Self.doc()
-            doc.layers.append(Layer(name: "kept", content: .text(Self.layer(text, [(text.utf8.count, .metrics, 0)]))))
+            var t = Self.layer(text, [(text.utf8.count, .metrics, 0)])
+            if record { t.psdRaw = PSDText.buildTySh(t, dpi: 72, ink: nil) }
+            doc.layers.append(Layer(name: "kept", content: .text(t)))
             doc.metadata.psdGlobalBlocks.append(PSDGlobalBlock(signature: "8BIM", key: "Txt2", data: prev))
             return try MapsKit.export(doc, "k.psd", options: MapsKit.options(photoshop: photoshop))
         }
@@ -162,5 +164,7 @@ import Testing
         let changed = try save("AX")
         #expect(try PSDFile(bytes: changed.bytes).globalBlock("Txt2") == nil, "changed text: no Txt2")
         #expect(changed.warnings.contains { $0.contains("Txt2") }, "\(changed.warnings)")
+        let retyped = try save("AV", record: false)
+        #expect(try PSDFile(bytes: retyped.bytes).globalBlock("Txt2") == nil, "a new layer with the same text isn't the file's")
     }
 }

@@ -260,7 +260,7 @@ import Testing
     }
 
     /// #6129: nor is it applied twice to type whose lines an indent moves off its anchor, past the
-    /// place the frame gave it: the `Txt2` stays, since the text is the same.
+    /// place the frame gave it.
     @Test func anIndentedLayerDoesNotTakeItsTxt2FrameTwice() throws {
         var t = Self.layer("Hello", at: .translate(60, 50))
         t.paragraphs = [ParagraphRun(len: 5, style: ParagraphStyle(align: .left))]
@@ -270,8 +270,58 @@ import Testing
         try s.execute("type.setStyle", ["layer": .id(ids[0]), "startIndent": 36])
         let doc = try #require(s.active?.doc)
         let back = try Self.reopened(doc)
-        #expect(back.metadata.psdGlobalBlocks.contains { $0.key == "Txt2" })
+        #expect(!Self.hasTxt2(back))
         let at = try Self.text(back).transform
         #expect(Self.close(at, .translate(100, 50)), "reopened at \(at)")
+    }
+
+    // MARK: The `Txt2` styles
+
+    static func hasTxt2(_ d: Document) -> Bool { d.metadata.psdGlobalBlocks.contains { $0.key == "Txt2" } }
+
+    /// Edits of a type layer that leave its text as it is, and whether they change its styles.
+    static let styleEdits: [(String, Bool, Edit)] = [
+        ("untouched", false, { _, _ in }),
+        ("move", false, { try $0.execute("layer.translate", ["layer": .id($1), "dx": 12, "dy": -5]) }),
+        ("free transform", false, { try $0.execute("edit.transform", ["layer": .id($1), "matrix": [2, 0, 0, 2, -10, -10]]) }),
+        ("rebuilt as it is", false, { s, id in
+            try s.edit("Refresh") { doc, _ in
+                let snapshot = doc
+                doc.updateLayer(id) { l in l.withText { TypeCommands.refresh(snapshot, &$0) } }
+            }
+        }),
+        ("size", true, { try $0.execute("type.setStyle", ["layer": .id($1), "size": 30]) }),
+        ("tracking of a range", true, { try $0.execute("type.setStyle", ["layer": .id($1), "range": [1, 3], "tracking": 50]) }),
+        ("colour", true, { try $0.execute("type.setStyle", ["layer": .id($1), "color": "#ff0000"]) }),
+        ("alignment", true, { try $0.execute("type.setStyle", ["layer": .id($1), "align": "right"]) }),
+        ("convert to CMYK", true, { s, _ in try s.execute("image.mode.cmyk") }),
+    ]
+
+    /// Photoshop takes a layer's styles from the document's `Txt2` over its record (measured with 28.1), so a `Txt2` read
+    /// before a style was changed isn't written: the text is the same, the size in it isn't. It stays while no style
+    /// changed, and comes back with an undo. A save as `.pcraft` in between makes no difference.
+    @Test func aStyleEditDoesNotLeaveAStaleTxt2() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("txt2-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (name, changes, run) in Self.styleEdits {
+            var t = Self.layer("Hello", at: .translate(60, 50))
+            t.psdRaw = try Self.record(t, dpi: 72)
+            let (s, ids) = try Self.opened([t], txt2: Self.txt2(["Hello"], [(0, 0)], [1, 0, 0, 1, 60, 50]))
+            #expect(Self.hasTxt2(try Self.reopened(try #require(s.active?.doc))), "an unedited file keeps its Txt2")
+            try run(s, ids[0])
+            let doc = try #require(s.active?.doc)
+            let back = try Self.reopened(doc)
+            #expect(Self.hasTxt2(back) == !changes, "\(name)")
+            Self.checkSame(try Self.text(back), try Self.text(doc), name)
+
+            let services = EngineServices()
+            let native = try EngineIO.export(doc, as: "t.pcraft", services: services).bytes
+            let again = try EngineIO.importFile(name: "t.pcraft", bytes: native, services: services).document
+            #expect(Self.hasTxt2(try Self.reopened(again)) == !changes, "\(name), through .pcraft")
+            guard changes else { continue }
+            try s.execute("edit.undo")
+            #expect(Self.hasTxt2(try Self.reopened(try #require(s.active?.doc))), "\(name), undone")
+        }
     }
 }

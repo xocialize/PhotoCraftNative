@@ -111,6 +111,18 @@ extension PSDText {
         return try? PSDEngineData.parse(b)
     }
 
+    /// Whether two `TySh` blocks hold the same type: the text with its character and paragraph styles, box and warp,
+    /// wherever it is placed. A block rebuilt from an unchanged model (as a transform does) differs in what the model
+    /// doesn't use, such as the leading beside Auto, so blocks with other bytes are compared as read.
+    public static func sameType(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard let x = parseTySh(a), let y = parseTySh(b) else { return false }
+        if case let .rawData(p)? = x.text["EngineData"], case let .rawData(q)? = y.text["EngineData"], p == q { return true }
+        guard var p = textLayer(fromTySh: a, dpi: 72), var q = textLayer(fromTySh: b, dpi: 72) else { return false }
+        (p.transform, q.transform) = (.identity, .identity)
+        (p.psdRaw, q.psdRaw) = (nil, nil)
+        return p == q
+    }
+
     /// Whether the text engine of a `TySh` block has nothing to draw: its EngineData text
     /// (`EngineDict/Editor/Text`, what Photoshop lays out) is present and only whitespace. Some
     /// Photoshop layers carry their characters only in the descriptor's `Txt ` and render nothing.
