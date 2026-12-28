@@ -30,8 +30,9 @@ public actor EngineHost {
     }
 
     /// Runs `body` on the session after applying finished background jobs (photocraft
-    /// `headless_op`).
+    /// `headless_op`). A request cancelled while it waited for the ones before it runs nothing.
     public func withHeadless<T: Sendable>(_ body: @Sendable (Headless) throws -> T) throws -> T {
+        if Task.isCancelled { throw AutomationError.other("the request was cancelled before it started") }
         headless.syncJobs()
         return try body(headless)
     }

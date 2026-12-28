@@ -111,11 +111,19 @@ public final class BridgeClient: Sendable {
         try await dispatch(method, params, read: true)
     }
 
+    /// Runs the exchange once the ones before it are done. A caller cancelled while it waits its turn sends nothing
+    /// (photocraft #18190); once its request has begun to go out, the exchange runs to its end, so the connection stays
+    /// in step and the outcome is known.
     func dispatch(_ method: String, _ params: JSONValue, read: Bool) async throws -> JSONValue {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<JSONValue, any Error>) in
-            state.queue.async {
-                cont.resume(with: Result { try self.dispatchSync(method, params, read: read) })
+        let cancelled = StopFlag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<JSONValue, any Error>) in
+                state.queue.async {
+                    cont.resume(with: Result { try self.dispatchSync(method, params, read: read, cancelled) })
+                }
             }
+        } onCancel: {
+            cancelled.set()
         }
     }
 
@@ -131,14 +139,14 @@ public final class BridgeClient: Sendable {
         case definite(EngineError)
     }
 
-    func dispatchSync(_ method: String, _ params: JSONValue, read: Bool) throws -> JSONValue {
-        switch attempt(method, params) {
+    func dispatchSync(_ method: String, _ params: JSONValue, read: Bool, _ cancelled: StopFlag = StopFlag()) throws -> JSONValue {
+        switch attempt(method, params, cancelled) {
         case .success(let v): return v
         case .failure(let f):
             switch f {
             case .notSent, .transport:
                 guard read else { throw failure(method, f, read: read) }
-                switch attempt(method, params) {
+                switch attempt(method, params, cancelled) {
                 case .success(let v): return v
                 case .failure(let again): throw failure(method, again, read: read)
                 }
@@ -175,7 +183,9 @@ public final class BridgeClient: Sendable {
     }
 
     /// One exchange over one connection, reconnecting first when the cached one may be dead.
-    func attempt(_ method: String, _ params: JSONValue) -> Result<JSONValue, Failure> {
+    func attempt(_ method: String, _ params: JSONValue, _ cancelled: StopFlag) -> Result<JSONValue, Failure> {
+        let notSent = Failure.definite(AutomationError.bridge("`\(method)` was cancelled; the request was not sent"))
+        if cancelled.isSet { return .failure(notSent) }
         if let c = state.conn, Date().timeIntervalSince(c.lastUsed) >= idleReconnect {
             // The request below goes to a fresh socket, not one the app may have dropped.
             state.conn = nil
@@ -197,6 +207,8 @@ public final class BridgeClient: Sendable {
             }
             state.conn = conn
         }
+        // Connecting and authenticating can take seconds.
+        if cancelled.isSet { return .failure(notSent) }
         let id = takeID()
         guard let conn = state.conn else { return .failure(.notSent("not connected to \(addr)")) }
         switch exchange(conn, id, method, params, timeout: timeout) {

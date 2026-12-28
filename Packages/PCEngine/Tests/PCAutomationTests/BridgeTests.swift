@@ -124,6 +124,59 @@ final class Seen: Sendable {
         #expect(seen.all.count == 2)
     }
 
+    /// photocraft `cancelling_a_queued_bridge_edit_keeps_it_off_the_wire` (#18190): a request cancelled while another holds
+    /// the connection was sent, and applied, when its turn came. Its second case, a job cancelled before its start reply,
+    /// needs photocraft's job waiter in the client, which isn't ported.
+    @Test(.timeLimit(.minutes(1))) func cancellingAQueuedEditKeepsItOffTheWire() async throws {
+        let seen = Seen(), release = DispatchSemaphore(value: 0)
+        let server = try FakeServer { conn, reader, _ in
+            guard FakeServer.authenticate(conn, reader) else { return }
+            while let line = FakeServer.readLine(reader), let req = try? JSONValue.parse(line) {
+                seen.add(req)
+                if req["params"]?["command"] == "file.new" { release.wait() }
+                if !FakeServer.write(conn, ["id": req["id"] ?? .null, "ok": true, "result": ["served": 1]]) { return }
+            }
+        }
+        defer { server.stop() }
+        let bridge = try BridgeClient(server.address, token: controlToken)
+        let first = Task { try await bridge.call("engine.execute", ["command": "file.new"]) }
+        while seen.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let edit = Task { try await bridge.call("engine.execute", ["command": "layer.new.layer"]) }
+        let read = Task { try await bridge.callRead("document.inspect", .object([:])) }
+        // Long enough for both to be waiting behind the first.
+        try await Task.sleep(for: .milliseconds(100))
+        edit.cancel()
+        read.cancel()
+        release.signal()
+        for r in [await edit.result, await read.result] {
+            #expect(throws: EngineError.self) { _ = try r.get() }
+            #expect("\(r)".contains("was cancelled; the request was not sent"), "\(r)")
+        }
+        #expect(try await first.value["served"] == 1, "the exchange under way runs to its end")
+        #expect(seen.all.count == 1, "\(seen.all)")
+        // The connection is still in step.
+        let after = try await bridge.call("engine.execute", ["command": "layer.new.layer"])
+        #expect(after["served"] == 1 && seen.all.count == 2 && server.accepted.withLock { $0 } == 1)
+    }
+
+    /// The in-process session queues requests the same way.
+    @Test(.timeLimit(.minutes(1))) func cancellingAQueuedCommandKeepsItFromRunning() async throws {
+        let host = EngineHost(filesystem: .denied)
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let first = Task { try await host.withHeadless { _ in started.signal(); release.wait(); return 1 } }
+        await withCheckedContinuation { c in DispatchQueue.global().async { started.wait(); c.resume() } }
+        let ran = Mutex(false)
+        let queued = Task { try await host.withHeadless { _ in ran.withLock { $0 = true }; return 2 } }
+        try await Task.sleep(for: .milliseconds(50))
+        queued.cancel()
+        release.signal()
+        let r = await queued.result
+        #expect(throws: EngineError.self) { _ = try r.get() }
+        #expect(try await first.value == 1)
+        #expect(!ran.withLock { $0 })
+        #expect(try await host.withHeadless { _ in 3 } == 3)
+    }
+
     @Test func aTimedOutCallIsNotRetried() async throws {
         // The server authenticates but never answers, keeping the connection open: the call hits
         // the client's own timeout, which names the likely causes and is not resent.
