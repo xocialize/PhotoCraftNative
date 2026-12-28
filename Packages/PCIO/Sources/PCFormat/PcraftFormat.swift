@@ -124,6 +124,17 @@ public enum PcraftFormat {
         try Store.load(source, options)
     }
 
+    /// What to tell a person who opens `doc`: the layers it holds that this version can't draw. Their data is kept, and
+    /// a save writes it back.
+    public static func notices(for doc: Document) -> [String] {
+        var out: [String] = []
+        doc.forEachLayer { _, _, l in
+            guard case .adjustment(.carried(let c)) = l.content else { return }
+            out.append("layer \"\(l.name)\": \(c.label) can't be shown by this version, so the layers below look as they do without it; it is kept and saved with the document")
+        }
+        return out
+    }
+
     /// Reads and migrates only the manifest (fast: no tiles are decoded).
     public static func readManifest(_ bytes: [UInt8]) throws(FormatError) -> Manifest {
         try Store.readManifest(try ZipSource(bytes), LoadOptions())

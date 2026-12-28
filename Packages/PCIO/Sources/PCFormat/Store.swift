@@ -275,6 +275,23 @@ final class LoadFetch: FormatFetch {
         return data
     }
 
+    func object(isTile: Bool, _ hash: String) throws(FormatError) -> [UInt8]? {
+        guard Convert.isValidHash(hash) else {
+            if isTile { throw .corrupt("invalid tile hash `\(hash)`") }
+            return nil
+        }
+        let path = isTile ? Store.tilePath(hash) : Store.blobPath(hash)
+        let z: [UInt8]
+        do { z = try src.get(path, max: opts.maxBlobBytes) } catch {
+            if isTile { throw error }
+            return nil
+        }
+        let data = try PcraftCodec.decompressBounded(z, max: opts.maxBlobBytes, exact: nil, what: path)
+        try account(data.count)
+        if PcraftCodec.hash(data) != hash { throw .corrupt("\(path): content does not match its hash") }
+        return data
+    }
+
     /// Decodes and verifies the manifest's distinct tiles on all cores before the (sequential)
     /// load consumes them. Only tiles inside the byte budget are prefetched, and errors are kept
     /// for the load to report in manifest order, so the outcome is the sequential one.
@@ -391,6 +408,15 @@ final class Collect: FormatSink {
         let hex = h.hex
         blobs[h] = (data, hex)
         return hex
+    }
+
+    func carry(_ objects: [CarriedObject]) {
+        for o in objects {
+            guard let bytes = try? Convert.unhex(o.hash), bytes.count == 32 else { continue }
+            let h = ContentDigest(bytes)
+            // Already in the stored byte order, which is what 8-bit samples are written as.
+            if !o.isTile { if blobs[h] == nil { blobs[h] = (o.bytes, o.hash) } } else if tiles[h] == nil { tiles[h] = (Tile(bytes: o.bytes), .u8, o.hash) }
+        }
     }
 
     static func tileLE(_ t: Tile, _ sample: SampleType) -> [UInt8] {

@@ -314,7 +314,7 @@ public enum AdjustParams {
     /// The complete parameter set of `adj` (the inverse of `fromParams`).
     public static func toParams(_ adj: Adjustment) -> JSONValue {
         switch adj {
-        case .invert, .unsupported:
+        case .invert, .unsupported, .carried:
             return .object([:])
         case .brightnessContrast(let bc):
             guard bc.mode == .light else { return ["brightness": num(bc.brightness), "contrast": num(bc.contrast), "legacy": .bool(bc.legacy)] }

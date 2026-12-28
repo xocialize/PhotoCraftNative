@@ -31,6 +31,11 @@ With photocraft checked out beside this repository (`../photocraft` from the rep
 for AB-T-0684 it loses none. When photocraft adds a field, add it to `patched` or `make` in `src/main.rs`, and the
 check shows whether a native save keeps it.
 
+2026-12-27, photocraft d91b3ffe44, with the forms it gained since (`add_newer`: seven filter layers, Light, Clarity and
+Dehaze, Grain, RAW Develop, a Shape Burst stroke, a cylinder warp, a Selected Areas channel and some 40 members):
+PhotoCraftNative 0.21.0 could not open the file. Now it opens, and both resaved files differ in nothing; the host file
+differs in the edited opacity. Not covered: `lower_half`, a warp's `corners`, `committed_recovery`.
+
 ## Versions (AB-D-0304)
 
 `PCRAFT_ORACLE_DIR=DIR swift test --filter PhotocraftCarryOracle` also writes `member.pcraft` (a plain document whose

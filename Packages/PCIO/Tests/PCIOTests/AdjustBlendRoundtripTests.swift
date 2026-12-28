@@ -105,6 +105,9 @@ import Testing
             case .filter:
                 // No PSD form: baked to a pixel layer with a warning (FilterAdjustmentPSDTests).
                 break
+            case .carried:
+                // No PSD form: an empty pixel layer with a warning (UnknownContentTests).
+                break
             }
         }
         return all

@@ -29,6 +29,24 @@ import Testing
         return m
     }
 
+    /// A Shape Burst stroke is Photoshop's `shapeburst`, not Linear (photocraft #14999).
+    @Test(arguments: [false, true]) func aShapeBurstStrokeRoundtrips(_ photoshop: Bool) throws {
+        var d = Document.withBackground(name: "t", size: PixelSize(width: 64, height: 48), mode: .rgb, depth: .u8, fill: .white)
+        var l = Layer.raster("blob", format: .rgba8)
+        l.withRaster { $0.fill(rect(20, 14, 44, 34), with: [0.8, 0.2, 0.1, 1]) }
+        let grad = StyleGradient(stops: [ColorStop(0, .rgb(0, 0, 1)), ColorStop(1, .rgb(1, 1, 0))], style: .shapeBurst, angle: 90, reverse: true)
+        l.effects.items = [Self.stroke(8, .outside, .gradient(grad), 1)]
+        d.layers.append(l)
+        let options = MapsKit.options(photoshop: photoshop)
+        let bytes = try MapsKit.export(d, options: options).bytes
+        let block = try #require(MapsKit.layerBlock(try PSDFile(bytes: bytes), "blob", "lfx2"))
+        #expect(Data(block).range(of: Data("shapeburst".utf8)) != nil, "written under Photoshop's name")
+        let back = try MapsKit.importFile(bytes, options: options).document
+        guard case .stroke(let s)? = back.layers.last?.effects.items.first, case .gradient(let g) = s.paint else { Issue.record("a gradient stroke"); return }
+        #expect(g.style == .shapeBurst && g.reverse)
+        #expect(try Self.maxDiff(d, back) <= 1.0 / 255)
+    }
+
     @Test(arguments: [false, true]) func severalStrokesAndShadowsRoundtrip(_ photoshop: Bool) throws {
         var d = Document.withBackground(name: "t", size: PixelSize(width: 64, height: 48), mode: .rgb, depth: .u8, fill: .white)
         var l = Layer.raster("blob", format: .rgba8)

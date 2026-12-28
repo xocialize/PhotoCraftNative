@@ -36,57 +36,134 @@ fn find_json<'a>(layers: &'a mut Value, name: &str) -> Option<&'a mut Value> {
 }
 
 fn patched(bytes: &[u8]) -> Vec<u8> {
+    rewritten(bytes, add_fields)
+}
+
+fn rewritten(bytes: &[u8], edit: fn(&mut Value)) -> Vec<u8> {
     let bundle = zip::ZipReader::new(bytes).unwrap();
     let mut out = zip::ZipWriter::new();
     for entry in &bundle.entries {
         let mut data = bundle.read(entry, usize::MAX).unwrap();
         if entry.name == "manifest.json" {
             let mut m: Value = serde_json::from_slice(&data).unwrap();
-            let d = &mut m["document"];
-            d["ruler_origin"] = json!([12.5, -3.0]);
-            d["patterns"][0]["source_mode"] = d["mode"].clone();
-            let layers = &mut d["layers"];
-            let tri = find_json(layers, "Tri").unwrap();
-            tri["content"]["triangle_live"] = json!({"kind": "triangle", "rect": [400.0, 300.0, 200.0, 100.0], "corner_radius": 20.0});
-            let arrow = find_json(layers, "Arrow").unwrap();
-            arrow["content"]["live"] = Value::Null;
-            arrow["content"]["arrow_live"] = json!({"kind": "arrowLine", "from": [10.0, 10.0], "to": [200.0, 10.0], "weight": 4.0,
-                "start": false, "end": true, "width": 31.0, "length": 31.0, "concavity": 25.0});
-            find_json(layers, "Poly").unwrap()["content"]["live"]["corner_radius"] = json!(6.0);
-            let shape = find_json(layers, "Shape").unwrap();
-            shape["content"]["density"] = json!(0.6);
-            shape["content"]["feather"] = json!(2.5);
-            shape["content"]["use_aligned_rendering"] = json!(true);
-            let styled = find_json(layers, "Styled").unwrap();
-            for item in styled["effects"]["items"].as_array_mut().unwrap() {
-                if let Some(s) = item.get_mut("Stroke") {
-                    s["overprint"] = json!(true);
-                }
-                if let Some(b) = item.get_mut("BevelEmboss") {
-                    b["gloss_anti_alias"] = json!(true);
-                }
-            }
-            let paint = find_json(layers, "Paint").unwrap();
-            paint["xmp"] = json!("<x:layer/>");
-            for item in paint["effects"]["items"].as_array_mut().unwrap() {
-                if let Some(g) = item.get_mut("GradientOverlay") {
-                    let stops = g["gradient"]["stops"].clone();
-                    g["interpolation"] = json!({"method": "perceptual", "smoothness": 0.75, "stops": stops});
-                }
-            }
-            find_json(layers, "Mixer").unwrap()["content"]["adjustment"]["ChannelMixer"]["cmyk"] =
-                json!([[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.5, 0.25, 0.0, 0.1], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, -0.2]]);
-            find_json(layers, "Lookup").unwrap()["content"]["adjustment"]["ColorLookup"]["source"] = json!({"format": "cube", "bytes": [76, 85, 84, 95, 51, 68, 10]});
-            find_json(layers, "Map").unwrap()["content"]["adjustment"]["GradientMap"]["source"] =
-                json!({"stops": [[0.0, [0.0, 0.0, 0.0]], [1.0, [1.0, 1.0, 1.0]]], "midpoints": [0.3], "smoothness": 1.0, "method": "classic"});
-            let style = &mut find_json(layers, "Type").unwrap()["content"]["runs"][0]["style"];
-            style["baseline"] = json!("Superscript");
-            style["rotate_roman"] = json!(true);
+            edit(&mut m);
             data = serde_json::to_vec(&m).unwrap();
         }
         out.add(&entry.name, &data).unwrap();
     }
     out.finish().unwrap()
+}
+
+fn add_fields(m: &mut Value) {
+    let d = &mut m["document"];
+    d["ruler_origin"] = json!([12.5, -3.0]);
+    d["patterns"][0]["source_mode"] = d["mode"].clone();
+    let layers = &mut d["layers"];
+    let tri = find_json(layers, "Tri").unwrap();
+    tri["content"]["triangle_live"] = json!({"kind": "triangle", "rect": [400.0, 300.0, 200.0, 100.0], "corner_radius": 20.0});
+    let arrow = find_json(layers, "Arrow").unwrap();
+    arrow["content"]["live"] = Value::Null;
+    arrow["content"]["arrow_live"] = json!({"kind": "arrowLine", "from": [10.0, 10.0], "to": [200.0, 10.0], "weight": 4.0,
+        "start": false, "end": true, "width": 31.0, "length": 31.0, "concavity": 25.0});
+    find_json(layers, "Poly").unwrap()["content"]["live"]["corner_radius"] = json!(6.0);
+    let shape = find_json(layers, "Shape").unwrap();
+    shape["content"]["density"] = json!(0.6);
+    shape["content"]["feather"] = json!(2.5);
+    shape["content"]["use_aligned_rendering"] = json!(true);
+    let styled = find_json(layers, "Styled").unwrap();
+    for item in styled["effects"]["items"].as_array_mut().unwrap() {
+        if let Some(s) = item.get_mut("Stroke") {
+            s["overprint"] = json!(true);
+        }
+        if let Some(b) = item.get_mut("BevelEmboss") {
+            b["gloss_anti_alias"] = json!(true);
+        }
+    }
+    let paint = find_json(layers, "Paint").unwrap();
+    paint["xmp"] = json!("<x:layer/>");
+    for item in paint["effects"]["items"].as_array_mut().unwrap() {
+        if let Some(g) = item.get_mut("GradientOverlay") {
+            let stops = g["gradient"]["stops"].clone();
+            g["interpolation"] = json!({"method": "perceptual", "smoothness": 0.75, "stops": stops});
+        }
+    }
+    find_json(layers, "Mixer").unwrap()["content"]["adjustment"]["ChannelMixer"]["cmyk"] =
+        json!([[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.5, 0.25, 0.0, 0.1], [0.0, 0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, -0.2]]);
+    find_json(layers, "Lookup").unwrap()["content"]["adjustment"]["ColorLookup"]["source"] = json!({"format": "cube", "bytes": [76, 85, 84, 95, 51, 68, 10]});
+    find_json(layers, "Map").unwrap()["content"]["adjustment"]["GradientMap"]["source"] =
+        json!({"stops": [[0.0, [0.0, 0.0, 0.0]], [1.0, [1.0, 1.0, 1.0]]], "midpoints": [0.3], "smoothness": 1.0, "method": "classic"});
+    let style = &mut find_json(layers, "Type").unwrap()["content"]["runs"][0]["style"];
+    style["baseline"] = json!("Superscript");
+    style["rotate_roman"] = json!(true);
+}
+
+/// What photocraft gained between 610c86b96 and d91b3ffe44 (AB-R-1415), by manifest edit: the content kinds and enum values
+/// that used to stop a file opening, and every member added since.
+fn add_newer(m: &mut Value) {
+    let d = &mut m["document"];
+    d["content_credentials"] = json!(true);
+    d["mask_overlay"] = json!({"color": d["channels"][0]["color"].clone(), "opacity": 0.25});
+    let layers = &mut d["layers"];
+    let mut next = 900_001u64;
+    let mut add = |name: &str, content: Value| {
+        let mut l = find_json(layers, "Mixer").unwrap().clone();
+        (l["id"], l["name"], l["content"]) = (json!(next), json!(name), content);
+        next += 1;
+        layers.as_array_mut().unwrap().push(l);
+    };
+    let filter = |command: &str, params: Value| json!({"kind": "filter", "filter": {"command": command, "params": params}});
+    add("F Gauss", filter("filter.blur.gaussianBlur", json!({"radius": 2.5})));
+    add("F Gauss wide", filter("filter.blur.gaussianBlur", json!({"radius": 400, "future": [1, 2]})));
+    add("F Motion", filter("filter.blur.motionBlur", json!({"angle": 135, "distance": 12})));
+    add("F Noise", filter("filter.noise.addNoise", json!({"amount": 20, "distribution": "gaussian", "monochromatic": true, "seed": 7})));
+    add("F Noise flat", filter("filter.noise.addNoise", json!({})));
+    add("F Median", filter("filter.noise.median", json!({"radius": 3})));
+    add("F Edges", filter("filter.stylize.findEdges", Value::Null));
+    let adjust = |kind: &str, v: Value| json!({"kind": "adjustment", "adjustment": {kind: v}});
+    add("A Light", adjust("Light", json!({"exposure": 0.5, "contrast": 12.0, "highlights": -20.0, "shadows": 15.0, "whites": 3.0, "blacks": -4.0})));
+    add("A Clarity", adjust("ClarityDehaze", json!({"clarity": 30.0, "dehaze": -10.0})));
+    add("A Grain", adjust("Grain", json!({"amount": 40.0, "size": 30.0, "roughness": 60.0, "seed": -5})));
+    add("A Grain plain", adjust("Grain", json!({"amount": 10.0, "size": 25.0, "roughness": 50.0})));
+    add("A Vibrance", adjust("Vibrance", json!({"vibrance": 10.0, "saturation": 5.0, "temperature": 20.0, "tint": -8.0, "use_legacy": false})));
+    add("A Hue", adjust("HueSaturation", json!({"hue": 10.0, "saturation": 20.0, "lightness": 5.0, "colorize": false, "inactive": [40.0, 30.0, 1.0]})));
+    add("A RAW", adjust("RawDevelop", json!({"settings": {}})));
+    let layers = &mut d["layers"];
+    let dark = json!({"mode": "Rgb", "c": [0.0, 0.0, 0.0, 0.0], "alpha": 1.0});
+    let light = json!({"mode": "Rgb", "c": [1.0, 1.0, 1.0, 0.0], "alpha": 1.0});
+    let styled = find_json(layers, "Styled").unwrap();
+    for item in styled["effects"]["items"].as_array_mut().unwrap() {
+        if let Some(s) = item.get_mut("Stroke") {
+            s["paint"] = json!({"Gradient": {"stops": [[0.0, dark], [1.0, light]], "opacity_stops": [], "style": "ShapeBurst", "angle": 90.0,
+                "scale": 1.0, "reverse": true, "align": true, "offset": [0.0, 0.0]}});
+            s["fill"] = json!({"dither": true, "interpolation": {"method": "linear", "smoothness": 0.5, "stops": [[0.0, dark], [1.0, light]]},
+                "link": false, "phase": [3.0, -2.0]});
+        }
+    }
+    find_json(layers, "Poly").unwrap()["content"]["live"]["fills_box"] = json!(true);
+    find_json(layers, "Paint").unwrap()["psd_rect"] = json!({"x0": 1, "y0": 2, "x1": 30, "y1": 40});
+    if let Some(g) = find_json(layers, "Gradient").unwrap()["content"]["fill"].get_mut("Gradient") {
+        g["interpolation"] = json!({"method": "perceptual", "smoothness": 0.5, "stops": g["stops"].clone()});
+    }
+    let text = &mut find_json(layers, "Type").unwrap()["content"];
+    text["runs"][0]["style"]["digits"] = json!("Western");
+    let paragraph = &mut text["paragraphs"][0]["style"];
+    paragraph["word_spacing"] = json!({"minimum": 0.7, "desired": 1.1, "maximum": 1.4});
+    paragraph["letter_spacing"] = json!({"minimum": 0.0, "desired": 0.05, "maximum": 0.1});
+    paragraph["glyph_scaling"] = json!({"minimum": 0.97, "desired": 1.0, "maximum": 1.03});
+    paragraph["hyphenate_limit"] = json!(4);
+    paragraph["list"] = json!({"tier": 1, "start": 3});
+    text["fractional_widths"] = json!(false);
+    text["dynamic"] = json!({"layout": "Arch", "word_spacing": 1.5, "line_spacing": 0.5, "position": "Centered", "reverse": true});
+    let smart = &mut find_json(layers, "Smart").unwrap()["content"];
+    smart["interpolation"] = json!("bilinear");
+    smart["svgz_as_vector"] = json!(true);
+    smart["drawn_interpolation"] = json!("bilinear");
+    // A size hint belongs to a linked source.
+    find_json(layers, "Linked").unwrap()["content"]["source_size"] = json!({"width": 64, "height": 48});
+    d["paths"][0]["symmetry"] = json!({"preset": "vertical", "active": true});
+    d["slices"] = json!({"groupName": "page", "list": [{"id": 7, "name": "hero", "rect": {"x0": 2, "y0": 3, "x1": 40, "y1": 50}, "matte": true}]});
+    d["patterns"][0]["source_table"] = json!({"colors": [[1, 2, 3], [4, 5, 6]], "transparent": 1});
+    d["metadata"]["linked_stamps"] = json!([{"path": "/tmp/linked.psd", "size": 4096, "modified_secs": 1_700_000_000u64, "modified_nanos": 5}]);
 }
 
 fn make(base: &str, upstream: &str) {
@@ -130,6 +207,16 @@ fn make(base: &str, upstream: &str) {
     let (id, pixels) = (paint.id, paint.surface().unwrap().clone());
     doc.color_indices = photocraft_doc::ColorIndices::new(id, &pixels, photocraft_geom::Rect { x0: 0, y0: 0, x1: 4, y1: 2 }, &[0, 1, 1, 0, 1, 0, 0, 1]);
     assert!(doc.color_indices.is_some());
+    let mut doc = load_from_bytes(&rewritten(&save_to_bytes(&doc, &SaveOptions::default()).unwrap(), add_newer)).expect("photocraft opens its newer members");
+    let paint = find(&mut doc.layers, "Paint").unwrap();
+    let mut other = paint.surface().unwrap().clone();
+    other.fill_rect(photocraft_geom::Rect { x0: 0, y0: 0, x1: 3, y1: 3 }, &[0.5, 0.25, 0.75, 1.0]);
+    paint.generative = Some(photocraft_doc::Generative::new("a second sky", vec![paint.surface().unwrap().clone(), other]).into());
+    if let LayerContent::Smart(sm) = &mut find(&mut doc.layers, "Smart").unwrap().content {
+        sm.warp = photocraft_geom::warp::Warp::cylinder(&[10.0, 80.0, 90.0, 20.0, 0.3, 0.3, 0.25], [0.0, 0.0, 100.0, 100.0]);
+        assert!(sm.warp.is_some());
+    }
+    doc.channels[0].indicates = photocraft_doc::ColorIndicates::SelectedAreas;
     let saved = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
     assert_eq!(load_from_bytes(&saved).unwrap(), doc, "photocraft's own round trip");
     let m = serde_json::to_value(read_manifest(&saved).unwrap()).unwrap();

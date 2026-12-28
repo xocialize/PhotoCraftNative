@@ -203,6 +203,9 @@ public struct DocM: Codable, Hashable, Sendable {
     public var rulerOrigin = SIMD2<Double>(0, 0)
     /// Indexed Color pixel indices, where known (photocraft `color_indices`).
     public var colorIndices: ColorIndicesM?
+    /// What the document's object in the file holds beyond this struct (`Carry`). Not coded with it: `ManifestJSON`
+    /// finds it and puts it back.
+    public var carried: [UInt8]?
 
     public init(id: UInt64, name: String, size: PixelSize, resolutionDpi: Float, mode: ColorMode, depth: SampleType, iccProfile: Hash?,
                 layers: [LayerM], channels: [ChannelM], guides: Guides, selection: SurfaceM?, metadata: MetadataM, globalLight: GlobalLight) {
@@ -592,6 +595,8 @@ public struct LayerM: Codable, Hashable, Sendable {
     public var xmp: String?
     /// A frame layer's geometry (photocraft `frame`).
     public var frame: Frame?
+    /// What the layer's object in the file holds beyond this struct, as `DocM.carried`.
+    public var carried: [UInt8]?
 
     public init(id: UInt64, name: String, visible: Bool, locks: Locks, blend: BlendMode, opacity: Float, fillOpacity: Float, clipped: Bool,
                 mask: MaskM?, vectorMask: VectorMask?, effects: EffectsM, label: LabelColor, content: ContentM, psdBlocks: [ManifestPair<String, Hash>],
@@ -669,6 +674,9 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
     case text(TextM)
     case shape(ShapeM)
     case smart(SmartM)
+
+    /// The `kind`s that decode. A layer of another is kept whole, as `Adjustment.carried`.
+    static let kinds: Set<String> = ["raster", "group", "adjustment", "fill", "text", "shape", "smart"]
 
     public struct GroupM: Hashable, Sendable {
         public var children: [LayerM]
@@ -944,6 +952,9 @@ public struct ChannelM: Codable, Hashable, Sendable {
     public var color = AlphaChannel.defaultColor
     public var opacity: Float = 0.5
     public var indicates = ColorIndicates.maskedAreas
+    /// The plane stores the gray the channel shows (photocraft `shown_gray`). Files without it stored selection strength
+    /// (white = selected) under Selected Areas too; loading inverts those planes.
+    public var shownGray = false
 
     public init(name: String, surface: SurfaceM, spot: ManifestPair<PCColor, Float>?, color: PCColor, opacity: Float, indicates: ColorIndicates) {
         self.name = name; self.surface = surface; self.spot = spot; self.color = color; self.opacity = opacity; self.indicates = indicates
@@ -957,6 +968,7 @@ public struct ChannelM: Codable, Hashable, Sendable {
         color = try c.def("color", AlphaChannel.defaultColor)
         opacity = try c.def("opacity", 0.5)
         indicates = try c.def("indicates", .maskedAreas)
+        shownGray = try c.def("shown_gray", false)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -967,6 +979,7 @@ public struct ChannelM: Codable, Hashable, Sendable {
         try c.put("color", color)
         try c.put("opacity", opacity)
         try c.put("indicates", indicates)
+        if shownGray { try c.put("shown_gray", true) }
     }
 }
 

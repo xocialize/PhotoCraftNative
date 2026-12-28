@@ -108,13 +108,13 @@ public enum DocumentIO {
         // A `.pcraft` package (the editor's default save) is a directory too, read object by object.
         if url.pathExtension.lowercased() == PcraftFormat.fileExtension, PcraftFormat.container(at: url) == .package {
             try options.interrupt.check()
-            do { return ImportResult(document: try PcraftFormat.load(contentsOf: url)) } catch { throw PCIOError.format("pcraft", error.description) }
+            do { return pcraftResult(try PcraftFormat.load(contentsOf: url)) } catch { throw PCIOError.format("pcraft", error.description) }
         }
         // A single-file `.pcraft` is read entry by entry through its central directory, never whole.
         if url.pathExtension.lowercased() == PcraftFormat.fileExtension, PcraftFormat.container(at: url) == .singleFile {
             try options.interrupt.check()
             let r: ImportResult
-            do { r = ImportResult(document: try PcraftFormat.load(contentsOf: url)) } catch { throw PCIOError.format("pcraft", error.description) }
+            do { r = pcraftResult(try PcraftFormat.load(contentsOf: url)) } catch { throw PCIOError.format("pcraft", error.description) }
             try options.interrupt.check()
             options.interrupt.progress(1)
             return r
@@ -129,6 +129,8 @@ public enum DocumentIO {
         }
         return try importFile(name: name, bytes: [UInt8](data), options: options)
     }
+
+    private static func pcraftResult(_ d: Document) -> ImportResult { ImportResult(document: d, warnings: PcraftFormat.notices(for: d)) }
 
     /// The import of a parsed PSD: group-depth check, mapping, then the type layers made ready
     /// (fonts resolved, missing pixels rendered).
@@ -150,7 +152,7 @@ public enum DocumentIO {
     static func importStages(_ name: String, _ bytes: [UInt8], _ options: IOOptions) throws -> ImportResult {
         // A declared native extension must reach its loader so malformed bundles keep format errors.
         if hasExtension(name, PcraftFormat.fileExtension) || PcraftFormat.isPcraft(bytes) {
-            do { return ImportResult(document: try PcraftFormat.load(bytes)) } catch { throw PCIOError.format("pcraft", error.description) }
+            do { return pcraftResult(try PcraftFormat.load(bytes)) } catch { throw PCIOError.format("pcraft", error.description) }
         }
         if isPSD(bytes) {
             let file: PSDFile

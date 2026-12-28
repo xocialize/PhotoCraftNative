@@ -56,6 +56,14 @@ public struct EffectsSpec: Sendable, Hashable {
     var anchor: SIMD2<Double> { effects.reference ?? SIMD2(Double(bounds.x0), Double(bounds.y0)) }
 }
 
+extension StrokeFx {
+    /// The gradient of a Shape Burst stroke, which follows the stroke's outline instead of its box.
+    var burst: StyleGradient? {
+        if case .gradient(let g) = paint, g.style == .shapeBurst { return g }
+        return nil
+    }
+}
+
 enum EffectsCPU {
     typealias Patterns = @Sendable (String, String) -> PatternTile?
 
@@ -104,6 +112,17 @@ enum EffectsCPU {
         case .pattern(let pr):
             paintPattern(&dst, m, patterns(pr.id, pr.name), PatternPlacement(anchor: anchor, link: true, phase: .zero, scale: pr.scale, angle: 0), blend, opacity, space)
         }
+    }
+
+    /// A stroke's paint where `m` covers. `edge(k)`: pixel `k`'s distance from the border a Shape Burst runs from.
+    static func paintStroke(_ dst: inout RGBABuffer, _ m: [Float], _ st: StrokeFx, _ frame: PixelRect, _ anchor: SIMD2<Double>,
+                            _ opacity: Float, _ patterns: Patterns, _ space: BlendSpace, edge: (Int) -> Float) {
+        guard let g = st.burst else { return paintFx(&dst, m, st.paint, frame, anchor, st.common.blend, opacity, patterns, space) }
+        let ramp = GradientMath.EffectRamp(g)
+        paint(&dst, m, { i in
+            let t = GradientMath.shapeBurstT(edge(i), width: st.size, center: st.position == .center)
+            return ramp.sample(g.reverse ? 1 - t : t)
+        }, st.common.blend, opacity, space)
     }
 
     static func paintGlow(_ dst: inout RGBABuffer, _ m: [Float], _ g: Glow, _ shapeBounds: PixelRect, _ anchor: SIMD2<Double>,
@@ -254,7 +273,7 @@ enum EffectsCPU {
             let inW = EffectMath.strokeWidths(st).inner
             if inW <= 0 { continue }
             let m = (0..<n).map { k -> Float in inside(shape[k]) ? min(max(inW + 0.5 - din[k], 0), 1) : 0 }
-            paintFx(&lay, m, st.paint, frame(st), anchor, st.common.blend, st.common.opacity, patterns, space)
+            paintStroke(&lay, m, st, frame(st), anchor, st.common.opacity, patterns, space) { st.position == .center ? inW - din[$0] : din[$0] }
         }
         for (i, e) in rev {
             if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .inner {
@@ -308,7 +327,7 @@ enum EffectsCPU {
                 }
                 var blended = pre
                 let ones = share.map { $0 > 0 ? Float(1) : 0 }
-                paintFx(&blended, ones, st.paint, frame(st), anchor, st.common.blend, 1, patterns, space)
+                paintStroke(&blended, ones, st, frame(st), anchor, 1, patterns, space) { outW - d[$0] }
                 for k in 0..<n where share[k] > 0 {
                     let b = blended.px[k]
                     acc[k] += share[k] * SIMD4(b.x * b.w, b.y * b.w, b.z * b.w, b.w)

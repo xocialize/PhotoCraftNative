@@ -50,7 +50,7 @@ enum GradientFillCommands: CommandModule {
         let (w, h) = frameDims(frame)
         let (chord, len) = GradientMath.units(angle, w, h)
         switch style {
-        case .linear: return chord
+        case .linear, .shapeBurst: return chord
         case .reflected: return chord / 2
         case .radial, .angle, .diamond: return len / 2
         }
@@ -62,7 +62,7 @@ enum GradientFillCommands: CommandModule {
         let a = angle * (Float.pi / 180)
         let dir = SIMD2(cosf(a), -sinf(a))
         let reach = unitReach(style, angle, frame) * max(scale, 1e-3)
-        if style == .linear {
+        if style.unburst == .linear {
             let h = reach / 2
             return (c - dir * h, c + dir * h)
         }
@@ -78,7 +78,7 @@ enum GradientFillCommands: CommandModule {
         let len0 = hypotf(dx, dy)
         let angle = len0 > 1e-4 ? atan2f(-dy, dx) * (180 / Float.pi) : fallbackAngle
         let len = max(len0, minLen)
-        let c = style == .linear ? (from + to) / 2 : from
+        let c = style.unburst == .linear ? (from + to) / 2 : from
         let (w, h) = frameDims(frame)
         let offset = SIMD2((c.x - Float(frame.x0) - w / 2) / w, (c.y - Float(frame.y0) - h / 2) / h)
         return (angle, len / unitReach(style, angle, frame), offset)
@@ -120,7 +120,7 @@ enum GradientFillCommands: CommandModule {
 
     static func styleName(_ s: GradientStyle) -> String {
         switch s {
-        case .linear: "linear"
+        case .linear, .shapeBurst: "linear"
         case .radial: "radial"
         case .angle: "angle"
         case .reflected: "reflected"

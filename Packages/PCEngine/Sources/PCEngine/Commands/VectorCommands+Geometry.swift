@@ -328,8 +328,10 @@ extension VectorCommands {
     /// `hDistort`, `vDistort`, `vertical`, or a custom `mesh` / `grid`, framed by `rect`.
     static func warpFromParams(_ cmd: String, _ p: JSONValue, _ rect: SIMD4<Double>) throws -> Warp {
         if let wv = p["warp"] {
-            let w: Warp
+            var w: Warp
             do { w = try wv.decode(as: Warp.self) } catch { throw EngineError.bad(cmd, "bad `warp`: \(error)") }
+            // A cylinder is its values: the mesh is rebuilt from them, whatever was passed.
+            if w.style == .cylinder { w = try cylinderWarp(cmd, w, values: w.values) }
             if let m = w.mesh, !m.isValid { throw EngineError.bad(cmd, "malformed warp mesh") }
             return w
         }
@@ -347,6 +349,10 @@ extension VectorCommands {
         w.hDistort = num("hDistort", 0)
         w.vDistort = num("vDistort", 0)
         w.vertical = p["vertical"]?.boolValue ?? false
+        if style == .cylinder {
+            let values = p["values"]?.arrayValue?.map(\.doubleValue) ?? []
+            return try cylinderWarp(cmd, w, values: values.contains { $0 == nil } ? [] : values.compactMap { $0 })
+        }
         if style == .custom {
             let mesh: BezierMesh
             if let mv = p["mesh"] {
@@ -365,6 +371,15 @@ extension VectorCommands {
             w.mesh = mesh
         }
         return w
+    }
+
+    /// The Cylinder warp of `values` over `w`'s box.
+    private static func cylinderWarp(_ cmd: String, _ w: Warp, values: [Double]) throws -> Warp {
+        if w.vertical || w.hDistort != 0 || w.vDistort != 0 { throw EngineError.bad(cmd, "a cylinder is horizontal, with no hDistort or vDistort") }
+        guard let c = Warp.cylinder(values, bounds: w.bounds) else {
+            throw EngineError.bad(cmd, "a cylinder needs `values`: seven numbers [left, bottom, right, top, top depth, bottom depth, wrap 0..1], the right silhouette right of the left one")
+        }
+        return c
     }
 
     // MARK: - photocraft-algo selection_blur::feather (reference)

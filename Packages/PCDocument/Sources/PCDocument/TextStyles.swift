@@ -87,13 +87,12 @@ func styleObject<T: Encodable>(_ s: T) -> StyleAttrs {
     return m
 }
 
-/// `base` with `attrs` applied. Fails if an attribute is unknown or has the wrong type.
+/// `base` with `attrs` applied. Fails if an attribute has the wrong type. One this version doesn't know (a style from a
+/// newer photocraft) goes into the style's `carried` instead of failing the attributes beside it.
 public func applyAttrs<T: Codable>(_ base: T, _ attrs: StyleAttrs) throws(DocumentError) -> T {
     if attrs.isEmpty { return base }
     guard case .object(var m)? = try? JSONValue(encoding: base) else { throw DocumentError("style is not an object") }
     for (k, x) in attrs where k != styleRefKey {
-        // A nil optional is written as null, so every field is present in `m`.
-        guard m.keys.contains(k) else { throw DocumentError("unknown style attribute \"\(k)\"") }
         m[k] = x
     }
     do {
@@ -103,10 +102,13 @@ public func applyAttrs<T: Codable>(_ base: T, _ attrs: StyleAttrs) throws(Docume
     }
 }
 
-/// Attributes of `style` that differ from `base` (the style reference is ignored).
+/// Attributes of `style` that differ from `base` (the style reference is ignored). One that only `base` has, because
+/// styles leave it out at its default, is null.
 public func diffAttrs<T: Encodable>(_ style: T, _ base: T) -> StyleAttrs {
     let (a, b) = (styleObject(style), styleObject(base))
-    return a.filter { k, v in b[k] != v }
+    var out = a.filter { k, v in b[k] != v }
+    for k in b.keys where a[k] == nil { out[k] = .null }
+    return out
 }
 
 /// Every attribute of a character style (a full set, for "redefine from text").
@@ -117,6 +119,11 @@ public func paraAttrs(_ s: ParagraphStyle) -> StyleAttrs { styleObject(s) }
 
 /// Checks that `attrs` only names fields of `T` with values of the right type.
 public func validateAttrs<T: TextStyleAttributes>(_ attrs: StyleAttrs, for type: T.Type) throws(DocumentError) {
+    // A nil optional is written as null, so every field is present.
+    let known = styleObject(T())
+    if let k = attrs.keys.sorted().first(where: { $0 != styleRefKey && known[$0] == nil }) {
+        throw DocumentError("unknown style attribute \"\(k)\"")
+    }
     _ = try applyAttrs(T(), attrs)
 }
 

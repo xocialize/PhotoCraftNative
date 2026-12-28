@@ -222,7 +222,7 @@ public enum EngineIO {
             do {
                 var doc = try PcraftFormat.load(contentsOf: url)
                 doc.name = DocState.fileName(path)
-                return ImportResult(document: doc)
+                return ImportResult(document: doc, warnings: PcraftFormat.notices(for: doc))
             } catch {
                 throw EngineError.other("open `\(DocState.fileName(path))`: pcraft: \(error)")
             }

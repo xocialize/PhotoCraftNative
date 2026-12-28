@@ -16,6 +16,11 @@ public enum GradientStyle: String, CaseIterable, Hashable, Sendable, Codable {
     case angle = "Angle"
     case reflected = "Reflected"
     case diamond = "Diamond"
+    /// Follows a stroke's outline across its width. Anywhere but in a Stroke effect it is laid out as Linear.
+    case shapeBurst = "ShapeBurst"
+
+    /// The style a gradient that isn't a stroke's is laid out in.
+    public var unburst: GradientStyle { self == .shapeBurst ? .linear : self }
 }
 
 /// A colour stop: location 0...1 and a colour. JSON: `[location, color]` (photocraft's tuple).

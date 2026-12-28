@@ -1320,6 +1320,8 @@ struct Exporter {
                     // (`bakeFilterLayers`): the record stays, as an empty pixel layer; the merged
                     // image still shows the filter.
                     warnings.append("layer \"\(l.name)\": \(f.label) adjustment layer has no PSD equivalent; written as an empty pixel layer (its mask, opacity and blend mode kept), so Photoshop shows the layers below it unfiltered; save as .pcraft to preserve it")
+                } else if case .carried = a {
+                    warnings.append("layer \"\(l.name)\": \(a.label) is kept from a newer photocraft and has no PSD form here; written as an empty pixel layer; save as .pcraft to preserve it")
                 } else if w.isEmpty {
                     warnings.append("layer \"\(l.name)\": \(a.label) adjustment is not yet written to PSD")
                 }
@@ -1516,7 +1518,12 @@ struct Exporter {
     /// Whether an imported placed layer still says what the smart object is: transform, warp,
     /// filter stack and filter mask as stored.
     func placedUnchanged(_ t: SmartMap.Placed, _ data: [UInt8], _ sm: SmartObject, _ stack: SmartMap.FilterStack) -> Bool {
-        if t.transform != sm.transform || Blocks.parsePlacedWarp("SoLd", data) != sm.warp || (t.stack ?? SmartMap.FilterStack()) != stack { return false }
+        var (transform, warp) = (t.transform, Blocks.parsePlacedWarp("SoLd", data))
+        if sm.warp == nil, warp?.style == .cylinder {
+            // A document from before Cylinder warps were read has it as an unwarped placement.
+            (transform, warp) = (Blocks.parseSmart("SoLd", data, cylinders: false).transform, nil)
+        }
+        if transform != sm.transform || warp != sm.warp || (t.stack ?? SmartMap.FilterStack()) != stack { return false }
         if stack.filters.isEmpty { return true }
         guard let old = smart.oldFX.first(where: { $0.id == t.placed }) else { return sm.filterMask == nil }
         // An all-white (or unreadable, warned on import) mask is no mask: `maskFromItem` returns

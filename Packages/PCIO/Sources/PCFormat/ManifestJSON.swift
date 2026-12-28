@@ -10,6 +10,7 @@
 // Team and the PhotoCraft contributors.
 
 import Foundation
+import PCDocument
 
 enum ManifestJSON {
     static func encoder() -> JSONEncoder {
@@ -34,6 +35,12 @@ enum ManifestJSON {
         func placeholder(_ tiles: [TileRef]) -> String {
             lists.append(tiles)
             return prefix + String(lists.count - 1)
+        }
+
+        /// The list that `placeholder` stands for.
+        func list(_ placeholder: String) -> [TileRef]? {
+            guard placeholder.hasPrefix(prefix), let i = Int(placeholder.dropFirst(prefix.count)), lists.indices.contains(i) else { return nil }
+            return lists[i]
         }
 
         /// `text` (pretty, with placeholders) with each placeholder replaced by its list, written in serde_json's
@@ -163,35 +170,54 @@ enum ManifestJSON {
         var shallow = m
         shallow.document.layers = []
         var t = try tree(shallow, e)
+        if let c = m.document.carried {
+            var d = t["document"]
+            Carry.merge(try Carry.parse(c), into: &d, path: "document", lists: lists)
+            t["document"] = d
+        }
         var layers: [JSONTree] = []
         layers.reserveCapacity(m.document.layers.count)
-        for l in m.document.layers { layers.append(try layerTree(l, e)) }
+        for l in m.document.layers { layers.append(try layerTree(l, e, lists)) }
         t["document"]["layers"] = .array(layers)
         var out: [UInt8] = []
         t.writePretty(&out, indent: 0)
         return lists.expand(out)
     }
 
-    static func layerTree(_ l: LayerM, _ e: JSONEncoder) throws(FormatError) -> JSONTree {
+    static func layerTree(_ l: LayerM, _ e: JSONEncoder, _ lists: TileLists?) throws(FormatError) -> JSONTree {
         // Children first, from this small frame.
         var kids: [JSONTree] = []
         if case .group(let g) = l.content {
             kids.reserveCapacity(g.children.count)
-            for c in g.children { kids.append(try layerTree(c, e)) }
+            for c in g.children { kids.append(try layerTree(c, e, lists)) }
         }
-        return try layerTreeWith(l, kids, e)
+        return try layerTreeWith(l, kids, e, lists)
     }
 
     /// One layer, given its already converted group children.
     @inline(never)
-    static func layerTreeWith(_ l: LayerM, _ kids: [JSONTree], _ e: JSONEncoder) throws(FormatError) -> JSONTree {
+    static func layerTreeWith(_ l: LayerM, _ kids: [JSONTree], _ e: JSONEncoder, _ lists: TileLists?) throws(FormatError) -> JSONTree {
+        var t = try ownTree(l, e)
+        if let c = l.carried { Carry.merge(try Carry.parse(c), into: &t, path: "layer", lists: lists) }
+        if case .group = l.content { t["content"]["children"] = .array(kids) }
+        return t
+    }
+
+    /// One layer without its children and without what only `carried` holds.
+    static func ownTree(_ l: LayerM, _ e: JSONEncoder) throws(FormatError) -> JSONTree {
         var shallow = l
         if case .group(var g) = shallow.content {
             g.children = []
             shallow.content = .group(g)
         }
+        // A layer kept as its file wrote it goes in as that text, which `Codable` would only write approximately.
+        guard case .adjustment(.carried(let c)) = l.content else { return try tree(shallow, e) }
+        shallow.content = .adjustment(.invert)
         var t = try tree(shallow, e)
-        if case .group = l.content { t["content"]["children"] = .array(kids) }
+        switch c.form {
+        case .adjustment: t["content"]["adjustment"] = try Carry.parse(c.json)
+        case .content: t["content"] = try Carry.parse(c.json)
+        }
         return t
     }
 
@@ -200,8 +226,17 @@ enum ManifestJSON {
         var t = tree
         let layers = take(&t, "document", "layers")
         var m: Manifest = try decodeValue(t)
+        let (e, lists) = readingEncoder()
+        m.document.carried = Carry.residue(t["document"], beyond: try Self.tree(m.document, e), path: "document", lists: lists)?.bytes
         m.document.layers = try layersFrom(layers)
         return m
+    }
+
+    /// An encoder to compare what was decoded with the file, tile lists kept out of the JSON as in a save.
+    private static func readingEncoder() -> (JSONEncoder, TileLists) {
+        let e = encoder(), lists = TileLists()
+        e.userInfo[tileListsKey] = lists
+        return (e, lists)
     }
 
     static func decodeValue<T: Decodable>(_ t: JSONTree) throws(FormatError) -> T {
@@ -218,7 +253,8 @@ enum ManifestJSON {
         out.reserveCapacity(values.count)
         for v in values {
             var v = v
-            let children = try layersFrom(take(&v, "content", "children"))
+            // Only a group's children are layers to this build: another kind's stay in the JSON it is kept as.
+            let children = v["content"]["kind"] == .string("group") ? try layersFrom(take(&v, "content", "children")) : []
             out.append(try layerFrom(v, children))
         }
         return out
@@ -227,12 +263,37 @@ enum ManifestJSON {
     /// One layer without its children (out of line, so its large locals stay off the recursion).
     @inline(never)
     static func layerFrom(_ v: JSONTree, _ children: [LayerM]) throws(FormatError) -> LayerM {
-        var layer: LayerM = try decodeValue(v)
+        var known = v
+        let unknown = unknownContent(v["content"])
+        if unknown != nil { known["content"] = .object([JSONMember(key: "kind", value: .string("adjustment")), JSONMember(key: "adjustment", value: .string("Invert"))]) }
+        var layer: LayerM = try decodeValue(known)
+        if let unknown { layer.content = .adjustment(.carried(unknown)) }
+        let (e, lists) = readingEncoder()
+        layer.carried = Carry.residue(v, beyond: try ownTree(layer, e), path: "layer", lists: lists)?.bytes
         if case .group(var g) = layer.content {
             g.children = children
             layer.content = .group(g)
         }
         return layer
+    }
+
+    /// A layer's content when it is of a kind this build has no model for: a content `kind` or an adjustment that a newer
+    /// photocraft added without raising the format version. Anything else, damaged or not, is for the decoder.
+    static func unknownContent(_ content: JSONTree) -> CarriedAdjustment? {
+        guard case .string(let kind)? = content.get("kind") else { return nil }
+        if !ContentM.kinds.contains(kind) {
+            var name = kind
+            if kind == "filter", case .string(let command)? = content["filter"].get("command") { name = command }
+            return CarriedAdjustment(form: .content, kind: name, json: content.bytes)
+        }
+        guard kind == "adjustment", let a = content.get("adjustment") else { return nil }
+        let tag: String
+        switch a {
+        case .string(let s): tag = s
+        case .object(let m) where m.count == 1: tag = m[0].key
+        default: return nil
+        }
+        return Adjustment.tags.contains(tag) ? nil : CarriedAdjustment(form: .adjustment, kind: tag, json: a.bytes)
     }
 
     /// Takes the array at `a`/`b` out of `v`, leaving an empty one (nothing if absent or not an

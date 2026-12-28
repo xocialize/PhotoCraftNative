@@ -58,7 +58,7 @@ enum StyleTestSupport {
             guard let spec = r.spec(c.id) else { Issue.record("\(c.id) not registered"); continue }
             #expect(spec.label == c.label && spec.menu == c.menu && spec.shortcut == c.shortcut, "\(c.id)")
             // The catalogue couldn't expand photocraft's `format!`-built notations; those are checked by hand.
-            if !c.params.hasSuffix("(see photocraft source)") { #expect(spec.params == c.params, "\(c.id) params") }
+            if !c.params.hasSuffix("(see photocraft source)") { #expect(spec.params == PhotocraftExtensions.expected(c), "\(c.id) params") }
             #expect(spec.module == c.module, "\(c.id) module")
             #expect(spec.isAvailable || ["pattern.import", "pattern.export"].contains(c.id), "\(c.id) is \(spec.availability)")
         }
@@ -154,6 +154,28 @@ enum StyleTestSupport {
         #expect(LS.gradientStyle("Radial") == .radial)
         #expect(LS.gradientStyle("diamond") == .diamond)
         #expect(LS.gradientStyle("?") == .linear)
+    }
+
+    /// A gradient stroke takes `shapeburst`, still takes the other styles, and an unknown style is refused instead of drawing
+    /// Linear (photocraft #14999).
+    @Test func strokeGradientStyleTakesShapeBurstAndRefusesUnknownNames() throws {
+        let s = try session()
+        func style() -> GradientStyle? {
+            guard case .stroke(let st)? = T.effects(s).first, case .gradient(let g) = st.paint else { return nil }
+            return g.style
+        }
+        try s.execute("layer.layerStyle.stroke", ["size": 8, "from": "#000000", "to": "#ffffff", "style": "shapeburst"])
+        #expect(style() == .shapeBurst)
+        try s.execute("layer.layerStyle.stroke", ["size": 8, "from": "#000000", "to": "#ffffff", "style": "Diamond"])
+        #expect(style() == .diamond)
+        let before = T.effects(s)
+        do {
+            try s.execute("layer.layerStyle.stroke", ["size": 3, "from": "#000000", "to": "#ffffff", "style": "shape-burst"])
+            Issue.record("accepted an unknown style")
+        } catch { #expect("\(error)".contains("style"), "\(error)") }
+        #expect(T.effects(s) == before, "a refused command changes nothing")
+        // The gradient overlay keeps reading an unknown name as Linear.
+        try s.execute("layer.layerStyle.gradientOverlay", ["style": "shapeburst"])
     }
 
     @Test func everyKindHasFactoryDefaults() {

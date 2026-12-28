@@ -161,7 +161,7 @@ struct GPUAdjustment {
                     data = Array(table.prefix(len))
                 }
             // Filter adjustments are planned as `.filter` / `.backdropFilter` ops, never `.adjust`.
-            case .colorLookup, .unsupported, .filter: kind = 0
+            case .colorLookup, .unsupported, .carried, .filter: kind = 0
             }
         }
         self.kind = kind

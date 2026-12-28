@@ -148,6 +148,11 @@ enum FxFixtures {
         for pos in [StrokePosition.inside, .center, .outside] {
             c.append(("stroke-\(pos.rawValue)-color", [stroke(pos, .color(.rgb(1, 0.2, 0.1)))]))
             c.append(("stroke-\(pos.rawValue)-gradient", [stroke(pos, .gradient(gradient), size: 5)]))
+            // photocraft #14999: Shape Burst, by distance from the outline.
+            for reverse in [false, true] {
+                var g = gradient; g.style = .shapeBurst; g.reverse = reverse
+                c.append(("stroke-\(pos.rawValue)-shapeBurst\(reverse ? "-reverse" : "")", [stroke(pos, .gradient(g), size: 9)]))
+            }
             c.append(("stroke-\(pos.rawValue)-pattern", [stroke(pos, .pattern(.init(name: "Checks", id: "pat-1", scale: 1)), size: 3)]))
         }
         c.append(("strokes-stacked", [stroke(.outside, .color(.rgb(0.1, 0.9, 0.3)), size: 3, blend: .multiply), stroke(.outside, .color(.rgb(1, 1, 1)), size: 7),

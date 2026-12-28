@@ -291,6 +291,7 @@ public enum Blocks {
         case "Angl": .angle
         case "Rflc": .reflected
         case "Dmnd": .diamond
+        case "shapeburst": .shapeBurst
         default: .linear
         }
     }
@@ -303,6 +304,7 @@ public enum Blocks {
         case .angle: v = "Angl"
         case .reflected: v = "Rflc"
         case .diamond: v = "Dmnd"
+        case .shapeBurst: v = "shapeburst"
         }
         return enumValue("GrdT", v)
     }
@@ -547,7 +549,7 @@ public enum Blocks {
     // MARK: Placed layers
 
     /// The warp of a placed layer (`SoLd`/`SoLE` `warp` descriptor): style, bend, distortions,
-    /// axis, bounds and, for `warpCustom`, the 4 × 4 `customEnvelopeWarp` mesh. Read-only: the raw
+    /// axis, bounds and, for `warpCustom`, the 4 × 4 `customEnvelopeWarp` mesh; for `warpCylinder` its `warpValues`. Read-only: the raw
     /// block is what gets written back. nil when absent or `warpNone` with no mesh.
     public static func parsePlacedWarp(_ key: FourCC, _ data: [UInt8]) -> Warp? {
         guard key == "SoLd" || key == "SoLE", let d = parsePrefixVersioned(data, from: 8), let w = getDesc(d, "warp") else { return nil }
@@ -557,6 +559,17 @@ public enum Blocks {
         warp.hDistort = num(w["warpPerspective"]) ?? 0
         warp.vDistort = num(w["warpPerspectiveOther"]) ?? 0
         warp.vertical = enumOf(w, "warpRotate") == "Vrtc"
+        if style == .cylinder {
+            // The only kind measured: horizontal, with no perspective.
+            guard !warp.vertical, warp.hDistort == 0, warp.vDistort == 0 else { return nil }
+            var values: [Double] = []
+            switch w["warpValues"] {
+            case .list(let l)?: for v in l { guard let x = num(v) else { return nil }; values.append(x) }
+            case .unitFloats(_, let v)?: values = v
+            default: return nil
+            }
+            return Warp.cylinder(values, bounds: warp.bounds)
+        }
         if style == .custom {
             guard let env = getDesc(w, "customEnvelopeWarp"), case let .objectArray(arr)? = env["meshPoints"] else { return nil }
             func vals(_ k: String) -> [Double]? {
@@ -583,11 +596,11 @@ public enum Blocks {
     }
 
     /// The source-space box Photoshop maps onto a placed layer's `Trnf` quad: the bounding box of
-    /// a single-patch custom warp's 16 control points (which may spill past the source), else the
+    /// a single-patch custom warp's 16 control points or a cylinder's mesh (which may spill past the source), else the
     /// source rect `0..w × 0..h`. A degenerate or non-finite box falls back to the source rect.
     public static func placedFrame(_ warp: Warp?, _ w: Double, _ h: Double) -> SIMD4<Double> {
         let rect = SIMD4(0, 0, w, h)
-        guard let wp = warp, wp.style == .custom, let m = wp.mesh, m.points.count == 16 else { return rect }
+        guard let wp = warp, let m = wp.mesh, wp.style == .cylinder || wp.style == .custom && m.points.count == 16 else { return rect }
         var b = SIMD4(Double.infinity, .infinity, -.infinity, -.infinity)
         for p in m.points {
             b = SIMD4(Swift.min(b.x, p.x), Swift.min(b.y, p.y), Swift.max(b.z, p.x), Swift.max(b.w, p.y))
@@ -596,8 +609,14 @@ public enum Blocks {
         return ok ? b : rect
     }
 
-    /// Smart object identifier and transform from `SoLd`/`SoLE` (best effort; `PlLd` gives none).
-    public static func parseSmart(_ key: FourCC, _ data: [UInt8]) -> (id: String, transform: PCAffine) {
+    /// The source-space box a projective placement maps onto its corners: a cylinder's control points, else the source rect.
+    public static func perspectiveFrame(_ warp: Warp?, _ w: Double, _ h: Double) -> SIMD4<Double> {
+        warp?.style == .cylinder ? placedFrame(warp, w, h) : SIMD4(0, 0, w, h)
+    }
+
+    /// Smart object identifier and transform from `SoLd`/`SoLE` (best effort; `PlLd` gives none). `cylinders: false` places
+    /// it as versions that read no Cylinder warp did.
+    public static func parseSmart(_ key: FourCC, _ data: [UInt8], cylinders: Bool = true) -> (id: String, transform: PCAffine) {
         // SoLd: 'soLD' + version(4) + versioned descriptor.
         guard key == "SoLd" || key == "SoLE", let d = parsePrefixVersioned(data, from: 8) else { return ("", .identity) }
         let id = textOf(d, "Idnt") ?? ""
@@ -606,7 +625,8 @@ public enum Blocks {
             let p = pts.compactMap { num($0) }
             let (w, h) = (num(sz["Wdth"]) ?? 0, num(sz["Hght"]) ?? 0)
             if p.count == 8, w > 0, h > 0 {
-                let f = placedFrame(parsePlacedWarp(key, data), w, h)
+                let warp = parsePlacedWarp(key, data)
+                let f = placedFrame(warp?.style == .cylinder && !cylinders ? nil : warp, w, h)
                 let (bw, bh) = (f.z - f.x, f.w - f.y)
                 let (a, b, c, dd) = ((p[2] - p[0]) / bw, (p[3] - p[1]) / bw, (p[6] - p[0]) / bh, (p[7] - p[1]) / bh)
                 affine = PCAffine(a: a, b: b, c: c, d: dd, e: p[0] - a * f.x - c * f.y, f: p[1] - b * f.x - dd * f.y)
@@ -633,7 +653,7 @@ public enum Blocks {
         let tol = 1e-6 * (1 + mag)
         let parallel = abs(q[0].x + q[2].x - q[1].x - q[3].x) <= tol && abs(q[0].y + q[2].y - q[1].y - q[3].y) <= tol
         if parallel || w <= 0 || h <= 0 { return nil }
-        return Homography.rectToQuad(SIMD4(0, 0, w, h), q)?.m
+        return Homography.rectToQuad(perspectiveFrame(parsePlacedWarp(key, data), w, h), q)?.m
     }
 
     /// `masterFXSwitch` from an `lfx2` block (defaults to true).

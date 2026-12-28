@@ -60,7 +60,7 @@ extension SmartMap {
             if let hom { return hom.apply(x, y) }
             return SIMD2(t.a * x + t.c * y + t.e, t.b * x + t.d * y + t.f)
         }
-        let f = hom != nil ? SIMD4(0, 0, w, h) : Blocks.placedFrame(s.warp, w, h)
+        let f = hom != nil ? Blocks.perspectiveFrame(s.warp, w, h) : Blocks.placedFrame(s.warp, w, h)
         var out: [Double] = []
         out.reserveCapacity(8)
         for (x, y) in [(f.x, f.y), (f.z, f.y), (f.z, f.w), (f.x, f.w)] {
@@ -106,7 +106,8 @@ extension SmartMap {
         var d = PSDDescriptor(classID: "warp")
             .with("warpStyle", enumv("warpStyle", w.style.psdName))
             .with("warpValue", .double(w.bend))
-            .with("warpPerspective", .double(w.hDistort))
+        if w.style == .cylinder { d = d.with("warpValues", .list(w.values.map { .double($0) })) }
+        d = d.with("warpPerspective", .double(w.hDistort))
             .with("warpPerspectiveOther", .double(w.vDistort))
             .with("warpRotate", enumv("Ornt", w.vertical ? "Vrtc" : "Hrzn"))
             .with("bounds", .descriptor(bounds))

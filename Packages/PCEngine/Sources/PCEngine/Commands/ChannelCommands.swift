@@ -30,7 +30,7 @@ public enum ChannelCommands: CommandModule {
                         params: #"{"source1":{"document","layer","channel","invert"},"source2":{…},"blending":"multiply|…"="multiply","opacity":0..100=100,"scale":1..2=1,"offset":-255..255=0,"mask":{…}?,"result":"newChannel|newDocument|selection"="newChannel","name":str?}"#,
                         module: m, enabled: Pre.hasDoc, run: calculations),
             CommandSpec("channel.new", "New Channel…",
-                        params: ##"{"name":str?,"fill":"black|white|selection"="black","color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"}"##,
+                        params: ##"{"name":str?,"fill":"black|white|selection"?,"color":"#rrggbb"="#ff0000","opacity":0..100=50,"indicates":"masked|selected"="masked"} (a channel stores the gray it shows: no fill is nothing selected, black under masked and white under selected; selection stores the selection the same way)"##,
                         module: m, enabled: Pre.hasDoc, run: newChannel),
             CommandSpec("channel.newSpot", "New Spot Channel…",
                         params: ##"{"name":str?,"color":"#rrggbb"="#ff0000","solidity":0..100=0,"fromSelection":bool=true}"##,
@@ -48,7 +48,7 @@ public enum ChannelCommands: CommandModule {
                         params: #"{"channel":"composite"|"red|…"|index|name|"quickMask","visible":bool?=toggle}"#,
                         module: m, enabled: Pre.hasDoc, run: setVisible),
             CommandSpec("channel.options", "Channel Options…",
-                        params: ##"{"channel":index|name|"quickMask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?}"##,
+                        params: ##"{"channel":index|name|"quickMask","name":str?,"indicates":"masked|selected|spot"?,"color":"#rrggbb"?,"opacity":0..100?,"solidity":0..100?} (switching an alpha channel between masked and selected inverts its gray, so it keeps the selection it loads)"##,
                         module: m, enabled: Pre.hasDoc, run: options),
             CommandSpec("channel.mergeSpot", "Merge Spot Channel", params: #"{"channel":index|name?=targeted or first spot}"#,
                         module: m, enabled: hasSpot, run: mergeSpot),
@@ -449,14 +449,16 @@ public enum ChannelCommands: CommandModule {
                     doc.channels.append(AlphaChannel(name: name ?? nextAlphaName(doc, "Alpha"), surface: planeSurface(selection, area, fmt)))
                     return doc.channels.count - 1
                 }
-                let old = readPlane(doc.channels[i].surface, area)
+                // Combine selection strengths; a Selected Areas channel stores them inverted.
+                let ch = doc.channels[i]
+                let old = readPlane(ch.surface, area).map(ch.selectionStrength)
                 let vals: [Float] = switch op {
                 case "add": zip(old, selection).map { max($0, $1) }
                 case "subtract": zip(old, selection).map { max($0 - $1, 0) }
                 case "intersect": zip(old, selection).map { min($0, $1) }
                 default: selection
                 }
-                doc.channels[i].surface = planeSurface(vals, area, fmt)
+                doc.channels[i].surface = planeSurface(vals.map(ch.selectionStrength), area, fmt)
                 if let n = name { doc.channels[i].name = n }
                 return i
             }
@@ -480,7 +482,11 @@ public enum ChannelCommands: CommandModule {
         }
         if p["channel"] == nil { throw bad(cmd, "missing `channel`") }
         // Composite and colour channels load their luminosity / values, as ⌘-clicking them does.
-        guard let plane = try source(s, p, cmd, gray: true).first else { throw bad(cmd, "the channel has no pixels") }
+        guard var plane = try source(s, p, cmd, gray: true).first else { throw bad(cmd, "the channel has no pixels") }
+        // A Selected Areas alpha stores the gray it shows, black where selected. The conversion is its own inverse, so it
+        // commutes with `invert`.
+        let from = s.documents[try docIndex(s, p, "document")].doc
+        if case .alpha(let i)? = parseRef(p["channel"], from), i < from.channels.count { plane = plane.map(from.channels[i].selectionStrength) }
         guard let doc = s.active?.doc else { throw EngineError.noDocument }
         let label = switch parseRef(p["channel"], doc) {
         case .transparency?: "Load Transparency"
@@ -577,8 +583,16 @@ public enum ChannelCommands: CommandModule {
         p[key]?.doubleValue.map { min(max(Float($0) / 100, 0), 1) }
     }
 
+    /// Inverts the values of a channel's plane inside `area`.
+    static func invertRegion(_ s: inout Surface, _ area: PixelRect) {
+        if area.isEmpty { return }
+        s.writeRegion(area, s.readRegion(area).map { 1 - $0 })
+        s.prune()
+    }
+
     static func newChannel(_ s: Session, _ p: JSONValue) throws -> JSONValue {
-        let fill = p["fill"]?.stringValue ?? "black"
+        // No `fill`: an empty channel, nothing selected.
+        let fill = p["fill"]?.stringValue ?? "empty"
         let name = p["name"]?.stringValue
         let indicates = indicatesParam(p["indicates"])
         let color = colorValue(p, "color")
@@ -594,6 +608,9 @@ public enum ChannelCommands: CommandModule {
             if let v = indicates { ch.indicates = v }
             if let c = color { ch.color = c }
             if let o = opacity { ch.opacity = o }
+            // The plane stores the gray it shows: under Selected Areas an unfilled channel (nothing selected) is white and
+            // a saved selection is black where selected.
+            if ch.indicates == .selectedAreas && fill != "black" && fill != "white" { invertRegion(&ch.surface, area) }
             doc.channels.append(ch)
             return doc.channels.count - 1
         }
@@ -646,6 +663,8 @@ public enum ChannelCommands: CommandModule {
         default: Channels.compositeName(mode)
         }
         ch.name = p["name"]?.stringValue ?? "\(base) copy"
+        // The Quick Mask stores selection strength; a saved Selected Areas channel the gray it shows.
+        if case .quickMask = r, ch.indicates == .selectedAreas { invertRegion(&ch.surface, area) }
         if p["invert"]?.boolValue ?? false {
             ch.surface = planeSurface(readPlane(ch.surface, area).map { 1 - $0 }, area, ch.surface.format)
         }
@@ -901,7 +920,15 @@ public enum ChannelCommands: CommandModule {
         }
         switch r {
         case .alpha(let i) where i < doc.channels.count:
-            try s.edit("Channel Options") { doc, _ in try apply(&doc.channels[i]) }
+            try s.edit("Channel Options") { doc, _ in
+                let was = doc.channels[i]
+                try apply(&doc.channels[i])
+                // The plane stores the gray it shows, so switching which areas it marks inverts it and the saved selection
+                // stays.
+                if was.spot == nil && doc.channels[i].spot == nil && doc.channels[i].indicates != was.indicates {
+                    invertRegion(&doc.channels[i].surface, doc.bounds)
+                }
+            }
         case .quickMask:
             // Quick Mask Options persist for the session; the live Quick Mask follows them.
             let cur = s.state[QuickMaskOptionsKey.self]

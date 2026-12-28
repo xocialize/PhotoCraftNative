@@ -181,7 +181,7 @@ public enum AdjustMap {
     public static func write(_ adj: Adjustment) -> RawBlocks {
         var v = BEWriter()
         switch adj {
-        case .filter:
+        case .filter, .carried:
             return []
         case .invert:
             return [("nvrt", [])]

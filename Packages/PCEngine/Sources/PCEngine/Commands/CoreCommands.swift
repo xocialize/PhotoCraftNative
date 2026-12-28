@@ -658,7 +658,10 @@ enum CoreCommands: CommandModule {
             let mode = doc.mode
             guard let l = doc.layer(id) else { throw EngineError.noLayer(id) }
             guard case .adjustment(let adj) = l.content else { throw EngineError.other("not an adjustment layer") }
-            if case .unsupported = adj { throw EngineError.other("this adjustment can't be edited (kept as imported)") }
+            switch adj {
+            case .unsupported, .carried: throw EngineError.other("this adjustment can't be edited (kept as imported)")
+            default: break
+            }
             let kind = AdjustParams.kind(of: adj)
             var new: Adjustment
             if let eyedropped {

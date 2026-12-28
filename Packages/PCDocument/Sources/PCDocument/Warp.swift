@@ -22,14 +22,17 @@ import simd
 /// names (`"arcLower"`).
 public enum WarpStyle: String, CaseIterable, Hashable, Sendable, Codable {
     case none, custom, arc, arcLower, arcUpper, arch, bulge, shellLower, shellUpper, flag, wave, fish, rise, fisheye, inflate, squeeze, twist
+    /// Edit › Transform › Warp's Cylinder (`warpCylinder`): not a bend preset, but seven numbers (`Warp.values`) that give a
+    /// mesh. See `Warp.cylinder(_:bounds:)`.
+    case cylinder
 
     /// The fifteen presets in Photoshop's menu order.
     public static let presets: [WarpStyle] = [
         .arc, .arcLower, .arcUpper, .arch, .bulge, .shellLower, .shellUpper, .flag, .wave, .fish, .rise, .fisheye, .inflate, .squeeze, .twist,
     ]
 
-    /// Every style (none, custom, presets).
-    public static var all: [WarpStyle] { allCases }
+    /// The styles every Warp menu lists (none, custom, presets). Cylinder isn't one: it needs its values, and Warp Text has none.
+    public static let all: [WarpStyle] = [.none, .custom] + presets
 
     /// PSD `warpStyle` enum value (`warpArc`, `warpCustom`, `warpNone`…).
     public var psdName: String { "warp" + rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
@@ -57,16 +60,17 @@ public enum WarpStyle: String, CaseIterable, Hashable, Sendable, Codable {
         case .inflate: "Inflate"
         case .squeeze: "Squeeze"
         case .twist: "Twist"
+        case .cylinder: "Cylinder"
         }
     }
 
     /// Parses a short id, a PSD name or a label (case-insensitive, spaces ignored).
     public static func parse(_ s: String) -> WarpStyle? {
         let k = String(s.filter { !$0.isWhitespace }).lowercased()
-        return all.first { $0.id.lowercased() == k || $0.psdName.lowercased() == k }
+        return allCases.first { $0.id.lowercased() == k || $0.psdName.lowercased() == k }
     }
 
-    public var isPreset: Bool { self != .none && self != .custom }
+    public var isPreset: Bool { self != .none && self != .custom && self != .cylinder }
 }
 
 typealias GridRow = [SIMD2<Double>]
@@ -255,7 +259,7 @@ func presetGrid(_ style: WarpStyle, _ b: Double, _ hd0: Double, _ vd0: Double, _
             g[2][1].x += a
             g[2][2].y -= a
         }
-    case .none, .custom: break
+    case .none, .custom, .cylinder: break
     }
     // Vertical distortion: the top and bottom rows scale about their end points' midpoint (by
     // 1 ∓ vd) and the middle rows follow by the blend of those two moves.
@@ -309,6 +313,62 @@ func splitCubic(_ p: [SIMD2<Double>], _ t: Double) -> [SIMD2<Double>] {
     let e = lerp(b, c, t)
     let f = lerp(d, e, t)
     return [p[0], a, d, f, e, c, p[3]]
+}
+
+/// `[uL, kx, ky, my]` for a cylinder's wrap `g` (`warpValues[6]`, clamped to 0...1): the share of the contents on the back on
+/// each side, then the front patches' inner x control point (in half axes) and their ellipse factors. Linear between rows.
+func cylinderShape(_ g: Double) -> SIMD4<Double> {
+    let n = cylinderRows.count - 1
+    let x = g.isFinite ? min(max(g, 0), 1) * Double(n) : 0
+    let i = min(Int(x), n - 1)
+    return cylinderRows[i] + (cylinderRows[i + 1] - cylinderRows[i]) * (x - Double(i))
+}
+
+/// `cylinderShape`'s rows for `g` = 0, 0.025 … 1, which photocraft measured from Photoshop's renders (#4112).
+private let cylinderRows: [SIMD4<Double>] = [
+    [0.166169, 0.655404, 0.382374, 1.003104], [0.157304, 0.650228, 0.388326, 1.002685], [0.148438, 0.645374, 0.394211, 1.007918],
+    [0.140060, 0.639652, 0.401415, 1.006938], [0.131885, 0.634064, 0.408465, 1.006069], [0.123875, 0.628845, 0.414586, 1.005743],
+    [0.116162, 0.623565, 0.421033, 1.005233], [0.108674, 0.618563, 0.426905, 1.004990], [0.101198, 0.614439, 0.431943, 1.010787],
+    [0.094322, 0.609611, 0.437749, 1.010560], [0.087757, 0.604929, 0.443406, 1.010361], [0.081514, 0.600390, 0.448907, 1.010190],
+    [0.075599, 0.596012, 0.454288, 1.010019], [0.069994, 0.591836, 0.459420, 1.009888], [0.064709, 0.587844, 0.464361, 1.009768],
+    [0.059740, 0.584026, 0.469109, 1.009669], [0.055072, 0.580427, 0.473609, 1.009588], [0.050712, 0.576990, 0.477904, 1.009528],
+    [0.046635, 0.573760, 0.481968, 1.009477], [0.042824, 0.570758, 0.485764, 1.009440], [0.039295, 0.567910, 0.489377, 1.009411],
+    [0.036023, 0.565229, 0.492800, 1.009382], [0.032681, 0.563478, 0.495519, 1.015285], [0.029877, 0.561152, 0.498513, 1.015270],
+    [0.027282, 0.559012, 0.501313, 1.015245], [0.024894, 0.557004, 0.503913, 1.015241], [0.022693, 0.555163, 0.506331, 1.015225],
+    [0.020668, 0.553463, 0.508575, 1.015213], [0.018816, 0.551877, 0.510651, 1.015217], [0.017106, 0.550434, 0.512556, 1.015214],
+    [0.015542, 0.549100, 0.514319, 1.015213], [0.014115, 0.547868, 0.515936, 1.015223], [0.012806, 0.546743, 0.517432, 1.015223],
+    [0.011600, 0.545730, 0.518775, 1.015228], [0.010506, 0.544788, 0.520034, 1.015230], [0.009510, 0.543920, 0.521179, 1.015238],
+    [0.008600, 0.543134, 0.522224, 1.015244], [0.007763, 0.542420, 0.523173, 1.015251], [0.007006, 0.541757, 0.524065, 1.015252],
+    [0.006315, 0.541164, 0.524867, 1.015252], [0.005686, 0.540608, 0.525602, 1.015261],
+]
+
+/// Photoshop's Cylinder warp as a mesh in the space of the `warp` descriptor's `bounds`, from its seven `warpValues`
+/// (photocraft `cylinder_mesh`). As for a custom warp, the box of its control points is what the placement frames. nil unless
+/// there are seven finite values with the right silhouette right of the left one.
+///
+/// - `v[0]`, `v[2]`: the left and right silhouettes; half axis `a = (v[2] − v[0]) / 2`.
+/// - `v[3]`, `v[1]`: the top and bottom edges at the silhouettes; `v[4]`, `v[5]`: the depth of those ellipses, in `a`.
+/// - `v[6]` (0...1): how far the contents wrap round. What is on the back collapses onto the silhouette.
+///
+/// Four patches across (back, front left, front right, back) and one down.
+func cylinderMesh(_ v: [Double]) -> BezierMesh? {
+    guard v.count == 7, v.allSatisfy(\.isFinite), v[2] > v[0] else { return nil }
+    let a = (v[2] - v[0]) / 2, cx = (v[0] + v[2]) / 2
+    let shape = cylinderShape(v[6])
+    let (ul, kx, ky, my) = (shape.x, shape.y, shape.z, shape.w)
+    let s = [-1, -1, -1, -1, -1, -kx, 0, kx, 1, 1, 1, 1, 1]
+    let e = [0, 0, 0, 0, ky, my, 1, my, ky, 0, 0, 0, 0]
+    var points: [SIMD2<Double>] = []
+    points.reserveCapacity(52)
+    for r in 0..<4 {
+        let t = Double(r) / 3
+        for (sk, ek) in zip(s, e) {
+            let top = v[3] + v[4] * a * ek, bottom = v[1] + v[5] * a * ek
+            points.append(SIMD2(cx + a * sk, top + (bottom - top) * t))
+        }
+    }
+    let mesh = BezierMesh(us: [0, ul, 0.5, 1 - ul, 1], vs: [0, 1], points: points)
+    return mesh.isValid ? mesh : nil
 }
 
 /// Inverse of the Bernstein interpolation matrix at t = 0, 1/3, 2/3, 1 (rows: control point,
@@ -786,8 +846,10 @@ public struct Warp: Hashable, Sendable, Codable {
     public var vertical: Bool
     /// The source box `[x0, y0, x1, y1]` the warp is defined over.
     public var bounds: SIMD4<Double>
-    /// Control mesh for `WarpStyle.custom` (output coordinates).
+    /// Control mesh for `WarpStyle.custom` and `.cylinder` (output coordinates).
     public var mesh: BezierMesh?
+    /// A cylinder's seven `warpValues` (see `cylinder(_:bounds:)`); empty for other styles.
+    public var values: [Double] = []
 
     public init(style: WarpStyle, bend: Double = 0, hDistort: Double = 0, vDistort: Double = 0, vertical: Bool = false,
                 bounds: SIMD4<Double>, mesh: BezierMesh? = nil) {
@@ -795,7 +857,19 @@ public struct Warp: Hashable, Sendable, Codable {
         self.vertical = vertical; self.bounds = bounds; self.mesh = mesh
     }
 
-    enum CodingKeys: String, CodingKey { case style, bend, hDistort, vDistort, vertical, bounds, mesh }
+    enum CodingKeys: String, CodingKey { case style, bend, hDistort, vDistort, vertical, bounds, mesh, values }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(style, forKey: .style)
+        try c.encode(bend, forKey: .bend)
+        try c.encode(hDistort, forKey: .hDistort)
+        try c.encode(vDistort, forKey: .vDistort)
+        try c.encode(vertical, forKey: .vertical)
+        try c.encode(bounds, forKey: .bounds)
+        try c.encodeIfPresent(mesh, forKey: .mesh)
+        if !values.isEmpty { try c.encode(values, forKey: .values) }
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -806,6 +880,7 @@ public struct Warp: Hashable, Sendable, Codable {
         vertical = try c.decode(.vertical, or: false)
         bounds = try c.decode(SIMD4<Double>.self, forKey: .bounds)
         mesh = try c.decodeIfPresent(BezierMesh.self, forKey: .mesh)
+        values = try c.decode(.values, or: [])
     }
 
     /// No warp over `bounds`.
@@ -821,6 +896,15 @@ public struct Warp: Hashable, Sendable, Codable {
         Warp(style: .custom, bounds: bounds, mesh: mesh)
     }
 
+    /// A horizontal Cylinder warp over `bounds` from its seven `warpValues`: left, bottom, right, top, the depth of the top and
+    /// bottom ellipses in half axes, and the wrap (0...1). nil when they don't describe one.
+    public static func cylinder(_ values: [Double], bounds: SIMD4<Double>) -> Warp? {
+        guard let mesh = cylinderMesh(values) else { return nil }
+        var w = Warp(style: .cylinder, bounds: bounds, mesh: mesh)
+        w.values = values
+        return w
+    }
+
     /// The preset prepared for this box (nil for none/custom or an all-zero warp). Resamplers
     /// should take it once rather than calling `map` per pixel.
     public var styleWarp: StyleWarp? {
@@ -831,7 +915,7 @@ public struct Warp: Hashable, Sendable, Codable {
     public var isIdentity: Bool {
         switch style {
         case .none: return true
-        case .custom:
+        case .custom, .cylinder:
             guard let m = mesh else { return true }
             let id = BezierMesh.fit({ s, t in boxPoint(s, t) }, us: m.us, vs: m.vs)
             return zip(m.points, id.points).allSatisfy { abs($0.x - $1.x) < 1e-9 && abs($0.y - $1.y) < 1e-9 }
@@ -848,7 +932,7 @@ public struct Warp: Hashable, Sendable, Codable {
     public func map(_ x: Double, _ y: Double) -> SIMD2<Double> {
         switch style {
         case .none: return SIMD2(x, y)
-        case .custom:
+        case .custom, .cylinder:
             guard let m = mesh else { return SIMD2(x, y) }
             let (w, h) = (bounds.z - bounds.x, bounds.w - bounds.y)
             if w <= 0 || h <= 0 { return SIMD2(x, y) }
@@ -859,9 +943,9 @@ public struct Warp: Hashable, Sendable, Codable {
     }
 
     /// The warp as a control mesh (a preset is its own Bezier patch split into `cols × rows`;
-    /// custom warps return their own mesh).
+    /// custom and cylinder warps return their own mesh).
     public func toMesh(cols: Int, rows: Int) -> BezierMesh {
-        if style == .custom, let m = mesh { return m }
+        if style == .custom || style == .cylinder, let m = mesh { return m }
         let (cols, rows) = (min(max(cols, 1), 64), min(max(rows, 1), 64))
         // A preset is one Bezier patch: split it exactly.
         if let sw = styleWarp {

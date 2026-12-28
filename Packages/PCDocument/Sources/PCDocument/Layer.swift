@@ -329,6 +329,12 @@ public struct Layer: Equatable, Sendable, Identifiable {
         set { setRare { $0.frame = newValue } }
     }
 
+    /// The members of this layer in its file that this version has no model for, written back by a `.pcraft` save.
+    public var carried: CarriedMembers? {
+        get { rare?.value.carried }
+        set { setRare { $0.carried = newValue } }
+    }
+
     /// What few layers have, kept out of line (photocraft boxes its frame for the same reason): a layer is copied on
     /// the stack at every level of a recursive walk over 100 nested groups, so its size is the walk's stack budget.
     /// nil when every member is nil, so equal layers compare equal.
@@ -339,6 +345,7 @@ public struct Layer: Equatable, Sendable, Identifiable {
         var linkGroup: UInt64?
         var xmp: String?
         var frame: Frame?
+        var carried: CarriedMembers?
     }
 
     private mutating func setRare(_ body: (inout Rare) -> Void) {

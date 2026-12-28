@@ -230,6 +230,9 @@ public enum Adjustment: Hashable, Sendable, Codable {
     case filter(FilterAdjustment)
     /// A PSD adjustment we can't evaluate yet; preserved raw for round-trip.
     case unsupported(psdKey: String, raw: [UInt8])
+    /// A layer of a kind this version has no model for, from a newer photocraft: kept as the file wrote it, drawn as
+    /// no change.
+    case carried(CarriedAdjustment)
 
     public struct BrightnessContrast: Hashable, Sendable, Codable {
         /// Photoshop 27's Brightness/Contrast algorithms (the PSD descriptor's `brightnessMode`).
@@ -599,6 +602,7 @@ public enum Adjustment: Hashable, Sendable, Codable {
         case .selectiveColor: "Selective Color"
         case .filter(let f): f.label
         case .unsupported: "Adjustment"
+        case .carried(let c): c.label
         }
     }
 
@@ -668,6 +672,14 @@ public enum Adjustment: Hashable, Sendable, Codable {
         case .selectiveColor(let p): try Tagged.variant("SelectiveColor", p, to: encoder)
         case .filter(let p): try Tagged.variant("Filter", p, to: encoder)
         case .unsupported(let key, let raw): try Tagged.variant("Unsupported", UnsupportedPayload(psdKey: key, raw: raw), to: encoder)
+        // For readers of the model as JSON; PCFormat writes the file's own text instead.
+        case .carried(let c): try JSONDecoder().decode(JSONValue.self, from: Data(c.json)).encode(to: encoder)
         }
     }
+
+    /// The tags `init(from:)` reads. An adjustment under any other is a kind this version doesn't know.
+    public static let tags: Set<String> = [
+        "BrightnessContrast", "Levels", "Curves", "Exposure", "Vibrance", "HueSaturation", "ColorBalance", "BlackWhite", "PhotoFilter",
+        "ChannelMixer", "ColorLookup", "Invert", "Posterize", "Threshold", "GradientMap", "SelectiveColor", "Filter", "Unsupported",
+    ]
 }

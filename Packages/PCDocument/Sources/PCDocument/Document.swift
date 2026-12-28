@@ -112,11 +112,16 @@ public struct AlphaChannel: Equatable, Sendable {
         indicates = .maskedAreas
     }
 
-    /// Overlay coverage (0...1, before opacity) for channel value `v`: spot channels show ink where
-    /// the channel is white, alpha channels follow `ColorIndicates`.
+    /// Overlay coverage (0...1, before opacity) of the Quick Mask, which stores selection strength: the colour follows
+    /// `ColorIndicates`. (A saved channel stores the gray it shows: its colour covers `1 - v` on either option.) Spot
+    /// channels show ink where the channel is white.
     public func overlayCoverage(_ v: Float) -> Float {
         spot != nil || indicates == .selectedAreas ? v : 1 - v
     }
+
+    /// Selection strength (1 = selected) of value `v` of a saved alpha channel: black is selected under Selected Areas.
+    /// Its own inverse, so it also turns a strength into the stored gray.
+    public func selectionStrength(_ v: Float) -> Float { spot == nil && indicates == .selectedAreas ? 1 - v : v }
 }
 
 /// A free-form text entry (PNG tEXt/zTXt/iTXt, TIFF ASCII tags).
@@ -277,6 +282,13 @@ public struct Document: Equatable, Sendable {
         set { colorIndicesBox = newValue.map { .value($0) } }
     }
     private var colorIndicesBox: Indirect<ColorIndices>?
+    /// The members of the document in its file, outside its layers, that this version has no model for, written back by
+    /// a `.pcraft` save.
+    public var carried: CarriedMembers? {
+        get { carriedBox?.value }
+        set { carriedBox = newValue.map { .value($0) } }
+    }
+    private var carriedBox: Indirect<CarriedMembers>?
 
     /// A layer's pixels as indices into the colour table: `pixels` is the layer's surface when they were recorded.
     public struct ColorIndices: Equatable, Sendable {

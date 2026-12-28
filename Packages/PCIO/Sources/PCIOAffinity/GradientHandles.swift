@@ -26,7 +26,7 @@ enum GradientHandles {
         var len = hypotf(dx, dy)
         let angle = len > 1e-4 ? atan2f(-dy, dx) * degreesPerRadian : fallbackAngle
         len = Float.maximum(len, minLen)
-        let c = style == .linear ? SIMD2((from.x + to.x) / 2, (from.y + to.y) / 2) : from
+        let c = style.unburst == .linear ? SIMD2((from.x + to.x) / 2, (from.y + to.y) / 2) : from
         let (w, h) = frameDims(frame)
         let offset = SIMD2((c.x - Float(frame.x0) - w / 2) / w, (c.y - Float(frame.y0) - h / 2) / h)
         let scale = len / unitReach(style, angle, frame)
@@ -41,7 +41,7 @@ enum GradientHandles {
         let dir = SIMD2(cosf(r), -sinf(r))
         let reach = unitReach(style, angle, frame) * Float.maximum(scale, 1e-3)
         switch style {
-        case .linear:
+        case .linear, .shapeBurst:
             let h = reach / 2
             return (c - dir * h, c + dir * h)
         default:
@@ -65,7 +65,7 @@ enum GradientHandles {
         let (w, h) = frameDims(frame)
         let (chord, len) = gradientUnits(angle, w, h)
         switch style {
-        case .linear: return chord
+        case .linear, .shapeBurst: return chord
         case .reflected: return chord / 2
         case .radial, .angle, .diamond: return len / 2
         }

@@ -33,6 +33,21 @@ public enum LayerStyleCommands: CommandModule {
         }
     }
 
+    /// A stroke's gradient style: the overlay's five and Shape Burst. nil for any other name.
+    static func strokeStyle(_ s: String) -> GradientStyle? {
+        switch s.lowercased() {
+        case "linear": .linear
+        case "shapeburst": .shapeBurst
+        case let k: gradientStyle(k) == .linear ? nil : gradientStyle(k)
+        }
+    }
+
+    /// Refuses a stroke whose `style` names no gradient style (photocraft #14999), before anything changes.
+    static func checkStroke(_ cmd: String, _ kind: String, _ p: JSONValue) throws {
+        guard kind == "stroke", let s = p["style"]?.stringValue, strokeStyle(s) == nil else { return }
+        throw EngineError.bad(cmd, "unknown stroke gradient style \"\(s)\" (linear, radial, angle, reflected, diamond or shapeburst)")
+    }
+
     static func f(_ p: JSONValue, _ k: String, _ d: Float) -> Float { p[k]?.doubleValue.map { Float($0) } ?? d }
     static func b(_ p: JSONValue, _ k: String, _ d: Bool) -> Bool { p[k]?.boolValue ?? d }
     static func fOf(_ p: JSONValue, _ k: String) -> Float? { p[k]?.doubleValue.map { Float($0) } }
@@ -369,7 +384,9 @@ public enum LayerStyleCommands: CommandModule {
                 }
             }
             if p["from"] != nil {
-                s.paint = .gradient(gradient(p))
+                var g = gradient(p)
+                if let style = p["style"]?.stringValue.flatMap(strokeStyle) { g.style = style }
+                s.paint = .gradient(g)
             } else if let c = colorOf(p, "color") {
                 s.paint = .color(c)
             }
@@ -512,6 +529,7 @@ public enum LayerStyleCommands: CommandModule {
             case .object(let o)?: params = .object(o)
             default: throw EngineError.bad(cmd, "`params` must be an object")
             }
+            try checkStroke(cmd, kind, params)
             var fx: Effect
             if let snapshot = e["fx"] {
                 do { fx = try snapshot.decode(as: Effect.self) } catch { throw EngineError.bad(cmd, "bad effect snapshot: \(error)") }
@@ -542,6 +560,7 @@ public enum LayerStyleCommands: CommandModule {
     }
 
     static func setEffect(_ s: Session, _ p: JSONValue, _ kind: String) throws -> JSONValue {
+        try checkStroke("layer.layerStyle.\(kind)", kind, p)
         guard let built = effectFromParams(kind, p) else { throw EngineError.other("unknown effect \(kind)") }
         let (fx0, pattern) = try PatternCommands.resolveEffect(s, built)
         let label = "Layer Style: \(fx0.label)"
@@ -669,7 +688,7 @@ public enum LayerStyleCommands: CommandModule {
             styleCommand("innerGlow", "Inner Glow…",
                          ##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##),
             styleCommand("stroke", "Stroke…",
-                         ##"{"size":px=3,"position":"outside|inside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","style":str,"angle":deg,"opacity":0..100,"blend":str,"add":bool}"##),
+                         ##"{"size":px=3,"position":"outside|inside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"opacity":0..100,"blend":str,"add":bool}"##),
             styleCommand("colorOverlay", "Color Overlay…", ##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
             styleCommand("gradientOverlay", "Gradient Overlay…",
                          ##"{"from":"#rrggbb","to":"#rrggbb","style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"reverse":bool,"opacity":0..100,"blend":str,"add":bool}"##),

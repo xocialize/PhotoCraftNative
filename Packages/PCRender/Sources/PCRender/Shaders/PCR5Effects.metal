@@ -23,12 +23,29 @@ inline float pcr_map(constant PCROp& op, texture2d<float, access::read> map, int
     return pcr_inside(q, op.mapSize) ? map.read(uint2(q)).r : outside;
 }
 
-/// The effect paint colour at document pixel `d`: aux.y = 0 colour, 1 gradient, 2 pattern.
-inline float4 pcr_fx_color(constant PCROp& op, device const float4* stops, texture2d<float, access::read> pat, int2 d) {
+constant float PCR_BURST_RUN[20] = { 0, 2, 6, 16, 27, 39, 53, 66, 79, 93, 106, 121, 136, 152, 168, 184, 200, 215, 230, 243 };
+constant float PCR_BURST_CENTER[10] = { 0, 1, 5, 14, 24, 36, 48, 60, 74, 86 };
+
+/// `GradientMath.shapeBurstT`.
+inline float pcr_burst_t(float e, float width, bool center) {
+    float at = clamp(e / max(width, 1e-3f) * 20.0f, 0.0f, 1.0e6f) - 0.5f;
+    if (at <= 0.0f) return 0.0f;
+    int i = min(int(at), center ? 8 : 18);
+    float a = center ? PCR_BURST_CENTER[i] : PCR_BURST_RUN[i], b = center ? PCR_BURST_CENTER[i + 1] : PCR_BURST_RUN[i + 1];
+    return clamp((a + (b - a) * (at - float(i))) / 255.0f, 0.0f, 1.0f);
+}
+
+/// The effect paint colour at document pixel `d`: aux.y = 0 colour, 1 gradient, 2 pattern, 4 a Shape Burst stroke `e` px
+/// from its border (p6.z its width, p6.w 1 for a Center stroke).
+inline float4 pcr_fx_color(constant PCROp& op, device const float4* stops, texture2d<float, access::read> pat, int2 d, float e) {
     int kind = op.aux.y;
     float px = float(d.x) + 0.5f, py = float(d.y) + 0.5f;
     if (kind == 1) return pcr_effect_ramp(stops, int(op.p[6].x), int(op.p[6].y), pcr_gradient_t(op.p[0], op.p[1], op.p[2].xy, px, py));
     if (kind == 2) return pcr_pattern(pat, op.p[4], op.p[5], px, py);
+    if (kind == 4) {
+        float t = pcr_burst_t(e, op.p[6].z, op.p[6].w > 0.0f);
+        return pcr_effect_ramp(stops, int(op.p[6].x), int(op.p[6].y), op.p[0].z > 0.0f ? 1.0f - t : t);
+    }
     return op.color;
 }
 
@@ -87,11 +104,12 @@ kernel void pcr_fx_paint(constant PCROp& op [[buffer(0)]], device const float4* 
     float4 dst = target.read(t);
     float a = shape.read(t).r;
     bool inside = a > PCR_INSIDE_EPS;
-    float m;
+    float m, e = 0.0f;
     switch (op.aux.x) {
         case 1: m = inside ? 1.0f : 0.0f; break;
         case 2: { float mm = pcr_map(op, map, d, op.p[3].w); m = inside ? min(mm / a, 1.0f) : 0.0f; break; }
-        case 3: { float dv = pcr_map(op, map, d, 0.0f); m = inside ? clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f) : 0.0f; break; }
+        case 3: { float dv = pcr_map(op, map, d, 0.0f); m = inside ? clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f) : 0.0f;
+                  e = op.p[6].w > 0.0f ? op.p[3].y - dv : dv; break; }
         default: m = pcr_map(op, map, d, op.p[3].w); break;
     }
     if ((op.flags & PCR_FX_KNOCK) != 0u) {
@@ -110,7 +128,7 @@ kernel void pcr_fx_paint(constant PCROp& op [[buffer(0)]], device const float4* 
     }
     float k = m * op.opacity;
     if (k <= 0.0f) { out.write(dst, t); return; }
-    float4 c = pcr_fx_color(op, stops, pat, d);
+    float4 c = pcr_fx_color(op, stops, pat, d, e);
     out.write(pcr_composite(op.mode, dst, float4(c.rgb, c.a * k), 1.0f, lab, hdr), t);
 }
 
@@ -190,7 +208,7 @@ kernel void pcr_fx_stroke_acc(constant PCROp& op [[buffer(0)]], device const flo
     if (share > 0.0f) {
         float4 b = base.read(t);
         if ((op.flags & PCR_FX_NOPAINT) == 0u) {
-            float4 c = pcr_fx_color(op, stops, pat, d);
+            float4 c = pcr_fx_color(op, stops, pat, d, op.p[3].y - dv);
             b = pcr_composite(op.mode, b, c, 1.0f, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
         }
         acc += share * pcr_premul(b);

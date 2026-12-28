@@ -322,6 +322,85 @@ import Testing
         #expect(try encodeJSON(WarpStyle.shellUpper) == #""shellUpper""#)
     }
 
+    // MARK: Cylinder (#4112)
+
+    /// A cylinder over a 1000 × 1000 source: silhouettes at x 100 and 900, edges at y 200 (top) and 800 (bottom), ellipses
+    /// 0.3 deep, half wrapped round.
+    static let cylinderValues: [Double] = [100, 800, 900, 200, 0.3, 0.3, 0.5]
+    static let cylinderBounds = SIMD4<Double>(0, 0, 1000, 1000)
+
+    @Test func cylinderIsReadAndNamedButNotABendPreset() {
+        for s in ["cylinder", "warpCylinder", "Cylinder"] { #expect(WarpStyle.parse(s) == .cylinder, "\(s)") }
+        #expect(WarpStyle.cylinder.psdName == "warpCylinder" && WarpStyle.cylinder.id == "cylinder")
+        #expect(!WarpStyle.cylinder.isPreset)
+        #expect(!WarpStyle.all.contains(.cylinder), "the Warp menus list what they can edit")
+        #expect(WarpStyle.all.count(where: \.isPreset) == 15)
+    }
+
+    @Test func valuesThatDescribeNoCylinderAreRefused() {
+        let v = Self.cylinderValues
+        #expect(cylinderMesh(Array(v.prefix(6))) == nil && cylinderMesh(v + [0]) == nil)
+        for i in 0..<7 {
+            for bad in [Double.nan, .infinity] {
+                var w = v
+                w[i] = bad
+                #expect(cylinderMesh(w) == nil, "value \(i) = \(bad)")
+            }
+        }
+        for right in [100.0, 50] {
+            var w = v
+            w[2] = right
+            #expect(Warp.cylinder(w, bounds: Self.cylinderBounds) == nil, "right silhouette at \(right)")
+        }
+    }
+
+    @Test func cylinderWrapsTheContentsBetweenItsSilhouettes() throws {
+        let w = try #require(Warp.cylinder(Self.cylinderValues, bounds: Self.cylinderBounds))
+        #expect(w.style == .cylinder && w.values == Self.cylinderValues && !w.isIdentity)
+        let m = try #require(w.mesh)
+        #expect(m.nx == 13 && m.ny == 4)
+        let ul = cylinderShape(0.5).x
+        #expect(abs(m.us[1] - ul) < 1e-12 && abs(m.us[3] - (1 - ul)) < 1e-12)
+        // The middle of the contents is at the front: centred, on the ellipses' near side.
+        #expect(close(w.map(500, 0), SIMD2(500, 200 + 0.3 * 400), 1e-9))
+        #expect(close(w.map(500, 1000), SIMD2(500, 800 + 0.3 * 400), 1e-9))
+        // What wraps round the back lies on the silhouettes, at the edges' ends.
+        for x in [0, ul * 500, ul * 1000] {
+            #expect(close(w.map(x, 0), SIMD2(100, 200), 1e-9), "\(x)")
+            #expect(close(w.map(1000 - x, 1000), SIMD2(900, 800), 1e-9), "\(x)")
+        }
+        // Across the front x only grows, and the two halves mirror each other.
+        var last = -Double.infinity
+        for i in 0...200 {
+            let x = 1000 * (ul + (1 - 2 * ul) * Double(i) / 200)
+            let p = w.map(x, 400), q = w.map(1000 - x, 400)
+            #expect(p.x >= last - 1e-9, "x \(x)")
+            last = p.x
+            #expect(close(SIMD2(p.x - 500, p.y), SIMD2(500 - q.x, q.y), 1e-9), "x \(x)")
+        }
+        // Every point stays inside the control-point box the placement frames, whose bottom is the lower ellipse's deepest
+        // control point.
+        let cb = m.controlBounds, ob = w.outputBounds
+        #expect(ob.x >= cb.x - 1e-9 && ob.y >= cb.y - 1e-9 && ob.z <= cb.z + 1e-9 && ob.w <= cb.w + 1e-9)
+        #expect(abs(cb.x - 100) < 1e-9 && abs(cb.z - 900) < 1e-9)
+        #expect(abs(cb.w - (800 + 0.3 * 400 * cylinderShape(0.5).w)) < 1e-9)
+        #expect(w.toMesh(cols: 4, rows: 4) == m, "a cylinder is its own mesh")
+        // Its values are saved with it, and only with it.
+        #expect(try JSONDecoder().decode(Warp.self, from: JSONEncoder().encode(w)) == w)
+        #expect(try !encodeJSON(Warp.preset(.arc, bend: 10, bounds: b)).contains("values"))
+    }
+
+    @Test func cylinderShapeFollowsTheMeasuredRows() {
+        let first = cylinderShape(0), end = cylinderShape(1)
+        #expect(first == SIMD4(0.166169, 0.655404, 0.382374, 1.003104) && end == SIMD4(0.005686, 0.540608, 0.525602, 1.015261))
+        #expect(cylinderShape(-3) == first && cylinderShape(7) == end && cylinderShape(.nan) == first)
+        let mid = (first + cylinderShape(0.025)) / 2, got = cylinderShape(0.0125)
+        for k in 0..<4 { #expect(abs(got[k] - mid[k]) < 1e-12) }
+        // The more it wraps, the less of the contents is on the back.
+        let backs = (0...40).map { cylinderShape(Double($0) / 40).x }
+        #expect(zip(backs, backs.dropFirst()).allSatisfy { $1 < $0 })
+    }
+
     @Test func presetsAtBendZeroAreIdentity() {
         for s in WarpStyle.presets {
             let w = Warp.preset(s, bend: 0, bounds: b)

@@ -507,6 +507,8 @@ extension CellRun {
     enum FxPaintSource {
         case color(SIMD3<Float>)
         case gradient(StyleGradient, frame: PixelRect)
+        /// A Shape Burst stroke's gradient, placed by the stroke's distance field.
+        case burst(StyleGradient, width: Float, center: Bool)
         case glowGradient(StyleGradient, gain: Float)
         case pattern(PatternTile, PatternPlacement)
         case none
@@ -520,6 +522,11 @@ extension CellRun {
             guard let tile = source.pattern(id: pr.id, name: pr.name), tile.isPaintable else { return .none }
             return .pattern(tile, PatternPlacement(anchor: anchor, link: true, phase: .zero, scale: pr.scale, angle: 0))
         }
+    }
+
+    func strokeSource(_ st: StrokeFx, frame: PixelRect, anchor: SIMD2<Double>) -> FxPaintSource {
+        if let g = st.burst { return .burst(g, width: st.size, center: st.position == .center) }
+        return paintSource(st.paint, frame: frame, anchor: anchor)
     }
 
     /// Sets the paint fields of `op` (aux.y, colour, gradient geometry / stops, pattern) and returns
@@ -537,6 +544,12 @@ extension CellRun {
             op.p2 = SIMD4(offset.x, offset.y, 0, 0)
             let packed = GradientMath.EffectRamp(g).packed
             op.p6 = SIMD4(Float(packed.color.count), Float(packed.opacity.count), 0, 0)
+            return (k.buffer(packed.color + packed.opacity), nil)
+        case let .burst(g, width, center):
+            op.aux.y = 4
+            op.p0.z = g.reverse ? 1 : 0
+            let packed = GradientMath.EffectRamp(g).packed
+            op.p6 = SIMD4(Float(packed.color.count), Float(packed.opacity.count), width, center ? 1 : 0)
             return (k.buffer(packed.color + packed.opacity), nil)
         case let .glowGradient(g, gain):
             op.aux.y = 3
@@ -737,7 +750,7 @@ extension CellRun {
         for st in strokes.reversed() {
             let inW = EffectMath.strokeWidths(st).inner
             guard inW > 0, let din = maps.din else { continue }
-            l = try paint(l, shape: shape, cov: .insideStroke(din, width: inW), src: paintSource(st.paint, frame: frame(st), anchor: anchor),
+            l = try paint(l, shape: shape, cov: .insideStroke(din, width: inW), src: strokeSource(st, frame: frame(st), anchor: anchor),
                           blend: st.common.blend, opacity: st.common.opacity, knock: nil, clip: clip, region: region)
         }
         for (i, e) in rev {
@@ -766,7 +779,7 @@ extension CellRun {
                 if spec.vectorShape { o.flags |= PCROp.fxVector }
                 if split { o.flags |= PCROp.fxSplit }
                 if n == 0 { o.flags |= PCROp.fxFirst }
-                let src = paintSource(st.paint, frame: frame(st), anchor: anchor)
+                let src = strokeSource(st, frame: frame(st), anchor: anchor)
                 if case .none = src { o.flags |= PCROp.fxNoPaint }
                 let (buf, pat) = try setPaint(src, &o)
                 let accOut = fresh(), coverOut = fresh(.r32Float)

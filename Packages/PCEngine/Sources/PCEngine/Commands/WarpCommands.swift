@@ -85,8 +85,22 @@ enum WarpCommands: CommandModule {
     static func smartWarpDocSpace(_ l: Layer) -> Warp? {
         guard case .smart(let sm) = l.content, let w = sm.warp else { return nil }
         let t = TransformCommands.placement(sm)
-        let mesh = w.toMesh(cols: 1, rows: 1).mapPoints { homApply(t, $0) }
-        return Warp.custom(mesh, bounds: bbox(corners(w.bounds).map { homApply(t, $0) }))
+        return mapped(w, t, bbox(corners(w.bounds).map { homApply(t, $0) }))
+    }
+
+    /// A warp with a mesh carried through `h`, `b` being its box's image. Where `h` only scales and moves, a cylinder stays one
+    /// (the ellipses' depth is in half axes, so it follows the change of aspect); otherwise the mesh is the only way to carry it
+    /// (photocraft `cylinder_through`).
+    static func mapped(_ w: Warp, _ h: Homography, _ b: SIMD4<Double>) -> Warp {
+        let m = h.m, v = w.values
+        if w.style == .cylinder, v.count == 7, m[8] != 0, m[1] == 0, m[3] == 0, m[6] == 0, m[7] == 0 {
+            let (sx, sy, dx, dy) = (m[0] / m[8], m[4] / m[8], m[2] / m[8], m[5] / m[8])
+            if sx > 0, sy > 0,
+               let c = Warp.cylinder([sx * v[0] + dx, sy * v[1] + dy, sx * v[2] + dx, sy * v[3] + dy, v[4] * sy / sx, v[5] * sy / sx, v[6]], bounds: b) {
+                return c
+            }
+        }
+        return Warp.custom(w.toMesh(cols: 1, rows: 1).mapPoints { homApply(h, $0) }, bounds: b)
     }
 
     /// Parses the warp params (photocraft `warp_from_params`; the shared parser lives with the
@@ -121,8 +135,8 @@ enum WarpCommands: CommandModule {
                 switch w.style {
                 case .none:
                     srcWarp = nil
-                case .custom:
-                    srcWarp = Warp.custom(w.toMesh(cols: 1, rows: 1).mapPoints { homApply(inv, $0) }, bounds: sb)
+                case .custom, .cylinder:
+                    srcWarp = mapped(w, inv, sb)
                 default:
                     var c = w
                     c.bounds = sb
@@ -207,6 +221,8 @@ enum WarpCommands: CommandModule {
             return nil
         case .custom:
             throw bad(cmd, "type can only take a warp style (arc, flag, …); a custom mesh needs rasterized type")
+        case .cylinder:
+            throw bad(cmd, "type can only take a warp style (arc, flag, …); a cylinder needs rasterized type")
         default:
             return TextWarp(style: w.style.psdName, value: clamp(w.bend), horizontalDistortion: clamp(w.hDistort),
                             verticalDistortion: clamp(w.vDistort), horizontal: !w.vertical)
@@ -438,7 +454,7 @@ enum WarpCommands: CommandModule {
 
     // MARK: Registry
 
-    static let warpParams = #"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest"} — on a type layer a style (or none) sets its Warp Text and the type stays editable"#
+    static let warpParams = #"{"layer":id?,"rect":[x0,y0,x1,y1]? (warp box; default = layer content ∩ selection),"style":"custom|none|arc|arcLower|arcUpper|arch|bulge|shellLower|shellUpper|flag|wave|fish|rise|fisheye|inflate|squeeze|twist|cylinder","bend":%=50,"hDistort":%,"vDistort":%,"vertical":bool,"mesh":{"us":[0,…,1],"vs":[0,…,1],"points":[[x,y]…]} ((3c+1)×(3r+1) control points, row-major, document px),"values":[left,bottom,right,top,topDepth,bottomDepth,wrap]? (cylinder: silhouettes and edges in document px, the ellipses' depths in half-axis units, wrap 0..1; horizontal only),"grid":[cols,rows]?,"warp":{full warp object}?,"interpolation":"bicubic|bilinear|nearest"} — on a type layer a style (or none) sets its Warp Text and the type stays editable"#
     static let splitParams = #"{"warp":{…}? (the warp being edited; returned split),"rect":[x0,y0,x1,y1]?,"at":[x,y]? (document point; default = middle of the patch)} — without `warp`, edits the active smart object's warp. A 1×1 custom mesh is divided at the thirds first (the guides drawn on the default grid), so splitWarpCrosswise on an identity custom warp returns a 4×4 mesh (knots at 0, 1/3, 1/2, 2/3 and 1), not a 2×2. A preset is fitted as one patch and split without that step."#
     static let gridParams = #"{"warp":{…}? (the warp being edited; returned with the new mesh),"rect":[x0,y0,x1,y1]?,"size":n|"default"|"3"|"4"|"5" (square patches, 1..=64; 1 and "default" are the single-patch grid)} — without `warp`/`style`/`mesh`, edits the active smart object's warp. The surface is kept and the new lines are real splits at i/n."#
 

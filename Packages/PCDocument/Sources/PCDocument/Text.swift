@@ -101,6 +101,9 @@ public struct CharStyle: Hashable, Sendable, Codable {
     /// Vertical type: roman text runs rotated along the column (photocraft `rotate_roman`). Kept through a load and
     /// save; not laid out natively.
     public var rotateRoman = false
+    /// Attributes from a photocraft file that this version doesn't know (`digits`), by name: they go where the style
+    /// goes and are written back, but change nothing drawn here.
+    public var carried: [String: JSONValue] = [:]
 
     public init() {}
 
@@ -108,7 +111,7 @@ public struct CharStyle: Hashable, Sendable, Codable {
         self.fontFamily = fontFamily; self.sizePt = sizePt; self.color = color
     }
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case fontFamily = "font_family", fontStyle = "font_style", postscriptName = "postscript_name", weight, italic
         case sizePt = "size_pt", color, tracking, leadingPt = "leading_pt", baselineShiftPt = "baseline_shift_pt"
         case horizontalScale = "horizontal_scale", verticalScale = "vertical_scale", underline, strikethrough
@@ -147,6 +150,7 @@ public struct CharStyle: Hashable, Sendable, Codable {
         variations = try c.decode(.variations, or: d.variations)
         language = try c.decodeIfPresent(String.self, forKey: .language)
         styleSheet = try c.decodeIfPresent(UInt32.self, forKey: .styleSheet)
+        carried = try decoder.members(besides: CodingKeys.self)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -179,6 +183,7 @@ public struct CharStyle: Hashable, Sendable, Codable {
         // photocraft writes these two always; left out at their defaults, so a style from before them is unchanged.
         if baseline != .normal { try c.encode(baseline, forKey: .baseline) }
         if rotateRoman { try c.encode(true, forKey: .rotateRoman) }
+        try encoder.encodeMembers(carried)
     }
 }
 
@@ -249,12 +254,15 @@ public struct ParagraphStyle: Hashable, Sendable, Codable {
     public var hyphenate = false
     /// Applied paragraph style (id in `TextStyles`); nil = Basic Paragraph.
     public var styleSheet: UInt32?
+    /// Attributes from a photocraft file that this version doesn't know (lists, hyphenation limits, justification), by
+    /// name: they go where the style goes and are written back, but change nothing drawn here.
+    public var carried: [String: JSONValue] = [:]
 
     public init() {}
 
     public init(align: TextAlign) { self.align = align }
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case align, firstLineIndentPt = "first_line_indent_pt", startIndentPt = "start_indent_pt", endIndentPt = "end_indent_pt"
         case spaceBeforePt = "space_before_pt", spaceAfterPt = "space_after_pt", autoLeading = "auto_leading", direction, hyphenate
         case styleSheet = "style_sheet"
@@ -273,6 +281,22 @@ public struct ParagraphStyle: Hashable, Sendable, Codable {
         direction = try c.decode(.direction, or: d.direction)
         hyphenate = try c.decode(.hyphenate, or: d.hyphenate)
         styleSheet = try c.decodeIfPresent(UInt32.self, forKey: .styleSheet)
+        carried = try decoder.members(besides: CodingKeys.self)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(align, forKey: .align)
+        try c.encode(firstLineIndentPt, forKey: .firstLineIndentPt)
+        try c.encode(startIndentPt, forKey: .startIndentPt)
+        try c.encode(endIndentPt, forKey: .endIndentPt)
+        try c.encode(spaceBeforePt, forKey: .spaceBeforePt)
+        try c.encode(spaceAfterPt, forKey: .spaceAfterPt)
+        try c.encode(autoLeading, forKey: .autoLeading)
+        try c.encode(direction, forKey: .direction)
+        try c.encode(hyphenate, forKey: .hyphenate)
+        try c.encodeIfPresent(styleSheet, forKey: .styleSheet)
+        try encoder.encodeMembers(carried)
     }
 }
 

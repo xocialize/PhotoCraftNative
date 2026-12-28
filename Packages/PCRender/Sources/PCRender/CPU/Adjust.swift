@@ -1440,7 +1440,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
                     return o
                 }
             }
-        case .colorLookup, .unsupported:
+        case .colorLookup, .unsupported, .carried:
             break
         case .filter:
             // Planned as `.filter` / `.backdropFilter` ops (Filters.swift), never `.adjust`.

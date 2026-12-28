@@ -62,6 +62,7 @@ public enum ShapePaint: Sendable {
     /// (photocraft `gradient_layout`).
     static func layout(_ style: GradientStyle, _ angle: Float, _ scale: Float, _ offset: SIMD2<Float>, _ frame: SIMD4<Double>)
         -> (angle: Float, scale: Float, offset: SIMD2<Float>) {
+        let style = style.unburst
         let unchanged = (angle: angle, scale: scale, offset: offset)
         guard style == .linear || style == .reflected, angle.isFinite, scale.isFinite, offset.x.isFinite, offset.y.isFinite else { return unchanged }
         let w = max(frame.z - frame.x, 1), h = max(frame.w - frame.y, 1)
@@ -98,7 +99,7 @@ public enum ShapePaint: Sendable {
         let corner = 0.5 * (c - s)
         var t: Double
         switch style {
-        case .linear: t = (along - corner) / chord + 0.5
+        case .linear, .shapeBurst: t = (along - corner) / chord + 0.5
         case .reflected: t = abs((along - corner) / (chord / 2))
         case .radial: t = (dx * dx + dy * dy).squareRoot() / (len / 2)
         case .diamond: t = (abs(along) + abs(across)) / (len / 2)

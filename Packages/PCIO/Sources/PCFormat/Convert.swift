@@ -12,6 +12,8 @@ protocol FormatSink: AnyObject {
     /// Registers a tile, returning its hash.
     func tile(_ format: PixelFormat, _ tile: Tile) -> Hash
     func blob(_ data: [UInt8]) -> Hash
+    /// Registers what carried JSON refers to by name.
+    func carry(_ objects: [CarriedObject])
 }
 
 /// Where a load gets tiles and blobs.
@@ -19,6 +21,9 @@ protocol FormatFetch: AnyObject {
     /// Canonical (little-endian) tile bytes of the given expected length.
     func tile(_ hash: String, _ len: Int) throws(FormatError) -> [UInt8]
     func blob(_ hash: String) throws(FormatError) -> [UInt8]
+    /// The stored bytes of an object that carried JSON refers to. A blob that isn't in the bundle is nil: the text that
+    /// read as its name was something else.
+    func object(isTile: Bool, _ hash: String) throws(FormatError) -> [UInt8]?
 }
 
 enum Convert {
@@ -157,6 +162,7 @@ enum Convert {
             gm.frameStroke = g.frameStroke
             content = .group(gm)
         case .adjustment(let a):
+            if case .carried(let c) = a { sink.carry(c.objects) }
             content = .adjustment(a)
         case .fill(let f):
             content = .fill(f)
@@ -202,12 +208,29 @@ enum Convert {
             excludedChannels: l.excludedChannels, blendIf: l.blendIf, advanced: l.advanced, video: l.video.map { videoM($0, sink) })
         lm.xmp = l.xmp
         lm.frame = l.frame
+        if let c = l.carried {
+            sink.carry(c.objects)
+            lm.carried = c.json
+        }
         return lm
     }
 
-    static func channelM(_ c: AlphaChannel, _ sink: FormatSink) -> ChannelM {
-        ChannelM(name: c.name, surface: surfaceM(c.surface, sink), spot: c.spot.map { ManifestPair($0.color, $0.solidity) }, color: c.color,
-                 opacity: c.opacity, indicates: c.indicates)
+    /// `shownGray`: a saved channel (the gray it shows); the Quick Mask stores selection strength.
+    static func channelM(_ c: AlphaChannel, _ sink: FormatSink, shownGray: Bool) -> ChannelM {
+        var m = ChannelM(name: c.name, surface: surfaceM(c.surface, sink), spot: c.spot.map { ManifestPair($0.color, $0.solidity) }, color: c.color,
+                         opacity: c.opacity, indicates: c.indicates)
+        m.shownGray = shownGray
+        return m
+    }
+
+    /// A Selected Areas alpha saved before the marker holds selection strength; the plane now stores the gray it shows,
+    /// so invert it to keep the selection it loads. Only the default pixel and the stored tiles change: empty canvas stays
+    /// unallocated, and tiles past the canvas keep their meaning too.
+    static func shownGrayFromLegacy(_ c: inout AlphaChannel) {
+        guard c.spot == nil, c.indicates == .selectedAreas else { return }
+        var out = Surface(format: c.surface.format, defaultPixel: c.surface.defaultPixelValue.map { 1 - $0 })
+        for t in c.surface.tileCoords { out.writeRegion(t.rect, c.surface.readRegion(t.rect).map { 1 - $0 }) }
+        c.surface = out
     }
 
     static func compM(_ c: LayerComp, _ sink: FormatSink) -> LayerCompM {
@@ -222,7 +245,7 @@ enum Convert {
     static func docM(_ d: Document, _ sink: FormatSink) -> DocM {
         var m = DocM(
             id: d.id.rawValue, name: d.name, size: d.size, resolutionDpi: d.resolutionDpi, mode: d.mode, depth: d.depth,
-            iccProfile: optBlob(d.iccProfile, sink), layers: d.layers.map { layerM($0, sink) }, channels: d.channels.map { channelM($0, sink) },
+            iccProfile: optBlob(d.iccProfile, sink), layers: d.layers.map { layerM($0, sink) }, channels: d.channels.map { channelM($0, sink, shownGray: true) },
             guides: d.guides, selection: d.selection.map { surfaceM($0, sink) },
             metadata: MetadataM(xmp: d.metadata.xmp, exif: optBlob(d.metadata.exif, sink), text: d.metadata.text.map { ManifestPair($0.key, $0.value) },
                                 psdResources: d.metadata.psdResources.map { ManifestTriple($0.id, $0.name, sink.blob($0.data)) },
@@ -231,7 +254,7 @@ enum Convert {
         m.paths = d.paths.map { NamedPathM(name: $0.name, path: $0.path, psdRaw: optBlob($0.psdRaw, sink)) }
         m.workPath = d.workPath
         m.clippingPath = d.clippingPath
-        m.quickMask = d.quickMask.map { channelM($0, sink) }
+        m.quickMask = d.quickMask.map { channelM($0, sink, shownGray: false) }
         m.quickMaskUnselected = d.quickMaskUnselected
         m.patterns = d.patterns.map {
             var p = PatternM(id: $0.id, name: $0.name, width: $0.width, height: $0.height, surface: surfaceM($0.surface, sink))
@@ -256,6 +279,10 @@ enum Convert {
         m.notes = d.notes
         m.textStyles = d.textStyles
         m.slices = d.slices
+        if let c = d.carried {
+            sink.carry(c.objects)
+            m.carried = c.json
+        }
         return m
     }
 
@@ -514,6 +541,9 @@ final class Loader {
             var lg = LayerGroup(children: children, expanded: g.expanded, artboard: g.artboard)
             lg.frameStroke = g.frameStroke
             content = .group(lg)
+        case .adjustment(.carried(var c)):
+            c.objects = try Carry.objects(c.json, fetch)
+            content = .adjustment(.carried(c))
         case .adjustment(let a):
             content = .adjustment(a)
         case .fill(let f):
@@ -587,6 +617,7 @@ final class Loader {
         l.blendIf = m.blendIf
         l.advanced = m.advanced
         if let v = m.video { l.video = try video(v) }
+        if let c = m.carried { l.carried = CarriedMembers(json: c, objects: try Carry.objects(c, fetch)) }
         return l
     }
 
@@ -627,7 +658,11 @@ final class Loader {
         layers.reserveCapacity(m.layers.count)
         for l in m.layers { layers.append(try layer(l, depth: 0)) }
         var channels: [AlphaChannel] = []
-        for c in m.channels { channels.append(try channel(c)) }
+        for c in m.channels {
+            var ch = try channel(c)
+            if !c.shownGray { Convert.shownGrayFromLegacy(&ch) }
+            channels.append(ch)
+        }
         let quickMask = try m.quickMask.map { (c) throws(FormatError) in try channel(c) }
         var md = Metadata(xmp: m.metadata.xmp, exif: try optBlob(m.metadata.exif), text: m.metadata.text.map { MetadataText($0.a, $0.b) })
         for r in m.metadata.psdResources { md.psdResources.append(PSDResource(id: r.a, name: r.b, data: try fetch.blob(r.c))) }
@@ -704,6 +739,7 @@ final class Loader {
            let indices = try? surface(c.indices) {
             d.colorIndices = .init(layer: id, pixels: pixels, indices: indices)
         }
+        if let c = m.carried { d.carried = CarriedMembers(json: c, objects: try Carry.objects(c, fetch)) }
         return d
     }
 }
