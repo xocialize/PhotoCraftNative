@@ -537,6 +537,8 @@ public enum ColorCommands: CommandModule {
         // Leaving Indexed / Duotone: the palette and inks no longer apply.
         doc.colorTable = nil
         doc.duotone = nil
+        // Smart filters' stored pictures (`FEid`) hold the old colours; an export makes them anew.
+        doc.metadata.psdGlobalBlocks.removeAll { $0.key == "FEid" || $0.key == "FXid" }
     }
 
     /// Turns a Duotone document into the sRGB document it displays as: every gray pixel and colour

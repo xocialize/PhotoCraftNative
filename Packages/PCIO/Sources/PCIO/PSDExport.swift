@@ -1477,7 +1477,16 @@ struct Exporter {
         if let t = sameSource, let data = sm.psdRaw, t.placed == placed, unchanged {
             let keys: [FourCC] = raw.contains(where: { $0.key == "SoLd" }) ? ["SoLd"] : ["SoLE", "SoLd"]
             if let i = RawBlockList.firstIndex(raw, keys) { raw[i].data = data } else { raw.append(("SoLd", data)) }
-            if !stack.filters.isEmpty { smart.keepFX.insert(t.placed) }
+            if !stack.filters.isEmpty {
+                if let old = smart.oldFX.first(where: { $0.id == placed }), cacheFits(old) {
+                    smart.keepFX.insert(placed)
+                } else if !placed.isEmpty {
+                    // The layer came from another document, whose cache stayed there, or this
+                    // document has changed mode or depth since.
+                    var unused: [String] = []
+                    if let item = filterCache(sm, src.uuid, placed, &unused) { smart.newFX.append(item) }
+                }
+            }
             return
         }
         var size = sameSource.flatMap { SmartMap.storedSize($0.descriptor) } ?? src.size
@@ -1495,24 +1504,34 @@ struct Exporter {
         RawBlockList.upsert(&raw, "PlLd", plld, before: key)
         RawBlockList.upsert(&raw, key, sold)
         if !stack.filters.isEmpty {
-            let bounds = sm.cache.map { $0.contentBounds.union(canvas) } ?? canvas
-            var item: PSDFilterEffectsItem?
-            if sm.stackMode == nil, let (img, imgBounds) = sourceComposite(src.uuid) {
-                if let place = options.placeSource, let unfiltered = place(img, imgBounds, sm.transform, sm.perspective, sm.warp) {
-                    item = SmartMap.feidItem(placed, unfiltered, sm.filterMask, bounds, fmt)
-                } else {
-                    deduped.append("smart filter mask was not re-rendered for PSD export (no source placement available)")
-                }
-            }
-            if let item {
+            if let item = filterCache(sm, src.uuid, placed, &deduped) {
                 smart.newFX.append(item)
             } else if sm.filterMask != nil {
-                // Without the unfiltered pixels Photoshop re-renders from the source itself; only
-                // the filter mask has nowhere to go.
                 warnings.append("layer \"\(l.name)\": the smart filter mask was not written to PSD")
             }
         }
         warnings += deduped.map { $0.hasPrefix("layer ") ? $0 : "layer \"\(l.name)\": \($0)" }
+    }
+
+    /// The filter cache (`FEid` item) of a smart object, made from its source: the placed pixels
+    /// before the filters, and the filter mask. Photoshop filters from these. In a file without
+    /// them it takes the layer's own pixels, which are filtered already, so the first change to
+    /// the filters or the placement applies them a second time (measured in 28.1). nil when the
+    /// source can't be read or placed.
+    mutating func filterCache(_ sm: SmartObject, _ uuid: String, _ placed: String, _ warnings: inout [String]) -> PSDFilterEffectsItem? {
+        guard sm.stackMode == nil, let (img, imgBounds) = sourceComposite(uuid) else { return nil }
+        guard let place = options.placeSource, let unfiltered = place(img, imgBounds, sm.transform, sm.perspective, sm.warp) else {
+            warnings.append("smart filter mask was not re-rendered for PSD export (no source placement available)")
+            return nil
+        }
+        return SmartMap.feidItem(placed, unfiltered, sm.filterMask, sm.cache.map { $0.contentBounds.union(canvas) } ?? canvas, fmt)
+    }
+
+    /// Whether a stored filter cache has the planes this document's mode and depth need.
+    func cacheFits(_ item: PSDFilterEffectsItem) -> Bool {
+        let colours = fmt.mode.colorChannels
+        return item.depth == UInt32(PSDPixels.psdDepth(fmt.sample)) && item.slots.count > colours + 1
+            && item.slots.prefix(colours).allSatisfy { $0 != nil } && item.slots[colours] == nil
     }
 
     /// Whether an imported placed layer still says what the smart object is: transform, warp,

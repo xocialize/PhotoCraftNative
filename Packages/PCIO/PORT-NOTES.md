@@ -873,6 +873,11 @@ tests (PCPlatform), `abr_map` cancellation.
 - The PSD layer tree is built iteratively (photocraft-style recursion overflowed a 512 KB thread at
   the 100-group cap).
 - Smart objects whose filter mask is all white keep their original `PlLd`/`SoLd`/`FEid`.
+- A filtered smart object that is otherwise unchanged gets a new `FEid` item when the document has none
+  for it (it was copied from another document) or has one for another mode or depth. photocraft keeps
+  what is there. Measured in Photoshop 28.1: without the item it takes the filtered layer pixels as the
+  unfiltered picture, so hiding and showing a Gaussian Blur, or scaling the layer, blurs it twice. No
+  item can be made for a stack mode, or when the source file is missing.
 - Effects Photoshop wrote only as `lmfx` (multiple instances) stay that way: no `lfx2` is added.
 - Channel resources (1006/1045/1077) are kept verbatim while they still describe the channels, so
   spot inks keep Photoshop's own colour space (CMYK) instead of becoming RGB.
