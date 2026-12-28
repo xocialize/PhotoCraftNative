@@ -167,11 +167,20 @@ final class Seen: Sendable {
         await withCheckedContinuation { c in DispatchQueue.global().async { started.wait(); c.resume() } }
         let ran = Mutex(false)
         let queued = Task { try await host.withHeadless { _ in ran.withLock { $0 = true }; return 2 } }
+        let new: JSONValue = ["width": 8, "height": 8]
+        let others = [Task { try await host.run("file.new", new, wait: true) }, Task { try await host.handle("doc.new", new) },
+                      Task { try await host.batch(["steps": [["method": "doc.new", "params": new]]]) }]
         try await Task.sleep(for: .milliseconds(50))
         queued.cancel()
+        for o in others { o.cancel() }
         release.signal()
         let r = await queued.result
         #expect(throws: EngineError.self) { _ = try r.get() }
+        for o in others {
+            let r = await o.result
+            #expect(throws: EngineError.self) { _ = try r.get() }
+        }
+        #expect(try await host.withHeadless { $0.session.documents.count } == 0)
         #expect(try await first.value == 1)
         #expect(!ran.withLock { $0 })
         #expect(try await host.withHeadless { _ in 3 } == 3)

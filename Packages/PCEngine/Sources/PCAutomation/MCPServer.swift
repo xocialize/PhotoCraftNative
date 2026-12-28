@@ -32,19 +32,33 @@ public actor EngineHost {
     /// Runs `body` on the session after applying finished background jobs (photocraft
     /// `headless_op`). A request cancelled while it waited for the ones before it runs nothing.
     public func withHeadless<T: Sendable>(_ body: @Sendable (Headless) throws -> T) throws -> T {
-        if Task.isCancelled { throw AutomationError.other("the request was cancelled before it started") }
+        try refuseCancelled()
         headless.syncJobs()
         return try body(headless)
     }
 
-    public func handle(_ method: String, _ params: JSONValue) throws -> JSONValue { try headless.handle(method, params) }
+    private func refuseCancelled() throws {
+        if Task.isCancelled { throw AutomationError.other("the request was cancelled before it started") }
+    }
+
+    public func handle(_ method: String, _ params: JSONValue) throws -> JSONValue {
+        try refuseCancelled()
+        return try headless.handle(method, params)
+    }
     public func run(_ id: String, _ params: JSONValue, wait: Bool) throws -> JSONValue {
+        try refuseCancelled()
         headless.syncJobs()
         return try headless.commandStart(id, params, wait: wait)
     }
     public func list(filter: String?, enabledOnly: Bool) -> JSONValue { headless.commandList(filter: filter, enabledOnly: enabledOnly) }
-    public func batch(_ p: JSONValue) throws -> JSONValue { try headless.batch(p) }
-    public func png(_ index: Int?, maxSide: Int) throws -> Data { try headless.renderPNG(index, maxSide: maxSide) }
+    public func batch(_ p: JSONValue) throws -> JSONValue {
+        try refuseCancelled()
+        return try headless.batch(p)
+    }
+    public func png(_ index: Int?, maxSide: Int) throws -> Data {
+        try refuseCancelled()
+        return try headless.renderPNG(index, maxSide: maxSide)
+    }
     public func availableCommands() -> [(id: String, label: String, params: String, schema: JSONValue, journal: Bool)] {
         headless.session.registry.specs.filter(\.isAvailable).map { ($0.id, $0.label, $0.params, $0.schema, $0.journal) }
     }
