@@ -23,6 +23,8 @@ enum PhotocraftExtensions {
         "select.transformSelection": #"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","style"|"mesh"|"grid"|"warp":… (warp, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest"="bilinear"}"#,
         // AB-R-1213: a host's Preserve Transparency.
         "filter.blur.gaussianBlur": ##"{"radius":0.1..1000=1,"preserveTransparency":bool=false (a pixel layer keeps its alpha, as a transparency-locked one does)}"##,
+        // photocraft #31169, taken after the catalogue's revision.
+        "edit.cut": ##"{"target":"quickMask"|{"channel":i}?=Channels panel target} (a targeted colour channel, alpha channel or Quick Mask cuts that channel only; the Quick Mask needs a selection)"##,
         // photocraft #7437 (502d055c6), taken after the catalogue's revision.
         "file.saveACopy": ##"{"path":str (format from the extension),"quality":0..12? (JPEG),"layers":bool=true,"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24)}"##,
     ]

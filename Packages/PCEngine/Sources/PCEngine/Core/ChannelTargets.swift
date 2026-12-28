@@ -314,15 +314,23 @@ public enum Channels {
         }
     }
 
+    /// The target is a spot channel: it stores ink, not tone.
+    static func isSpotTarget(_ doc: Document, _ target: JSONValue) -> Bool {
+        guard case .alpha(let i) = targetOf(target), i < doc.channels.count else { return false }
+        return doc.channels[i].spot != nil
+    }
+
     /// Clear with an alpha channel or the Quick Mask targeted: the area takes the background
-    /// colour, as gray.
+    /// colour, as gray. A spot channel takes it as tone: black clears to full ink (photocraft #28466).
     public static func clearChannel(_ doc: inout Document, _ target: JSONValue, background: SIMD4<Float>) throws {
         let canvas = doc.bounds
         let sel = doc.selection
         let area = sel.map { $0.contentBounds.intersect(canvas) } ?? canvas
         if area.isEmpty { return }
+        let color = isSpotTarget(doc, target) ? SIMD4(1 - background.x, 1 - background.y, 1 - background.z, 1)
+            : SIMD4(background.x, background.y, background.z, 1)
         try withTargetSurface(&doc, layer: nil, target) { surf, _ in
-            Pixels.fillSurface(&surf, area, color: SIMD4(background.x, background.y, background.z, 1), selection: sel, lockTransparency: false)
+            Pixels.fillSurface(&surf, area, color: color, selection: sel, lockTransparency: false)
         }
     }
 

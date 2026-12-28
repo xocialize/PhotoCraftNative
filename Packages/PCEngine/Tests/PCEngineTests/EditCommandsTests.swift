@@ -908,7 +908,7 @@ import Testing
             guard let spec = r.spec(c.id) else { Issue.record("\(c.id) not registered"); continue }
             #expect(spec.label == c.label && spec.menu == c.menu && spec.shortcut == c.shortcut, "\(c.id)")
             // The catalogue's scanner couldn't expand Paste Into's `concat!` params.
-            if !c.params.contains("see photocraft source") { #expect(spec.params == c.params, "\(c.id): \(spec.params)") }
+            if !c.params.contains("see photocraft source") { #expect(spec.params == PhotocraftExtensions.expected(c), "\(c.id): \(spec.params)") }
         }
     }
 

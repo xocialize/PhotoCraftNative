@@ -403,20 +403,34 @@ enum EditCommands: CommandModule {
 
     /// Copy the targeted colour or alpha channel as a grayscale clip, inside the selection (or the
     /// whole canvas). nil when no single channel is targeted: Copy copies the layer.
-    static func channelCopy(_ s: Session) throws -> JSONValue? {
+    static func channelCopy(_ s: Session, _ p: JSONValue = .null) throws -> JSONValue? {
+        guard let (clip, r) = try liftChannel(s, p) else { return nil }
+        s.state[ClipboardKey.self] = clip
+        return r
+    }
+
+    /// The clip `channelCopy` puts on the clipboard, and its result: of the alpha channel or Quick Mask `p` names, else
+    /// of the channel the Channels panel targets.
+    static func liftChannel(_ s: Session, _ p: JSONValue) throws -> (clip: Clip, result: JSONValue)? {
         guard let d = s.active else { return nil }
         let doc = d.doc
         let canvas = doc.bounds
         let src: Surface, k: Int
-        switch d.channelView.target {
-        case .composite, .layerMask, .vectorMask: return nil
-        case .color(let c):
-            guard let id = d.activeLayer else { throw EngineError.other("no active layer") }
-            guard let surf = doc.layer(id)?.surface else { throw EngineError.other("the active layer has no pixels") }
-            (src, k) = (surf, c)
-        case .alpha(let i):
-            guard i < doc.channels.count else { throw EngineError.other("no alpha channel \(i) (document has \(doc.channels.count))") }
-            (src, k) = (doc.channels[i].surface, 0)
+        var ink = false
+        if Channels.isChannelTarget(p) {
+            (src, k) = (try Channels.readTargetSurface(doc, layer: d.activeLayer, p), 0)
+            ink = Channels.isSpotTarget(doc, p)
+        } else {
+            switch d.channelView.target {
+            case .composite, .layerMask, .vectorMask: return nil
+            case .color(let c):
+                guard let id = d.activeLayer else { throw EngineError.other("no active layer") }
+                guard let surf = doc.layer(id)?.surface else { throw EngineError.other("the active layer has no pixels") }
+                (src, k) = (surf, c)
+            case .alpha(let i):
+                guard i < doc.channels.count else { throw EngineError.other("no alpha channel \(i) (document has \(doc.channels.count))") }
+                (src, k) = (doc.channels[i].surface, 0)
+            }
         }
         let n = src.format.channels
         if k >= n { throw EngineError.other("no colour channel \(k) in this layer") }
@@ -427,7 +441,9 @@ enum EditCommands: CommandModule {
         let cover = sel?.coverage(area)
         var px = [Float](repeating: 0, count: area.area * 2)
         for i in 0..<area.area {
-            px[i * 2] = i * n + k < values.count ? values[i * n + k] : 0
+            let v = i * n + k < values.count ? values[i * n + k] : 0
+            // A spot channel's ink copies as its tone.
+            px[i * 2] = ink ? 1 - v : v
             px[i * 2 + 1] = cover.map { i < $0.count ? $0[i] : 0 } ?? 1
         }
         var surface = Surface(format: PixelFormat(mode: .grayscale, sample: doc.pixelFormat.sample, alpha: true))
@@ -435,8 +451,37 @@ enum EditCommands: CommandModule {
         surface.prune()
         let b = surface.contentBounds
         if b.isEmpty { throw EngineError.other("Could not copy: the selected area is empty") }
-        s.state[ClipboardKey.self] = Clip(surface: surface, bounds: b, layers: nil)
-        return ["bounds": .rect(b), "channel": .int(k)]
+        return (Clip(surface: surface, bounds: b, layers: nil), ["bounds": .rect(b), "channel": .int(k)])
+    }
+
+    /// The alpha channel or Quick Mask a Cut takes the area from, as `"target"` params: the one `p` names, else the one
+    /// the Channels panel targets. nil: the layer.
+    static func cutChannelTarget(_ s: Session, _ p: JSONValue) -> JSONValue? {
+        if Channels.isChannelTarget(p) { return p }
+        return p.has("target") ? nil : Channels.targetedChannel(s)
+    }
+
+    /// Cut needs a pixel layer, unless it cuts an alpha channel or the Quick Mask, which needs something selected in it
+    /// (photocraft #31169).
+    static let canCut: CommandEnabled = { s, p in
+        guard let t = cutChannelTarget(s, p), let doc = s.active?.doc else { return hasPixels(s, p) }
+        switch Channels.targetOf(t) {
+        case .alpha(let i): return i < doc.channels.count ? nil : "the targeted channel doesn't exist"
+        default:
+            if doc.quickMask == nil { return "not in Quick Mask mode" }
+            return doc.selection == nil ? "nothing is selected in the Quick Mask" : nil
+        }
+    }
+
+    /// Cut the alpha channel or Quick Mask that `target` names (photocraft #31169): copy it, then fill the selected area
+    /// (or the canvas) of it with the background colour, as gray. The layers stay as they are, and the clipboard changes
+    /// only once the fill worked.
+    static func cutTarget(_ s: Session, _ target: JSONValue) throws -> JSONValue {
+        guard let (clip, r) = try liftChannel(s, target) else { throw EngineError.other("no channel is targeted") }
+        let bg = s.tools.background
+        try s.edit("Cut Pixels") { doc, _ in try Channels.clearChannel(&doc, target, background: bg) }
+        s.state[ClipboardKey.self] = clip
+        return r
     }
 
     /// Paste the clip's luminosity into colour channel `k` of the active layer, placed as a paste
@@ -845,8 +890,16 @@ enum EditCommands: CommandModule {
     // MARK: Registry
 
     static func register(into r: inout CommandRegistry) {
-        r.add(CommandSpec("edit.cut", "Cut", menu: ["Edit"], shortcut: "Cmd+X", params: "{} (a targeted colour channel cuts that channel only)",
-                          module: m, enabled: hasPixels) { s, p in
+        r.add(CommandSpec("edit.cut", "Cut", menu: ["Edit"], shortcut: "Cmd+X",
+                          params: ##"{"target":"quickMask"|{"channel":i}?=Channels panel target} (a targeted colour channel, alpha channel or Quick Mask cuts that channel only; the Quick Mask needs a selection)"##,
+                          module: m, enabled: canCut) { s, p in
+            // An alpha channel or the Quick Mask is cut alone, whatever layer is active.
+            if let t = cutChannelTarget(s, p) {
+                if let e = canCut(s, p) { throw EngineError.other(e) }
+                let r = try cutTarget(s, t)
+                exportSystemClipboard(s)
+                return r
+            }
             // Refuse a locked layer before copying, so a refused Cut leaves the clipboard alone.
             let id = try activeId(s)
             guard let doc = s.active?.doc else { throw EngineError.noDocument }
@@ -866,7 +919,7 @@ enum EditCommands: CommandModule {
         r.add(CommandSpec("edit.copy", "Copy", menu: ["Edit"], shortcut: "Cmd+C",
                           params: ##"{"target":"mask"? = the targeted mask, copied as grayscale (#2928)} (a targeted colour or alpha channel copies that channel, as grayscale)"##,
                           module: m, enabled: canCopy) { s, p in
-            let r = try LayerOps.isMaskTarget(p) ? copyMask(s) : channelCopy(s) ?? copy(s, merged: false)
+            let r = try LayerOps.isMaskTarget(p) ? copyMask(s) : channelCopy(s, p) ?? copy(s, merged: false)
             exportSystemClipboard(s)
             return r
         })
