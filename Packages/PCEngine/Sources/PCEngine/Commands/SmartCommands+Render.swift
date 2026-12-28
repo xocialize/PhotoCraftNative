@@ -534,6 +534,7 @@ extension SmartCommands {
         case .text:
             l.withText { t in
                 t.transform = a.mul(t.transform)
+                TypeCommands.transformRecord(&t, a)
                 if let c = t.cache { t.cache = mv(c) }
             }
         case .shape:

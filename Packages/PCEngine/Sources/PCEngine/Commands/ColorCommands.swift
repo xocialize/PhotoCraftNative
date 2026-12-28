@@ -465,7 +465,7 @@ public enum ColorCommands: CommandModule {
 
     /// Applies `cc` to every colour value of `l` (fill, text, shape and effect colours), recursing
     /// into groups (photocraft `convert_layer_colors`).
-    static func convertLayerColors(_ l: inout Layer, _ cc: (inout PCColor) -> Void) {
+    static func convertLayerColors(_ l: inout Layer, dpi: Float, _ cc: (inout PCColor) -> Void) {
         for i in l.effects.items.indices {
             switch l.effects.items[i] {
             case .dropShadow(var s): cc(&s.color); l.effects.items[i] = .dropShadow(s)
@@ -494,6 +494,7 @@ public enum ColorCommands: CommandModule {
             l.withText { t in
                 cc(&t.color)
                 for i in t.runs.indices { cc(&t.runs[i].style.color) }
+                TypeCommands.rebuildRecord(&t, dpi: dpi)
             }
         case .shape:
             l.withShape { sh in
@@ -501,7 +502,7 @@ public enum ColorCommands: CommandModule {
                 if var st = sh.stroke { convertFill(&st.paint, cc); sh.stroke = st }
             }
         case .group:
-            l.withChildren { ch in for i in ch.indices { convertLayerColors(&ch[i], cc) } }
+            l.withChildren { ch in for i in ch.indices { convertLayerColors(&ch[i], dpi: dpi, cc) } }
         default:
             break
         }
@@ -527,8 +528,9 @@ public enum ColorCommands: CommandModule {
         ImageCommands.forEachSurface(&doc.layers, masks: false) { surf, _ in
             surf = convertSurface(surf, from: fromMode, to: PixelFormat(mode: toMode, sample: depth, alpha: surf.format.alpha), t)
         }
+        let dpi = doc.resolutionDpi
         for i in doc.layers.indices {
-            doc.updateLayer(at: [i]) { l in convertLayerColors(&l) { c in convertColor(&c, from: fromMode, to: toMode, t) } }
+            doc.updateLayer(at: [i]) { l in convertLayerColors(&l, dpi: dpi) { c in convertColor(&c, from: fromMode, to: toMode, t) } }
         }
         doc.mode = toMode
         doc.iccProfile = [UInt8](dst.data)
@@ -544,9 +546,10 @@ public enum ColorCommands: CommandModule {
         guard doc.mode == .duotone, let d = doc.duotone, !d.inks.isEmpty else { return }
         doc.duotone = nil
         ImageCommands.forEachSurface(&doc.layers, masks: false) { surf, _ in surf = inkSurface(surf, d) }
+        let dpi = doc.resolutionDpi
         for i in doc.layers.indices {
             doc.updateLayer(at: [i]) { l in
-                convertLayerColors(&l) { c in
+                convertLayerColors(&l, dpi: dpi) { c in
                     if c.mode == .grayscale || c.mode == .duotone {
                         let rgb = d.render(c.c.x)
                         c = .rgb(rgb.x, rgb.y, rgb.z, c.alpha)

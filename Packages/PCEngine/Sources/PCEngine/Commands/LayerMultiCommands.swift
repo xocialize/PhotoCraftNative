@@ -207,6 +207,7 @@ enum LayerMulti: CommandModule {
         case .text:
             l.withText { t in
                 t.transform = a.mul(t.transform)
+                TypeCommands.transformRecord(&t, a)
                 if let c = t.cache { t.cache = c.shifted(dx: dx, dy: dy) }
             }
         case .shape:

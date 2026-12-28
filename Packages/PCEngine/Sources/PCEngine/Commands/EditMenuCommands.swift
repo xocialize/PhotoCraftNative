@@ -11,7 +11,6 @@ import Foundation
 import PCDocument
 import PCFoundation
 import PCPaint
-import PCPlatform
 import PCRender
 
 enum EditMenuCommands: CommandModule {
@@ -490,12 +489,9 @@ enum EditMenuCommands: CommandModule {
         t.syncSummary()
     }
 
-    /// Re-renders a type layer's pixels (photocraft `type_cmds::refresh`). The PSD `TySh` data
-    /// can't be regenerated without PCIO, so the stale copy is dropped (the exporter rebuilds it).
-    static func refreshText(_ doc: Document, _ t: inout TextLayer) {
-        TextEngine.renderLayer(&t, dpi: Double(doc.resolutionDpi), format: doc.pixelFormat)
-        t.psdRaw = nil
-    }
+    /// Re-renders a type layer's pixels and rebuilds its Photoshop record (photocraft
+    /// `type_cmds::refresh`).
+    static func refreshText(_ doc: Document, _ t: inout TextLayer) { TypeCommands.refresh(doc, &t) }
 
     static func textOf(_ doc: Document, _ id: LayerId) -> String? {
         guard let l = doc.layer(id), case .text(let t) = l.content else { return nil }

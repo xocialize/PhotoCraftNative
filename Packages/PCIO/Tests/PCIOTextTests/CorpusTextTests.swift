@@ -95,6 +95,51 @@ struct CorpusTextTests {
         #expect(equal == imported, "\(failures)")
     }
 
+    /// #6129: typing a character in front of Photoshop's own type layers keeps every key of their
+    /// style and paragraph runs, those the model has no field for with the file's value.
+    @Test func editedTypeLayersKeepTheKeysOfTheirRuns() throws {
+        func sheets(_ e: PSDEngineData, _ run: String, _ sheet: String, _ data: String) -> [(start: Int, data: PSDEngineData)] {
+            var at = 0
+            return zip(e.at("EngineDict", run, "RunArray")?.arr ?? [], arrF(e.at("EngineDict", run, "RunLengthArray"))).map { r, n in
+                defer { at += Int(n) }
+                return (at, r.at(sheet, data) ?? .null)
+            }
+        }
+        var layers = 0, kept = 0
+        var lost: [String: Int] = [:]
+        for url in Corpus.files {
+            let file = try PSDFile(contentsOf: url)
+            for record in file.layers {
+                guard let block = record.block("TySh") else { continue }
+                let raw = [UInt8](block.data)
+                guard var t = PSDText.textLayer(fromTySh: raw, dpi: Self.dpi(file)), !t.text.isEmpty,
+                      let old = PSDText.parseTySh(raw).flatMap({ PSDText.engineData($0.text) }), old.missingPhotoshopStructures().isEmpty else { continue }
+                layers += 1
+                t.psdRaw = raw
+                t.text = "X" + t.text
+                if !t.runs.isEmpty { t.runs[0].len += 1 }
+                if !t.paragraphs.isEmpty { t.paragraphs[0].len += 1 }
+                let built = PSDText.buildTySh(t, dpi: Self.dpi(file), ink: nil)
+                #expect(try PSDTypeTool(bytes: Data(built)).missingPhotoshopStructures().isEmpty)
+                let new = try #require(PSDText.parseTySh(built).flatMap { PSDText.engineData($0.text) })
+                for (run, sheet, data, model) in [("StyleRun", "StyleSheet", "StyleSheetData", PSDText.styleSheetData(CharStyle(), 0, 1)),
+                                                  ("ParagraphRun", "ParagraphSheet", "Properties", PSDText.paragraphProperties(ParagraphStyle(), 1))] {
+                    let runs = sheets(new, run, sheet, data)
+                    for f in sheets(old, run, sheet, data) {
+                        let r = try #require(runs.last { $0.start <= f.start + 1 })
+                        for item in f.data.entries ?? [] where !PSDText.opentypeKeys.contains(where: { $0.key == item.key }) {
+                            let v = r.data.get(item.key)
+                            let modelled = model.get(item.key) != nil && item.key != "LeadingType"
+                            if modelled ? v != nil : v?.sameValue(item.value) == true { kept += 1 } else { lost["\(run) \(item.key)", default: 0] += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        print("PCIOText corpus: \(layers) edited type layers keep \(kept) run keys")
+        #expect(lost.isEmpty)
+    }
+
     /// The document resolution as photocraft's importer reads it (1005, per cm → per inch).
     static func dpi(_ file: PSDFile) -> Float {
         Float(file.resolution.map { $0.hRes } ?? 72)

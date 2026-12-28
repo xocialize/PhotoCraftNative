@@ -10,7 +10,6 @@ import Foundation
 import PCDocument
 import PCAlgo
 import PCFoundation
-import PCPlatform
 
 public enum VariablesCommands: CommandModule {
     public static let name = "variables_cmds"
@@ -136,7 +135,7 @@ public enum VariablesCommands: CommandModule {
             case (.visibility, .visibility(let show)):
                 doc.updateLayer(def.layer) { $0.visible = show }
             case (.textReplacement, .text(let text)):
-                let (dpi, fmt) = (Double(doc.resolutionDpi), doc.pixelFormat)
+                let snapshot = doc
                 doc.updateLayer(def.layer) { l in
                     l.withText { t in
                         // As in Photoshop, the new text takes the style of the first character it
@@ -149,9 +148,7 @@ public enum VariablesCommands: CommandModule {
                         t.paragraphs = [ParagraphRun(len: text.utf8.count, style: para)]
                         t.syncSummary()
                         // The compositor draws a type layer from its cache: re-render it (#990).
-                        // The PSD `TySh` data no longer describes the text; PSD export rebuilds it.
-                        TextEngine.renderLayer(&t, dpi: dpi, format: fmt)
-                        t.psdRaw = nil
+                        TypeCommands.refresh(snapshot, &t)
                     }
                 }
             case (.pixelReplacement(let method, let align, let clip), .pixels(let path)):

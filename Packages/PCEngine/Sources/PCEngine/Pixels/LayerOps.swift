@@ -120,7 +120,7 @@ public enum LayerOps {
             l.withText { t in
                 t.transform = a.mul(t.transform)
                 if let c = t.cache { t.cache = c.shifted(dx: dx, dy: dy) }
-                t.psdRaw = nil
+                TypeCommands.transformRecord(&t, a)
             }
         case .shape:
             let canvas = doc.bounds

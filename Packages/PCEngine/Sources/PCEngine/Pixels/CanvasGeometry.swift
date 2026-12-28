@@ -76,8 +76,7 @@ public enum CanvasGeometry {
         case .text where content:
             l.withText { t in
                 t.transform = a.mul(t.transform)
-                // photocraft rebuilds the PSD TySh block here; PCIO regenerates it from the model.
-                t.psdRaw = nil
+                TypeCommands.transformRecord(&t, a)
             }
         case .smart where content:
             l.withSmartObject { sm in transformPlacement(&sm, a) }
@@ -159,15 +158,16 @@ public enum CanvasGeometry {
     /// What to re-render after the geometry moved.
     public enum Refresh { case shapes, all }
 
-    /// Re-renders shape (and with `.all`, type) caches from their models.
+    /// Re-renders shape (and with `.all`, type) caches from their models. The type's records are
+    /// rebuilt with them: Image Size sets it again at the document's new resolution.
     public static func refresh(_ doc: inout Document, _ what: Refresh) {
-        let fmt = doc.pixelFormat, clip = doc.bounds, dpi = Double(doc.resolutionDpi)
+        let fmt = doc.pixelFormat, clip = doc.bounds, dpi = doc.resolutionDpi, snapshot = doc
         doc.forEachLayerMut { l in
             switch l.content {
             case .shape:
                 l.withShape { sh in if sh.cache != nil { VectorRasterizer.renderCache(&sh, format: fmt, clip: clip) } }
             case .text where what == .all:
-                l.withText { t in if t.cache != nil { TextEngine.renderLayer(&t, dpi: dpi, format: fmt) } }
+                l.withText { t in if t.cache != nil { TypeCommands.refresh(snapshot, &t) } else { TypeCommands.rebuildRecord(&t, dpi: dpi) } }
             default:
                 break
             }

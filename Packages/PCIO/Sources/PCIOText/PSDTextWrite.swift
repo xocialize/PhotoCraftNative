@@ -6,9 +6,9 @@
 // © ArtCraft Team and the PhotoCraft contributors.
 //
 // Writing starts from the layer's original `TySh` (when present) and patches only the text, runs,
-// paragraphs, fonts, shape and transform, so Photoshop-only settings survive an edit. EngineData
-// and `Txt2` are written in Photoshop's own byte layout (PCPSD's writer), not photocraft's (see
-// `EngineDataLayout`), for Photoshop acceptance.
+// paragraphs, fonts, shape and transform, so Photoshop-only settings survive an edit (those of the
+// runs and fonts: PSDTextTemplate.swift). EngineData and `Txt2` are written in Photoshop's own byte
+// layout (PCPSD's writer), not photocraft's (see `EngineDataLayout`), for Photoshop acceptance.
 
 import Foundation
 import PCDocument
@@ -329,8 +329,12 @@ extension PSDText {
 
     // MARK: - EngineData and TySh
 
+    /// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.
+    static let maxPlatformAntialias = 255.0
+
     /// Updates (or creates) an EngineData tree for `layer`. `template` is the layer's current
-    /// EngineData (from its `TySh`), whose Photoshop-only settings are kept.
+    /// EngineData (from its `TySh`), whose Photoshop-only settings are kept: the document's, and
+    /// those of each run and font (#6129).
     public static func buildEngineData(_ layer: TextLayer, template: PSDEngineData?, dpi: Float) -> PSDEngineData {
         let k: Float = 72 / (dpi > 0 ? dpi : 72)
         let fresh = E.d([("EngineDict", .emptyDict), ("ResourceDict", .emptyDict)])
@@ -349,30 +353,67 @@ extension PSDText {
             fonts.append(ps)
             return fonts.count - 1
         }
-        var sruns: [E] = []
-        var slens: [E] = []
+        let oldStyle = templateRuns(e, "StyleRun")
+        let oldPara = templateRuns(e, "ParagraphRun")
+        let shift = OffsetMap(old: e.at("EngineDict", "Editor", "Text")?.str, new: edText)
+        // The template's starts are offsets in the old text: one inside a surrogate pair of the new
+        // text can't be a cut, or the importer would read that run as a whole character.
+        var pairHalves = Set<Int64>()
+        for (i, u) in edText.utf16.enumerated() where UTF16.isTrailSurrogate(u) { pairHalves.insert(Int64(i)) }
+        // Each output run is a model run piece: its model data and the template run it keeps keys from.
+        var datas: [E] = []
+        var pieces: [StylePiece] = []
+        var at16: Int64 = 0
         for (ri, pair, n) in pairRuns(edText, runs) {
             guard let r = runs[safe: ri] else { continue }
             let fi = fontIndex(postscriptFor(r.style))
             var data = styleSheetData(r.style, fi, k)
             data.put("AutoKerning", .bool(pair.0))
             data.put("Kerning", .int(pair.1))
-            sruns.append(.d([("StyleSheet", .d([("StyleSheetData", data)]))]))
-            slens.append(.int(Int64(n)))
+            // Keys the model doesn't hold (language, stroke, no-break, …) stay as the run at the
+            // same place had them, so a model run splits where the template's runs do; an OpenType
+            // key the model leaves out means off, so it goes.
+            let end = at16 + Int64(n)
+            let (oldAt, oldEnd) = (shift.old(of: at16), shift.old(of: end))
+            var from = at16
+            for old in oldStyle[runsStarting(oldStyle, upTo: oldAt)...] {
+                guard old.start < oldEnd else { break }
+                let to = shift.new(of: old.start)
+                if to <= from || to >= end || pairHalves.contains(to) { continue }
+                pieces.append((datas.count, runIndex(oldStyle, shift.old(of: from)), from == at16, to - from))
+                from = to
+            }
+            pieces.append((datas.count, runIndex(oldStyle, shift.old(of: from)), from == at16, end - from))
+            datas.append(data)
+            at16 = end
         }
-        var pruns: [E] = []
-        var plens: [E] = []
+        let (sruns, slens) = styleRuns(datas, pieces, oldStyle)
+        // Paragraphs keep the keys of the template paragraph their text starts in.
+        var paraAt: [(old: Int?, len: Int64)] = []
         let textBytes = Array(text.utf8)
         var at = 0
+        at16 = 0
         for (i, p) in paras.enumerated() {
             let lo = min(at, textBytes.count), hi = min(max(lo, at + p.len), textBytes.count)
             at += p.len
             var n = Int64(String(decoding: textBytes[lo ..< hi], as: UTF8.self).utf16.count)
             if i + 1 == paras.count { n += 1 }
-            pruns.append(.d([("ParagraphSheet", .d([("DefaultStyleSheet", .int(0)), ("Properties", paragraphProperties(p.style, k))]))]))
+            paraAt.append((runIndex(oldPara, shift.old(of: at16)), n))
+            at16 += n
+        }
+        let oldProps = affordable(oldPara.map { $0.run.at("ParagraphSheet", "Properties") }, paraAt.map(\.old))
+        var pruns: [E] = []
+        var plens: [E] = []
+        for (p, (old, n)) in zip(paras, paraAt) {
+            // Composer, kinsoku, spacing, the hyphenation limits and `LeadingType` aren't in the
+            // model: the paragraph the text came from keeps them.
+            let old = old.flatMap { oldProps[safe: $0] ?? nil }
+            var props = paragraphProperties(p.style, k)
+            // `LeadingType` 0 is only our default for a paragraph that has none.
+            if old?.get("LeadingType") != nil { props.removeAll("LeadingType") }
+            pruns.append(.d([("ParagraphSheet", .d([("DefaultStyleSheet", .int(0)), ("Properties", over(old, props))]))]))
             plens.append(.int(n))
         }
-        let fontset = E.array(fonts.map(fontEntry))
 
         guard var dict = e.get("EngineDict") else { return fresh }
         var editor = dict.get("Editor") ?? .emptyDict
@@ -394,9 +435,11 @@ extension PSDText {
         case .strong: 2
         case .smooth: 3
         case .sharp: 4
-        // No Photoshop file confirms the platform modes' numbers here; the `AntA` descriptor
-        // carries the exact mode, and Smooth is the closest.
-        case .windows, .windowsLcd: 3
+        // The platform modes have no number of their own here that we know; the `AntA` descriptor
+        // carries the exact mode. A platform-mode file keeps its own number (7 in photocraft's
+        // corpora); otherwise Smooth is the closest.
+        case .windows, .windowsLcd:
+            dict.get("AntiAlias")?.f64.flatMap { $0 >= 5 && $0 <= maxPlatformAntialias && $0.rounded() == $0 ? Int64($0) : nil } ?? 3
         }
         dict.put("AntiAlias", .int(antialias))
         if dict.get("UseFractionalGlyphWidths") == nil { dict.put("UseFractionalGlyphWidths", .bool(true)) }
@@ -442,7 +485,7 @@ extension PSDText {
                 continue
             }
             guard var rd = e.get(key) else { continue }
-            rd.put("FontSet", fontset)
+            rd.put("FontSet", fontSet(fonts, original: rd.get("FontSet")))
             if rd.get("StyleSheetSet") == nil {
                 let base = runs.first?.style ?? CharStyle()
                 rd.put("StyleSheetSet", .array([.d([("Name", .string("Normal RGB")), ("StyleSheetData", styleSheetData(base, 0, k))])]))
@@ -519,6 +562,24 @@ extension PSDText {
         // Photoshop's trailing bounds: zeros for unwarped type, the text-space bounds when warped.
         let warped = warp.flatMap { enumValue($0, "warpStyle") }.map { $0 != "warpNone" } ?? false
         return writeTySh(TySh(transform: layer.transform, text: text, warp: warp, bounds: warped ? r : .zero))
+    }
+
+    /// `layer`'s record for a file that doesn't write the document's `Txt2`: when the layer's place
+    /// is partly in its `Txt2` frame (`applyTxt2Frame` folded it into the model's transform, the
+    /// record keeps its own), the record rebuilt with all of it. nil when the record alone already
+    /// puts the layer where it is.
+    public static func unframedTySh(_ layer: TextLayer, dpi: Float) -> [UInt8]? {
+        guard let raw = layer.psdRaw, let alone = textLayer(fromTySh: raw, dpi: dpi)?.transform,
+              zip(alone.m, layer.transform.m).contains(where: { abs($0 - $1) > 1e-6 * max(1, abs($1)) }),
+              let old = parseTySh(raw) else { return nil }
+        // The record's bounds, from its own text space to the layer's.
+        var ink: SIMD4<Float>?
+        if let r = descriptorRect(old.text, "bounds"), let toLayer = layer.transform.inverse?.mul(old.transform) {
+            let corners = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map { toLayer.apply(PCPoint($0.0, $0.1)) }
+            let (x, y) = (corners.map { Float($0.x) }, corners.map { Float($0.y) })
+            ink = SIMD4(x.min()!, y.min()!, x.max()!, y.max()!)
+        }
+        return buildTySh(layer, dpi: dpi, ink: ink)
     }
 
     /// The byte layout EngineData is written in.

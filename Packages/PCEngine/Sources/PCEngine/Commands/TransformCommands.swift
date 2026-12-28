@@ -336,7 +336,10 @@ enum TransformCommands: CommandModule {
             guard let a = affine else {
                 throw EngineError.other("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)")
             }
-            l.withText { t in t.transform = a.mul(t.transform) }
+            l.withText { t in
+                t.transform = a.mul(t.transform)
+                TypeCommands.transformRecord(&t, a)
+            }
         case .shape:
             try l.withShape { sh in
                 if let a = affine {

@@ -892,6 +892,8 @@ struct Exporter {
     var layerIds: [LayerId: UInt32] = [:]
     /// The generated `Txt2` object number of each type layer.
     var textIndex: [LayerId: Int32] = [:]
+    /// The document's `Txt2` when it is written back; the type records then keep the frames it holds.
+    var txt2: [UInt8]?
     var canvas: PixelRect
     var records: [PSDLayerRecord] = []
     var warnings: [String] = []
@@ -1341,10 +1343,11 @@ struct Exporter {
         case let .text(t):
             // Text layers without PSD data (created here) get a generated TySh, and so do layers
             // whose EngineData Photoshop can't open (hand-built or third-party: it crashes
-            // Photoshop 27.11 on open); Photoshop's own, complete EngineData is kept.
+            // Photoshop 27.11 on open); Photoshop's own, complete EngineData is kept. A record whose
+            // place is partly in a `Txt2` frame gets all of it when that `Txt2` isn't written back.
             let complete = t.psdRaw.flatMap { try? PSDTypeTool(bytes: Data($0)) }.map { $0.missingPhotoshopStructures().isEmpty } ?? false
-            let generated: [UInt8]? = complete ? nil : PSDText.buildTySh(t, dpi: dpi, ink: nil)
-            let src = complete ? t.psdRaw : generated
+            let generated: [UInt8]? = !complete ? PSDText.buildTySh(t, dpi: dpi, ink: nil) : txt2 == nil ? PSDText.unframedTySh(t, dpi: dpi) : nil
+            let src = generated ?? t.psdRaw
             // Character/paragraph style sheets from the document's styles.
             let styled = src.flatMap { TextStylesMap.exportTySh($0, t, textStyles, dpi: dpi) }
             // `TextIndex` names the layer's object in the document's `Txt2`; duplicate or
@@ -1834,6 +1837,22 @@ struct Exporter {
                 textIndex[l.id] = nextTxt
             }
         }
+        // The type layers' `Txt2` (one object per `TextIndex`; the auto-kern modes live there).
+        // Photoshop 27.11 refuses files with a `Txt2` written by `PSDText.buildTxt2` ("General
+        // Photoshop error"; the files open once it is dropped, and type files without `Txt2` open
+        // fine). Until the offending field is known the export writes no generated `Txt2`: the
+        // file's own block is kept only while the text is unmodified, which is when regenerating
+        // it gives back the file's bytes (`buildTxt2` returns `previous` itself then). Optical
+        // kerning, which only `Txt2` can say, is written as Metrics with a warning.
+        var textLayers: [(index: Int32, layer: TextLayer)] = []
+        var opticalNames: [String] = []
+        for l in walk {
+            guard case let .text(t) = l.content else { continue }
+            textLayers.append((textIndex[l.id] ?? 0, t))
+            if PSDText.needsTxt2([(0, t)]) { opticalNames.append(l.name) }
+        }
+        let previous = doc.metadata.psdGlobalBlocks.first { FourCC($0.key) == "Txt2" }?.data
+        txt2 = previous.flatMap { p in PSDText.buildTxt2(textLayers, previous: p) == p ? p : nil }
         // Progress: one unit per layer record, then the merged composite (#3389).
         let units = Float(walk.count) + 2
         let layersShare = Float(walk.count) / units
@@ -1932,22 +1951,6 @@ struct Exporter {
         if !doc.metadata.psdGlobalBlocks.allSatisfy(PatternMap.isReadable) {
             warnings.append("an unreadable pattern block was dropped (Photoshop refuses a file whose pattern data it cannot read)")
         }
-        // The type layers' `Txt2` (one object per `TextIndex`; the auto-kern modes live there).
-        // Photoshop 27.11 refuses files with a `Txt2` written by `PSDText.buildTxt2` ("General
-        // Photoshop error"; the files open once it is dropped, and type files without `Txt2` open
-        // fine). Until the offending field is known the export writes no generated `Txt2`: the
-        // file's own block is kept only while the text is unmodified, which is when regenerating
-        // it gives back the file's bytes (`buildTxt2` returns `previous` itself then). Optical
-        // kerning, which only `Txt2` can say, is written as Metrics with a warning.
-        var textLayers: [(index: Int32, layer: TextLayer)] = []
-        var opticalNames: [String] = []
-        for l in walk {
-            guard case let .text(t) = l.content else { continue }
-            textLayers.append((textIndex[l.id] ?? 0, t))
-            if PSDText.needsTxt2([(0, t)]) { opticalNames.append(l.name) }
-        }
-        let previous = preserved.first { FourCC($0.key) == "Txt2" }?.data
-        let txt2: [UInt8]? = previous.flatMap { p in PSDText.buildTxt2(textLayers, previous: p) == p ? p : nil }
         if previous != nil, txt2 == nil { warnings.append("the document's Txt2 text data was dropped: it no longer matches the type layers, and PCIO does not write Txt2 (Photoshop rebuilds it)") }
         if txt2 == nil, !opticalNames.isEmpty {
             warnings.append("type layers \(opticalNames.map { "\"\($0)\"" }.joined(separator: ", ")): Optical kerning is written as Metrics (it lives only in Txt2, which PCIO does not write)")

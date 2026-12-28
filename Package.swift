@@ -230,6 +230,8 @@ let package = Package(
                 "PCAlgo", "PCIO", "PCIOCore", "PCFormat",
                 // SVGImport, EXR layer maps; Linked and SmartMap; PatternMap and DisplaceMap.
                 "PCIOFormats", "PCIOSmart", "PCIOMaps",
+                // The type layers' Photoshop records, kept up with the layers' edits.
+                "PCIOText",
                 // Photoshop preset codecs PCIO leaves to the engine (`.shc` contours).
                 "PCPSD",
                 // The Kits whose option enums PCIntelligence's operations take.
@@ -252,7 +254,7 @@ let package = Package(
             name: "PCEngineTests",
             dependencies: [
                 "PCEngine", "PCFoundation", "PCDocument", "PCHistory", "PCRender", "PCPaint", "PCPlatform",
-                "PCIntelligence", "PCAlgo", "PCIO", "PCIOCore", "PCFormat", "PCIOSmart", "PCPSD",
+                "PCIntelligence", "PCAlgo", "PCIO", "PCIOCore", "PCFormat", "PCIOSmart", "PCIOText", "PCPSD",
             ],
             path: tests("PCEngine", "PCEngineTests")
         ),

@@ -1,8 +1,8 @@
 // The `TySh` block as photocraft reads and writes it: transform + text descriptor (with
 // `EngineData`) + warp descriptor + four trailing f32 bounds.
 // Port of photocraft-text (crates/text/src/psd.rs: `TySh`, `parse_tysh`, `write_tysh`,
-// `translate_tysh`, `default_warp`, `engine_data`, `engine_text_is_blank`, `parse_txt2`, the
-// descriptor helpers), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
+// `transform_tysh`, `translate_tysh`, `default_warp`, `engine_data`, `engine_text_is_blank`,
+// `parse_txt2`, the descriptor helpers), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 //
 // PCPSD's `PSDTypeTool` is the lossless byte-level view (it keeps versions and trailing bytes as
 // stored). This file keeps photocraft's normalising view, because `build_tysh` and the style-sheet
@@ -68,6 +68,24 @@ extension PSDText {
         v += [UInt8](PSDVersionedDescriptor(t.warp ?? defaultWarp()).serialized())
         for i in 0 ..< 4 { putU32(&v, t.bounds[i].bitPattern) }
         return v
+    }
+
+    /// `tysh` transformed by `a` (document space to document space): its transform becomes `a`
+    /// times the one it holds. The text, its styles, the warp and the trailing bounds (all in text
+    /// space) stay byte for byte, so a moved or transformed Photoshop type layer keeps everything
+    /// Photoshop wrote, and a `Txt2` frame the import folded into the layer's transform still lines
+    /// up with the record. nil when the block is too short, or the result is not finite or past the
+    /// 32-bit pixel coordinates.
+    public static func transformTySh(_ tysh: [UInt8], _ a: PCAffine) -> [UInt8]? {
+        // Version (2 bytes), then xx, xy, yx, yy, tx, ty as big-endian f64.
+        guard tysh.count >= 50 else { return nil }
+        let m = a.mul(PCAffine(m: (0 ..< 6).map { readF64(tysh, 2 + $0 * 8) })).m
+        guard m.allSatisfy({ abs($0) <= Double(Int32.max) }) else { return nil }
+        var b: [UInt8] = []
+        for v in m { putU64(&b, v.bitPattern) }
+        var out = tysh
+        out.replaceSubrange(2 ..< 50, with: b)
+        return out
     }
 
     /// `tysh` moved by (`dx`, `dy`): only the transform's translation changes. The text, its

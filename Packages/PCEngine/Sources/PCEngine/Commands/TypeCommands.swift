@@ -7,8 +7,8 @@
 // JSON clients never split a UTF-8 sequence. Sizes, leading, indents and spacing are in points
 // (converted with the document resolution); tracking is in 1/1000 em; positions and boxes are
 // document pixels. Every edit re-renders the layer with PCPlatform's CoreText `TextEngine`
-// (photocraft-text in photocraft). photocraft also regenerates the PSD `TySh` data on every edit;
-// PSD text serialisation belongs to PCPSD/PCIO, so `refresh` drops the stale `psdRaw` instead.
+// (photocraft-text in photocraft) and writes the change into the PSD `TySh` record a layer from a
+// Photoshop file has (PCIOText); a layer made here gets its record when PCIO exports it.
 //
 // `TypeCommands.Layout` is photocraft-text's `TextLayout` geometry (line space, clusters, carets,
 // hit testing) computed from PCPlatform's CoreText layout, for type.info, the caret queries and
@@ -18,6 +18,7 @@ import CoreGraphics
 import Foundation
 import PCDocument
 import PCFoundation
+import PCIOText
 import PCPlatform
 
 enum TypeCommands: CommandModule {
@@ -556,11 +557,30 @@ enum TypeCommands: CommandModule {
 
     // MARK: Rendering
 
-    /// Re-renders the layer's pixels (photocraft `refresh`). The PSD `TySh` data photocraft
-    /// regenerates here is PCPSD's; the stale copy is dropped so an export rebuilds it from the model.
+    /// Re-renders the layer's pixels and rebuilds its Photoshop record (photocraft `refresh`).
     static func refresh(_ doc: Document, _ t: inout TextLayer) {
-        fonts { TextEngine.renderLayer(&t, dpi: Double(doc.resolutionDpi), format: doc.pixelFormat) }
-        t.psdRaw = nil
+        let r = fonts { TextEngine.rasterize(t, dpi: Double(doc.resolutionDpi), format: doc.pixelFormat) }
+        t.cache = r.surface
+        rebuildRecord(&t, dpi: doc.resolutionDpi, layout: r.layout)
+    }
+
+    /// Writes the layer's model over the `TySh` record it has from a Photoshop file, which keeps
+    /// everything there the model has no field for (#6129). `layout` is the layer's (nil: laid out
+    /// here). A layer without a record stays without one: PSD export builds it from the model.
+    static func rebuildRecord(_ t: inout TextLayer, dpi: Float, layout: TextLayout? = nil) {
+        guard t.psdRaw != nil else { return }
+        // The bounds hold the origin too, which an indent moves the lines off: point type with its
+        // origin outside them reads as placed by its `Txt2` frame (`PSDText.applyTxt2Frame`), and
+        // the model's transform already has that frame.
+        let r = (layout ?? fonts { TextEngine.layout(t, dpi: Double(dpi)) }).lineBounds?.union(.zero)
+        let bounds = r.map { SIMD4(Float($0.minX), Float($0.minY), Float($0.maxX), Float($0.maxY)) }
+        t.psdRaw = PSDText.buildTySh(t, dpi: dpi, ink: bounds)
+    }
+
+    /// Transforms the layer's record by `a`, as its model transform was: everything else in the
+    /// record is in text space and stays as Photoshop wrote it (#6129).
+    static func transformRecord(_ t: inout TextLayer, _ a: PCAffine) {
+        t.psdRaw = t.psdRaw.flatMap { PSDText.transformTySh($0, a) }
     }
 
     /// Runs `f` on a type layer as one undo step. `f` may set an explicit layer name (`type.edit`'s

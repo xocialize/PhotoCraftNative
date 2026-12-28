@@ -182,7 +182,7 @@ public enum PSDStyles {
             rd.put("ParagraphSheetSet", .array(pset))
             rd.put("TheNormalStyleSheet", .int(0))
             rd.put("TheNormalParagraphSheet", .int(0))
-            rd.put("FontSet", .array(fonts.map(PSDText.fontEntry)))
+            rd.put("FontSet", PSDText.fontSet(fonts, original: rd.get("FontSet")))
             e.put(key, rd)
         }
         let charFonts = (e.at("ResourceDict", "FontSet") ?? e.at("DocumentResources", "FontSet")).map { names($0) } ?? []
