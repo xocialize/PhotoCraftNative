@@ -154,6 +154,27 @@ public enum PackBits {
         return min(i, n)
     }
 
+    /// How many samples the packets of `src` hold, before any clipping to a row; nil when a packet is cut short, which
+    /// clipping would not notice once the row is full.
+    static func sampleCount(_ src: UnsafeRawBufferPointer) -> Int? {
+        var at = 0, n = 0
+        while at < src.count {
+            let h = Int8(bitPattern: src[at])
+            at += 1
+            if h >= 0 {
+                let len = Int(h) + 1
+                if src.count - at < len { return nil }
+                n += len
+                at += len
+            } else if h != -128 {
+                if at >= src.count { return nil }
+                n += 1 - Int(h)
+                at += 1
+            }
+        }
+        return n
+    }
+
     /// Decodes into a new array of exactly `expected` bytes.
     public static func decode(_ src: [UInt8], expected: Int) throws -> [UInt8] {
         var out = [UInt8](repeating: 0, count: expected)
@@ -331,6 +352,49 @@ public enum PlaneCodec {
             }
         }
         return out
+    }
+
+    /// Decodes a one-plane RLE channel the strict decoder refused, row by row (photocraft #24132): a row whose complete
+    /// packets run past its end is clipped to it. Returns the plane and how many rows were clipped. A row that ends short
+    /// (a packet cut short, or too few samples) and data that isn't there are still errors: padding them would make
+    /// pixels up.
+    static func recoverRLE(_ data: Data, layout: PlaneLayout) throws -> (plane: [UInt8], clippedRows: Int) {
+        let total = try layout.decodedLength()
+        let rows = try layout.rows()
+        let rb = layout.rowBytes, cs = layout.countSize
+        return try data.withUnsafeBytes { src in
+            let (tableEnd, o) = rows.multipliedReportingOverflow(by: cs)
+            guard !o, tableEnd <= src.count else { throw PSDError.unexpectedEOF(offset: src.count, needed: tableEnd - src.count) }
+            // Every row is checked before the plane is allocated, so its size is bounded by the bytes in the file.
+            var at = tableEnd
+            var ranges: [Range<Int>] = []
+            ranges.reserveCapacity(rows)
+            for row in 0 ..< rows {
+                let n = readCount(src, at: row * cs, psb: layout.version.isPSB)
+                guard n <= src.count - at else { throw PSDError.unexpectedEOF(offset: at, needed: n) }
+                guard let samples = PackBits.sampleCount(UnsafeRawBufferPointer(rebasing: src[at ..< at + n])), samples >= rb else {
+                    throw PSDError.decompress("PackBits row ended early")
+                }
+                ranges.append(at ..< at + n)
+                at += n
+            }
+            var out = try Zlib.allocate(total)
+            var clipped = 0
+            if rb == 0 { return (out, 0) }
+            try out.withUnsafeMutableBytes { dst in
+                for (row, r) in ranges.enumerated() {
+                    let d = UnsafeMutableRawBufferPointer(rebasing: dst[row * rb ..< (row + 1) * rb])
+                    let s = UnsafeRawBufferPointer(rebasing: src[r])
+                    do {
+                        try PackBits.decode(s, expected: rb, into: d)
+                    } catch {
+                        try PackBits.decode(s, expected: rb, into: d, lenient: true)
+                        clipped += 1
+                    }
+                }
+            }
+            return (out, clipped)
+        }
     }
 
     // MARK: Encode

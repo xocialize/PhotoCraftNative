@@ -320,6 +320,15 @@ public struct PSDChannel: Equatable, Sendable {
         return try PlaneCodec.decode(c, data, layout: layout, lenient: lenient)
     }
 
+    /// Decodes a channel `decode` refused because packets run past the end of their rows, those rows clipped (photocraft
+    /// #24132); see `PlaneCodec.recoverRLE`. Throws for any other damage, and when no row needed clipping.
+    public func decodeClippingRows(width: Int, height: Int, depth: UInt16, version: PSDVersion) throws -> (plane: [UInt8], clippedRows: Int) {
+        guard compression == .rle else { throw PSDError.unsupported("row recovery of a channel that is not RLE") }
+        let r = try PlaneCodec.recoverRLE(data, layout: PlaneLayout(planes: 1, width: width, height: height, depth: depth, version: version))
+        guard r.clippedRows > 0 else { throw PSDError.invalid("channel \(id) has no row to clip") }
+        return r
+    }
+
     /// Replaces the contents, re-encoding with `compression`.
     public mutating func setDecoded(_ decoded: [UInt8], compression: PSDCompression, width: Int, height: Int, depth: UInt16, version: PSDVersion) throws {
         self = try PSDChannel.encode(id: id, compression: compression, decoded: decoded, width: width, height: height, depth: depth, version: version)

@@ -244,11 +244,19 @@ struct Importer {
 
     var depthBits: UInt16 { file.header.depth }
 
-    mutating func channelPlane(_ rec: PSDLayerRecord, _ id: Int16, _ name: String) -> [UInt8]? {
-        guard rec.channel(id) != nil else { return nil }
+    /// `clipped` collects a warning for a channel whose rows were clipped (photocraft #24132), for the caller to give once
+    /// it keeps the plane.
+    mutating func channelPlane(_ rec: PSDLayerRecord, _ id: Int16, _ name: String, clipped: inout [String]) -> [UInt8]? {
+        guard let ch = rec.channel(id) else { return nil }
+        let (depth, version) = (file.header.depth, file.header.version)
         do {
-            return try rec.decodeChannel(id, depth: file.header.depth, version: file.header.version)
+            return try rec.decodeChannel(id, depth: depth, version: version)
         } catch {
+            if ch.compression == .rle, let (w, h) = try? rec.channelRect(id).size(),
+               let r = try? ch.decodeClippingRows(width: w, height: h, depth: depth, version: version) {
+                clipped.append("layer \"\(name)\": channel \(id) has \(r.clippedRows) row\(r.clippedRows == 1 ? "" : "s") whose PackBits data doesn't fit the row (\(PCIOError.wrap(error))); clipped to the row, the rest is as saved")
+                return r.plane
+            }
             warn("layer \"\(name)\": channel \(id) could not be decoded (\(PCIOError.wrap(error))); treated as empty")
             return nil
         }
@@ -259,8 +267,9 @@ struct Importer {
         guard !r.isEmpty, let (w, h) = try? r.size() else { return Surface(format: fmt) }
         let s = fmt.sample
         var planes: [[UInt8]?] = []
-        for c in 0 ..< cc { planes.append(channelPlane(rec, Int16(c), name)) }
-        planes.append(channelPlane(rec, PSDChannelID.transparency, name))
+        var clipped: [String] = []
+        for c in 0 ..< cc { planes.append(channelPlane(rec, Int16(c), name, clipped: &clipped)) }
+        planes.append(channelPlane(rec, PSDChannelID.transparency, name, clipped: &clipped))
         // A channel that is in the file but could not be decoded leaves the layer empty, as the
         // warning says. Filling in for it would paint an opaque black layer over the document.
         let ids = (0 ..< Int16(cc)).map { $0 } + [PSDChannelID.transparency]
@@ -271,6 +280,7 @@ struct Importer {
             warn("layer \"\(name)\": no channel data for its \(w)x\(h) bounds; treated as empty")
             return Surface(format: fmt)
         }
+        clipped.forEach { warn($0) }
         var fill = [[UInt8]](repeating: PSDPixels.zeroSample(s), count: cc)
         fill.append(PSDPixels.maxSample(s))
         var invert = [Bool](repeating: cmyk, count: cc)
@@ -292,7 +302,9 @@ struct Importer {
             (id, rect, def, flags) = (PSDChannelID.userMask, m.rect, m.defaultColor, m.flags)
         }
         var surface = Surface(format: maskFmt, defaultPixel: [Float(def) / 255])
-        if !rect.isEmpty, let (w, h) = try? rect.size(), let plane = channelPlane(rec, id, name) {
+        var clipped: [String] = []
+        if !rect.isEmpty, let (w, h) = try? rect.size(), let plane = channelPlane(rec, id, name, clipped: &clipped) {
+            clipped.forEach { warn($0) }
             let s = maskFmt.sample
             let bytes = PSDPixels.interleave([plane], [PSDPixels.zeroSample(s)], w * h, s, [false])
             surface.writeInterleaved(PSDImport.pixelRect(rect), bytes)
