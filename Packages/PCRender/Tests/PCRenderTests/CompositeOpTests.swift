@@ -75,6 +75,36 @@ enum OpFixtures {
         #expect(abs(row[19] + row[20] - 1) < 0.01, "\(row[19]) \(row[20])")
         #expect(row[30] > 0.97 && row[2] < 0.01, "\(row)")
     }
+
+    /// photocraft `feathered_mask_over_the_working_budget_keeps_its_shape` (#17060), as this port bounds the mask: the
+    /// part built around a render has the whole mask's values, for small feathers and ones wider than the part.
+    @Test func aFeatheredMaskBuiltAroundAPartKeepsItsShape() {
+        let canvas = PixelRect(x: 0, y: 0, width: 300, height: 220)
+        var pm = Surface(format: .gray8, defaultPixel: [1])
+        pm.fill(canvas, with: [0])
+        pm.fill(PixelRect(x0: 40, y0: 30, x1: 90, y1: 110), with: [1])
+        var vm = Surface(format: .gray8, defaultPixel: [0])
+        vm.fill(PixelRect(x0: 20, y0: 20, x1: 280, y1: 200), with: [1])
+        let p = LeafID(raw: 1), v = LeafID(raw: 2)
+        let specs = [MaskSpec(pixel: p, feather: 5), MaskSpec(pixel: p, density: 0.6, feather: 0.4), MaskSpec(vector: v, vectorFeather: 12),
+                     MaskSpec(pixel: p, feather: 5, vector: v, vectorFeather: 12), MaskSpec(pixel: p, feather: 60)]
+        for spec in specs {
+            func build(_ near: PixelRect?) -> CombinedMask {
+                MaskMath.buildCombined(spec, pixel: spec.pixel.map { _ in .surface(pm) }, vector: spec.vector.map { _ in .surface(vm) }, canvas: canvas, near: near)
+            }
+            let whole = build(nil)
+            for near in [PixelRect(x: 0, y: 0, width: 50, height: 50), PixelRect(x: 80, y: 90, width: 40, height: 30), PixelRect(x: 290, y: 210, width: 10, height: 10)] {
+                let part = build(near)
+                #expect(part.values.count <= near.area)
+                let worst = zip(whole.read(near), part.read(near)).map { abs($0 - $1) }.max()!
+                #expect(worst <= 2.0 / 65535, "\(spec) \(near): off by \(worst)")
+            }
+        }
+        #expect(MaskMath.cells(PixelRect(x: 100, y: 2000, width: 50, height: 100), canvas: PixelRect(x: 0, y: 0, width: 9000, height: 3000))
+            == PixelRect(x0: 0, y0: 0, x1: 2048, y1: 3000))
+        #expect(MaskMath.cells(PixelRect(x: -5, y: 0, width: 10, height: 2048), canvas: PixelRect(x: -100, y: 0, width: 200, height: 9000))
+            == PixelRect(x0: -100, y0: 0, x1: 100, y1: 2048))
+    }
 }
 
 @Suite struct AdvancedOpParityTests {

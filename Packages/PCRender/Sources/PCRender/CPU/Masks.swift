@@ -214,8 +214,24 @@ enum MaskMath {
         Float(UInt16(min(max(v, 0), 1) * 65535 + 0.5)) / 65535
     }
 
-    /// `masks::build_mask` over leaves: the combined, feathered mask over `canvas`.
-    static func buildCombined(_ spec: MaskSpec, pixel: RenderLeaf?, vector: RenderLeaf?, canvas: PixelRect) -> CombinedMask {
+    /// The most pixels of canvas a feathered mask is built over in one piece: its three planes of floats take 512 MB
+    /// (photocraft `MASK_BUDGET`). On a larger canvas only what a render sees is built (`near`).
+    static let maxDense = (512 << 20) / 12
+
+    /// The side of the squares of canvas `near` is rounded out to, so small renders side by side share a mask.
+    static let cell: Int32 = 2048
+
+    /// `region` rounded out to whole cells, on `canvas`.
+    static func cells(_ region: PixelRect, canvas: PixelRect) -> PixelRect {
+        func down(_ v: Int32) -> Int32 { Int32(clamping: Int64((Double(v) / Double(cell)).rounded(.down)) * Int64(cell)) }
+        func up(_ v: Int32) -> Int32 { Int32(clamping: Int64((Double(v) / Double(cell)).rounded(.up)) * Int64(cell)) }
+        return PixelRect(x0: down(region.x0), y0: down(region.y0), x1: up(region.x1), y1: up(region.y1)).intersect(canvas)
+    }
+
+    /// `masks::build_mask` over leaves: the combined, feathered mask over `canvas`, or over the part of it in `near`. That
+    /// part is blurred with the feather's reach of mask around it, so it gets the whole mask's values to within a level
+    /// or two of 65,535 (photocraft #17060).
+    static func buildCombined(_ spec: MaskSpec, pixel: RenderLeaf?, vector: RenderLeaf?, canvas: PixelRect, near: PixelRect? = nil) -> CombinedMask {
         let sv = vector == nil ? 0 : MaskSpec.featherSigma(spec.vectorFeather)
         let sp = pixel == nil ? 0 : MaskSpec.featherSigma(spec.feather)
         let vOut: Float = vector.map(LeafReader.outsideValue) ?? 1
@@ -226,6 +242,8 @@ enum MaskMath {
             area = area.union(grow(LeafReader.extent(p), sp))
         }
         area = area.intersect(canvas)
+        // Three box passes read 3(r + 1) past a pixel and the exact Gaussian 3 sigma, both under this.
+        if let near { area = area.intersect(near.outset(by: Int32((max(sv, sp) * 4).rounded(.up)) + 2)) }
         let outside = q16(pDef * vOut)
         if area.isEmpty { return CombinedMask(area: .empty, values: [], outside: outside) }
         let (w, h) = (area.width, area.height)
@@ -237,7 +255,10 @@ enum MaskMath {
             gaussian(&pm, w, h, sp)
             for i in v.indices { v[i] *= pm[i] }
         }
-        return CombinedMask(area: area, values: v.map(q16), outside: outside)
+        let whole = CombinedMask(area: area, values: v.map(q16), outside: outside)
+        guard let near, !near.contains(area) else { return whole }
+        let part = area.intersect(near)
+        return CombinedMask(area: part, values: whole.read(part), outside: outside)
     }
 }
 

@@ -28,7 +28,12 @@ public final class CPUCompositor: @unchecked Sendable {
 
     struct MaskKey: Hashable {
         let spec: MaskSpec, pixelVersion: UInt64, vectorVersion: UInt64, canvas: PixelRect
+        /// The part of the canvas the mask was built for (nil: all of it).
+        var near: PixelRect?
     }
+
+    /// The most canvas pixels a feathered mask is built over in one piece (a test lowers it).
+    var maxDenseMask = MaskMath.maxDense
 
     public init(tileSize: Int = 256, cacheBudget: Int = 768 << 20) {
         self.tileSize = max(16, tileSize)
@@ -135,7 +140,7 @@ public final class CPUCompositor: @unchecked Sendable {
         let ctx = plan.context
         func needMask(_ m: MaskSpec?) throws {
             guard let m, m.hasFeather, p.masks[m] == nil else { return }
-            p.masks[m] = try combinedMask(m, ctx: ctx, source: source)
+            p.masks[m] = try combinedMask(m, ctx: ctx, source: source, near: region)
         }
         for (i, op) in plan.ops.enumerated() {
             switch op {
@@ -176,13 +181,17 @@ public final class CPUCompositor: @unchecked Sendable {
         return (b.pushesBackdrop ? back : nil, filtered)
     }
 
-    func combinedMask(_ spec: MaskSpec, ctx: RenderContext, source: any RenderSource) throws -> CombinedMask {
+    /// The feathered mask `spec` describes, for a render of `region`: whole, or on a canvas past `maxDenseMask` pixels the
+    /// part around the region, as its working planes would otherwise take gigabytes however little is drawn.
+    func combinedMask(_ spec: MaskSpec, ctx: RenderContext, source: any RenderSource, near region: PixelRect) throws -> CombinedMask {
+        let near = ctx.canvas.area > maxDenseMask ? MaskMath.cells(region, canvas: ctx.canvas) : nil
         func version(_ id: LeafID?) throws -> UInt64 {
             guard let id else { return 0 }
             guard let v = source.leafVersion(id) else { throw PlanError.missingLeaf(id) }
             return v
         }
-        let key = MaskKey(spec: spec, pixelVersion: try version(spec.pixel), vectorVersion: try version(spec.vector), canvas: ctx.canvas)
+        let key = MaskKey(spec: spec, pixelVersion: try version(spec.pixel), vectorVersion: try version(spec.vector), canvas: ctx.canvas,
+                          near: near)
         lock.lock()
         if let hit = maskCache[key] { maskCache[key] = (hit.mask, touch()); lock.unlock(); return hit.mask }
         lock.unlock()
@@ -194,7 +203,7 @@ public final class CPUCompositor: @unchecked Sendable {
             guard let l = source.leaf(id) else { throw PlanError.missingLeaf(id) }
             return l
         }
-        let m = MaskMath.buildCombined(spec, pixel: pixel, vector: vector, canvas: ctx.canvas)
+        let m = MaskMath.buildCombined(spec, pixel: pixel, vector: vector, canvas: ctx.canvas, near: near)
         lock.lock()
         maskCache[key] = (m, touch())
         evict()
