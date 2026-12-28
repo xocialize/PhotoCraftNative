@@ -126,8 +126,13 @@ enum EditMenuCommands: CommandModule {
 
     /// Blends `after` back towards `before` over `area`: `before + opacity × (B(before, after) −
     /// before)` with blend mode `mode`, premultiplied so alpha changes fade too (photocraft
-    /// `fade_surface`).
-    static func fadeSurface(_ before: Surface, _ after: inout Surface, _ area: PixelRect, _ mode: BlendMode, _ opacity: Float) {
+    /// `fade_surface_in`).
+    ///
+    /// Blending a pixel the step left alone changes it in every mode but Normal, so with a
+    /// `selection` the result of those modes is applied by the selection's coverage. A pixel the
+    /// step changed outside it (a filter that moves pixels) still fades fully.
+    static func fadeSurface(_ before: Surface, _ after: inout Surface, _ area: PixelRect, _ mode: BlendMode, _ opacity: Float,
+                            selection: Surface? = nil) {
         let fmt = after.format
         let n = fmt.channels
         if area.isEmpty || n == 0 { return }
@@ -135,8 +140,8 @@ enum EditMenuCommands: CommandModule {
         var a = after.readRegion(area)
         guard a.count == b.count else { return }
         let k = min(max(opacity, 0), 1)
-        /// Lerps `pb` towards `pa` (`m` values each) into `out`.
-        func lerpPremul(_ pb: [Float], _ pa: [Float], _ alpha: Bool) -> [Float] {
+        /// Lerps `pb` towards `pa` (`m` values each) by `k` into `out`.
+        func lerpPremul(_ pb: [Float], _ pa: [Float], _ alpha: Bool, _ k: Float) -> [Float] {
             let m = pb.count
             var out = [Float](repeating: 0, count: m)
             if !alpha {
@@ -152,16 +157,20 @@ enum EditMenuCommands: CommandModule {
             out[m - 1] = ao
             return out
         }
+        let coverage = mode == .normal || n == 1 ? nil : selection?.coverage(area)
         for i in 0..<(a.count / n) {
             let r = (i * n)..<(i * n + n)
             let pb = Array(b[r]), pa = Array(a[r])
+            var s = coverage.map { min(max($0[i], 0), 1) } ?? 1
+            if s <= 0 && pa != pb { s = 1 }
+            if s <= 0 { continue }
             if mode == .normal || n == 1 {
-                let o = lerpPremul(pb, pa, fmt.alpha)
+                let o = lerpPremul(pb, pa, fmt.alpha, k)
                 a.replaceSubrange(r, with: o)
             } else {
                 let rb = PixelCodec.toRGBA(fmt, pb), ra = PixelCodec.toRGBA(fmt, pa)
                 let blended = Blend.composite(mode, backdrop: rb, source: ra, opacity: 1)
-                let o = lerpPremul([rb.x, rb.y, rb.z, rb.w], [blended.x, blended.y, blended.z, blended.w], true)
+                let o = lerpPremul([rb.x, rb.y, rb.z, rb.w], [blended.x, blended.y, blended.z, blended.w], true, k * s)
                 let enc = PixelCodec.fromRGBA(fmt, SIMD4(o[0], o[1], o[2], o[3]))
                 if enc.count >= n { a.replaceSubrange(r, with: enc[0..<n]) }
             }
@@ -181,16 +190,17 @@ enum EditMenuCommands: CommandModule {
         if now.format != before.format { throw EngineError.other("can't fade a step that changed the layer's pixel format") }
         let area = before.contentBounds.union(now.contentBounds)
         try s.edit("Fade \(src.label)") { doc, _ in
+            let selection = doc.selection
             let done: Bool? = doc.updateLayer(src.layer) { l -> Bool in
                 if src.mask {
                     guard var mk = l.mask else { return false }
-                    fadeSurface(before, &mk.surface, area, mode, opacity)
+                    fadeSurface(before, &mk.surface, area, mode, opacity, selection: selection)
                     mk.surface.prune()
                     l.mask = mk
                     return true
                 }
                 let painted: Void? = l.withRaster { (surf: inout Surface) -> Void in
-                    fadeSurface(before, &surf, area, mode, opacity)
+                    fadeSurface(before, &surf, area, mode, opacity, selection: selection)
                     surf.prune()
                 }
                 return painted != nil

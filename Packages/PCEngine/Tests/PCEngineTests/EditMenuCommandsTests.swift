@@ -85,6 +85,37 @@ fileprivate func texts(_ s: Session) throws -> [String] {
         #expect(throws: EngineError.self) { try s.execute("edit.fade", ["mode": "nonsense"]) }
     }
 
+    /// A blend mode's effect stays inside the selection the step ran in (photocraft #15603): the
+    /// pixels outside, which the step left alone, aren't blended with themselves.
+    @Test func fadeInABlendModeStaysInsideTheStepsSelection() throws {
+        for depth in [8, 16, 32] {
+            let s = try session(depth)
+            try s.execute("edit.fill", ["color": "#808080"])
+            try s.execute("select.rect", ["x": 0, "y": 0, "width": 10, "height": 10])
+            try s.execute("image.adjustments.invert")
+            let (inside, outside) = (try px(s, 5, 5)[0], try px(s, 30, 30)[0])
+            try s.execute("edit.fade", ["opacity": 100, "mode": "multiply"])
+            #expect(abs(try px(s, 30, 30)[0] - outside) < 1e-6, "depth \(depth): outside the selection stays \(outside)")
+            // Inside, Multiply of the grey and its inverse, as before.
+            #expect(abs(try px(s, 5, 5)[0] - outside * inside) < 0.01, "depth \(depth)")
+        }
+    }
+
+    /// The effect is weighted by the selection's coverage, and a pixel the step changed outside
+    /// the selection (Content-Aware Move's old place) still fades in full.
+    @Test func fadeInABlendModeFollowsTheCoverageAndStillReachesPixelsChangedOutside() throws {
+        let fmt = PixelFormat(mode: .rgb, sample: .f32, alpha: true)
+        let area = PixelRect(x0: 0, y0: 0, x1: 4, y1: 1)
+        var before = Surface(format: fmt), after = Surface(format: fmt), selection = Surface(format: PixelFormat(mode: .grayscale, sample: .f32, alpha: false))
+        before.writeRegion(area, [Float](repeating: 0.5, count: 12).enumerated().flatMap { $0.offset % 3 == 2 ? [$0.element, 1] : [$0.element] })
+        // Pixels: selected, half selected, outside and unchanged, outside but changed.
+        after.writeRegion(area, [0.4, 0.4, 0.4, 1, 0.4, 0.4, 0.4, 1, 0.5, 0.5, 0.5, 1, 0.4, 0.4, 0.4, 1])
+        selection.writeRegion(area, [1, 0.5, 0, 0])
+        EditMenuCommands.fadeSurface(before, &after, area, .multiply, 1, selection: selection)
+        let v = after.readRegion(area)
+        for (i, want) in ([0.2, 0.35, 0.5, 0.2] as [Float]).enumerated() { #expect(abs(v[i * 4] - want) < 1e-5, "pixel \(i): \(v[i * 4])") }
+    }
+
     @Test func purgeCommands() throws {
         let s = try session(8)
         #expect(!s.isEnabled("edit.purge.undo"))
