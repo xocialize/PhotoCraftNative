@@ -412,8 +412,12 @@ enum PrintCommands: CommandModule {
 
     static func package(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let cmd = "file.package"
-        guard let dir = p["dir"]?.stringValue, !dir.isEmpty else { throw bad(cmd, #"missing "dir" (where to create the package folder)"#) }
+        guard var dir = p["dir"]?.stringValue, !dir.isEmpty else { throw bad(cmd, #"missing "dir" (where to create the package folder)"#) }
         guard let d = s.active else { throw EngineError.noDocument }
+        let fs = s.services.fileSystem
+        // The copies are relinked by path: a relative one would be resolved against another folder
+        // than the one `dir` is relative to.
+        if !dir.hasPrefix("/"), let url = fs.localURL(dir) { dir = url.path }
         let doc = d.doc
         let name = FileCommands.stem(d.path ?? doc.name)
         // The native format keeps external links; a PSD package embeds or flattens them.
@@ -423,38 +427,165 @@ enum PrintCommands: CommandModule {
         case let f?: throw bad(cmd, "unknown package format `\(f)` (pcraft|psd|psb)")
         case nil: ext = "pcraft"
         }
-        let folder = FileCommands.join(dir, FileCommands.sanitize(name))
-        let linksDir = FileCommands.join(folder, "Links")
+        let overwrite: Bool
+        switch p["overwrite"] {
+        case nil, .null?: overwrite = false
+        case .bool(let v)?: overwrite = v
+        case let v?: throw bad(cmd, "`overwrite` must be true or false, got \(v.serialized())")
+        }
+        // `sanitize` gives one name (no separator, no `.` or `..`), so the package folder is always
+        // a child of `dir`: replacing it never touches `dir` or anything else in it.
+        let file = FileCommands.sanitize(name)
+        let folder = FileCommands.join(dir, file)
+        guard fs.localURL(folder) != nil else {
+            // Whole files only: nothing can be moved, so an existing package is left alone.
+            if fs.exists(folder) || fs.isDirectory(folder) {
+                throw other("the package folder \(folder) already exists, and folders can't be replaced here: choose another destination")
+            }
+            return try buildPackage(s, doc, file: file, ext: ext, folder: folder, build: folder)
+        }
+        let existed = try checkPackageFolder(cmd, folder, overwrite: overwrite)
+        // `overwrite` replaces this document's own package, not another folder that has its name.
+        if existed, !holdsPackage(folder, file) {
+            throw other("cannot package into \(folder): it does not hold the package of this document (no \(file).\(ext) in it), so it is not replaced; choose another destination or move that folder")
+        }
+        // The package is built next to `folder` and moved there when done: an earlier package in
+        // `folder` may be the document itself, its links still read from there.
+        let build = try packageSibling(folder, "package-new")
+        do { try FileManager.default.createDirectory(atPath: build, withIntermediateDirectories: true) } catch {
+            throw other("cannot create \(build): \(error.localizedDescription)")
+        }
+        do {
+            let r = try buildPackage(s, doc, file: file, ext: ext, folder: folder, build: build)
+            try installPackage(build, folder, existed: existed)
+            return r
+        } catch {
+            try? FileManager.default.removeItem(atPath: build)
+            throw error
+        }
+    }
+
+    /// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
+    /// moved to `folder` (photocraft `build_package`).
+    static func buildPackage(_ s: Session, _ doc: Document, file: String, ext: String, folder: String, build: String) throws -> JSONValue {
+        let linksDir = FileCommands.join(folder, "Links"), buildLinks = FileCommands.join(build, "Links")
+        let links = doc.walk().compactMap { e -> (LayerId, String)? in
+            guard case .smart(let so) = e.layer.content, case .linked(let path) = so.source,
+                  // A PSD's placed file is in the document's own blocks: no file to collect.
+                  SmartCommands.embeddedSourceBytes(doc.metadata, so.source) == nil else { return nil }
+            return (e.layer.id, path)
+        }
+        // Packaged into the open package's own folder, a link already in its `Links` keeps its
+        // name: the open document's link then still finds the same file once the folder is
+        // replaced, and another file with that name takes a numbered one instead.
+        let there = FileCommands.fileIdentity(s, linksDir)
+        var own: [String: String] = [:]
+        for path in Set(links.map(\.1)).sorted() where FileCommands.fileIdentity(s, (path as NSString).deletingLastPathComponent) == there {
+            // Two whose names differ only in case can't both keep them: the new package's names are
+            // unique ignoring case. Refused before the old folder, which they read, is replaced.
+            if let twin = own.updateValue(path, forKey: FileCommands.fileName(path).lowercased()) {
+                throw other("cannot package into \(folder): the document links to \(twin) and \(path), whose names differ only in case; relink one of them first")
+            }
+        }
         // Copy every linked file once; relink the copy of the document to the copies.
-        var copied: [(String, String)] = []
+        var copied: [(path: String, name: String)] = []
+        var taken: Set<String> = []
         var relinks: [(LayerId, String)] = []
         var missing: [String] = []
-        for e in doc.walk() {
-            guard case .smart(let so) = e.layer.content, case .linked(let path) = so.source else { continue }
-            let target: String
-            if let t = copied.first(where: { $0.0 == path })?.1 {
-                target = t
-            } else {
-                var fname = FileCommands.fileName(path)
-                if copied.contains(where: { FileCommands.fileName($0.1) == fname }) { fname = "\(copied.count)-\(fname)" }
-                let t = FileCommands.join(linksDir, fname)
-                guard let bytes = try? FileCommands.readFile(s, path) else {
-                    missing.append(path)
-                    continue
-                }
-                try FileCommands.writeFile(s, t, bytes)
-                copied.append((path, t))
-                target = t
+        for (id, path) in links {
+            if let name = copied.first(where: { $0.path == path })?.name {
+                relinks.append((id, name))
+                continue
             }
-            relinks.append((e.layer.id, target))
+            if missing.contains(path) { continue }
+            guard let bytes = try? FileCommands.readFile(s, path) else {
+                missing.append(path)
+                continue
+            }
+            // A name no other copy has or keeps, ignoring case (macOS folders do): `<stem>_<n>.<ext>`
+            // after a clash.
+            let base = FileCommands.fileName(path)
+            let end = (base as NSString).pathExtension
+            var name = base
+            var n = 1
+            while taken.contains(name.lowercased()) || own[name.lowercased()].map({ $0 != path }) ?? false {
+                name = end.isEmpty ? "\(base)_\(n)" : "\((base as NSString).deletingPathExtension)_\(n).\(end)"
+                n += 1
+            }
+            try FileCommands.writeFile(s, FileCommands.join(buildLinks, name), bytes)
+            taken.insert(name.lowercased())
+            copied.append((path, name))
+            relinks.append((id, name))
         }
         let t = WebCommands.scratch(s, doc)
-        for (id, path) in relinks { try relink(t, id, path) }
-        let out = FileCommands.join(folder, "\(FileCommands.sanitize(name)).\(ext)")
-        guard let pdoc = t.active?.doc else { throw EngineError.noDocument }
-        let warnings = try FileCommands.saveDoc(s, pdoc, out)
-        return ["folder": .string(folder), "document": .string(out), "links": .strings(copied.map(\.1)), "missing": .strings(missing),
-                "warnings": .strings(warnings)]
+        // Relinked to the copies where they are now (relinking reads them), then pointed at where
+        // they will be: the same bytes. PSD and PSB embed the files, which are read while the
+        // document is written, so there the links stay at the copies that exist now.
+        for (id, name) in relinks { try relink(t, id, FileCommands.join(buildLinks, name)) }
+        guard var packaged = t.active?.doc else { throw EngineError.noDocument }
+        if ext == "pcraft" {
+            for (id, name) in relinks {
+                try SmartCommands.updateSmart(&packaged, id) { $0.source = .linked(path: FileCommands.join(linksDir, name)) }
+            }
+        }
+        let warnings = try FileCommands.saveDoc(s, packaged, FileCommands.join(build, "\(file).\(ext)"))
+        return ["folder": .string(folder), "document": .string(FileCommands.join(folder, "\(file).\(ext)")),
+                "links": .strings(copied.map { FileCommands.join(linksDir, $0.name) }), "missing": .strings(missing), "warnings": .strings(warnings)]
+    }
+
+    /// Whether a package folder is there already (photocraft #14075): without `overwrite` that is
+    /// an error naming it, before anything is written. A file or a symbolic link in its place is
+    /// refused either way, not removed.
+    static func checkPackageFolder(_ cmd: String, _ folder: String, overwrite: Bool) throws -> Bool {
+        // Of the link itself, not what it points at.
+        guard let type = (try? FileManager.default.attributesOfItem(atPath: folder))?[.type] as? FileAttributeType else { return false }
+        guard type == .typeDirectory else {
+            throw other("cannot package into \(folder): it is \(type == .typeSymbolicLink ? "a symbolic link" : "a file"), not a package folder")
+        }
+        if !overwrite { throw bad(cmd, "the package folder \(folder) already exists: pass \"overwrite\": true to replace it") }
+        return true
+    }
+
+    /// Whether `folder` holds the package of the document `file`, in any of the formats Package
+    /// writes: the folder's name alone does not say whose it is. (A `.pcraft` may be a folder.)
+    static func holdsPackage(_ folder: String, _ file: String) -> Bool {
+        ["pcraft", "psd", "psb"].contains { FileManager.default.fileExists(atPath: FileCommands.join(folder, "\(file).\($0)")) }
+    }
+
+    /// A sibling of `folder` that does not exist yet: `.<tag>`, numbered when taken.
+    static func packageSibling(_ folder: String, _ tag: String) throws -> String {
+        let parent = (folder as NSString).deletingLastPathComponent
+        for n in 0..<1000 {
+            let path = FileCommands.join(parent, n == 0 ? ".\(tag)" : ".\(tag)-\(n)")
+            if (try? FileManager.default.attributesOfItem(atPath: path)) == nil { return path }
+        }
+        throw other("cannot package into \(folder): no free name for a temporary folder next to it")
+    }
+
+    /// Moves the finished package `built` to `folder`, replacing the old one (`existed`) only now,
+    /// so a failure before this leaves it as it was. The old one is moved aside first and put back
+    /// if the new one can't take its place (photocraft `install_package`).
+    static func installPackage(_ built: String, _ folder: String, existed: Bool) throws {
+        let fm = FileManager.default
+        func move(_ from: String, _ to: String) throws {
+            do { try fm.moveItem(atPath: from, toPath: to) } catch {
+                throw other("cannot replace the package folder \(folder): \(error.localizedDescription)")
+            }
+        }
+        // Checked again right before it is moved aside: a file or a symbolic link that took the
+        // folder's place while the package was built is refused and left there.
+        guard existed, try checkPackageFolder("file.package", folder, overwrite: true) else { return try move(built, folder) }
+        let old = try packageSibling(folder, "package-old")
+        try move(folder, old)
+        do { try move(built, folder) } catch {
+            do { try fm.moveItem(atPath: old, toPath: folder) } catch let back {
+                throw other("\(error); the old package is in \(old) (\(back.localizedDescription))")
+            }
+            throw error
+        }
+        do { try fm.removeItem(atPath: old) } catch {
+            throw other("the package is in \(folder), but its old copy \(old) could not be removed: \(error.localizedDescription)")
+        }
     }
 
     /// Points layer `id`'s linked smart object at `path` (photocraft runs
@@ -546,7 +677,7 @@ enum PrintCommands: CommandModule {
             CommandSpec("file.printOneCopy", "Print One Copy", menu: ["File"], shortcut: "Cmd+Alt+Shift+P",
                         params: "{} (the last Print settings, one copy; any Print key overrides)", module: m, enabled: hasDoc, run: printOneCopy),
             CommandSpec("file.package", "Package…", menu: ["File"],
-                        params: ##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft"} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/)"##,
+                        params: ##"{"dir":folder,"format":"pcraft|psd|psb"="pcraft","overwrite":bool=false (replace the package this document already has there)} → {folder, document, links, missing} (copies the document and its linked files into <dir>/<name>/, relinked to Links/)"##,
                         module: m, enabled: hasDoc, run: package),
             CommandSpec("file.export.pathsToIllustrator", "Paths to Illustrator…", menu: ["File", "Export"],
                         params: ##"{"path":str? (.ai; omit to return the text),"paths":"all|work|<path name>"="all"} → {path, paths}"##,
