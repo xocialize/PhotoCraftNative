@@ -1059,13 +1059,15 @@ func bridgeMCP(_ server: FakeServer, token: String = controlToken) throws -> Pho
         #expect(try await read("photocraft://document")["document"] == .null)
         _ = try jsonOf(try await call(c, "doc_new", ["width": 8, "height": 6]))
         #expect(try await read("photocraft://document")["width"] == 8)
-        // Edit › Purge › All's `enabled` can flip with process-wide caches other tests fill.
+        // Edit › Purge › All's `enabled`, and its reason with it, can flip with process-wide caches other tests fill.
         func stable(_ v: JSONValue) -> JSONValue {
-            .array((v.arrayValue ?? []).map { $0["id"] == "edit.purge.all" ? $0.removing("enabled") : $0 })
+            .array((v.arrayValue ?? []).map { $0["id"] == "edit.purge.all" ? $0.removing("enabled").removing("disabledReason") : $0 })
         }
         let commands = stable(try await read("photocraft://commands"))
         #expect((commands.arrayValue?.count ?? 0) > 100)
-        #expect(commands == stable(try jsonOf(try await call(c, "command_list"))))
+        let listed = stable(try jsonOf(try await call(c, "command_list")))
+        let differ = zip(commands.arrayValue ?? [], listed.arrayValue ?? []).filter { $0 != $1 }.map { "\($0.serialized()) / \($1.serialized())" }
+        #expect(commands == listed, "\(differ.joined(separator: "\n"))")
         await #expect(throws: (any Error).self) { try await c.readResource(uri: "photocraft://missing") }
         #expect(image(try await call(c, "render_preview", ["max_side": 4])) != nil)
         await disconnect(c, s)

@@ -32,7 +32,7 @@ import Testing
             #expect(spec.menu == c.menu, "\(spec.id)")
             #expect(spec.shortcut == c.shortcut, "\(spec.id)")
             // The catalogue cannot hold notation photocraft assembles at run time.
-            if c.params != "{} (see photocraft source)" { #expect(spec.params == c.params, "\(spec.id)") }
+            if c.params != "{} (see photocraft source)" { #expect(spec.params == PhotocraftExtensions.expected(c), "\(spec.id)") }
             #expect(spec.module == c.module, "\(spec.id)")
         }
     }
