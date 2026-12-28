@@ -2,13 +2,14 @@
 //
 // What a frontend calls to open and save documents. Opening imports through PCIO and applies the
 // Color Settings open policy; saving makes the file the document's own (its name and path change,
-// it is no longer dirty) unless it is a flat file that can't hold the document, which is written
-// as a copy. Crash recovery autosaves dirty documents as `.pcraft` bundles in a
-// recovery folder (PCFormat's `RecoveryStore`), which the app restores at launch.
+// it is no longer dirty) unless the file can't hold the whole document, which is then written as a
+// copy. Crash recovery autosaves dirty documents as `.pcraft` bundles in a recovery folder
+// (PCFormat's `RecoveryStore`), which the app restores at launch.
 
 import Foundation
 import PCDocument
 import PCFormat
+import PCIO
 import PCIOCore
 import PCRender
 
@@ -105,7 +106,11 @@ extension Session {
             target = path
         } else {
             guard let own = st.path, EngineIO.savesInPlace(own), !st.sourceReadOnly else {
-                throw EngineError.other("Save writes back only to the document's own PSD, PSB or .pcraft file")
+                throw EngineError.other("Save writes back only to the document's own PSD, PSB, OpenRaster or .pcraft file")
+            }
+            let lost = EngineIO.losses(st.doc, at: own)
+            if !lost.isEmpty {
+                throw EngineError.other("\(own) was left unchanged: it can't keep \(lost.joined(separator: "; ")). Save the document as a .pcraft file")
             }
             target = own
         }
@@ -131,9 +136,12 @@ extension Session {
     /// written the file. Unless it was a copy, the file becomes the document's (still dirty if it
     /// was edited after the job was taken), and the Save Document script event and Image Assets
     /// run. A document closed meanwhile has nothing to update.
+    ///
+    /// Copy or not, another open document that was the file no longer is (`detachOthers`).
     @discardableResult
     public func finishSave(_ job: SaveJob, _ written: SaveJob.Written) throws -> SaveOutcome {
         var assets: JSONValue?
+        let detached = detachOthers(from: job.path, savedBy: job.docId)
         if !job.copy, let i = documents.firstIndex(where: { $0.id == job.docId }) {
             // File identity is not a history step; a stale revision (an edit since) stays dirty.
             try updateDocument(at: i) { d in
@@ -146,16 +154,52 @@ extension Session {
             assets = AutomateCommands.documentSaved(self, i)
             publish()
         }
-        return SaveOutcome(path: job.path, warnings: written.warnings, copy: job.copy, assets: assets, stats: written.stats)
+        return SaveOutcome(path: job.path, warnings: written.warnings + detached, copy: job.copy, assets: assets, stats: written.stats)
     }
 
-    /// Whether saving document `st` to `path` writes a copy (photocraft `saves_copy`): a flat file
-    /// that can't hold the document (its layers, or the layered file it lives in) is a copy, as
-    /// in Photoshop, so Save still writes the layered original and the edits stay unsaved
-    /// (#2550); so is a TIFF whose layers TIFF Options discards.
+    /// After document `saver` was written to `path`: every other open document that was that file has none any more and
+    /// is unsaved, or its next Save would write over the new file. Returns a warning for each (photocraft
+    /// `detach_others_from_file`, #27260). `locate` turns a document's path into one on this disk, for a session whose
+    /// paths are relative to a folder (nil: no such file). Call it once the file is written, since a save can replace a
+    /// link by a file of its own.
+    public func detachOthers(from path: String, savedBy saver: DocId, locate: ((String) -> String?)? = nil) -> [String] {
+        let onDisk: (String) -> String? = { p in locate.map { $0(p) } ?? self.services.fileSystem.localURL(p)?.path }
+        let others = documents.indices.filter { documents[$0].id != saver && documents[$0].path != nil }
+        guard !others.isEmpty else { return [] }
+        let file = onDisk(path)
+        // Files on this disk are compared as files (another spelling, a link), others by their paths.
+        let isFile: (String) -> Bool = { p in
+            if let file, let q = onDisk(p) { return FileCommands.sameFile(q, file) }
+            return locate == nil && file == nil && p == path
+        }
+        var warnings: [String] = []
+        for i in others where documents[i].path.map(isFile) == true {
+            let id = documents[i].id
+            try? updateDocument(at: i) { d in
+                d.path = nil
+                // Before every revision: no undo makes it look saved.
+                d.savedRevision = 0
+            }
+            // What its writer knows of the file is about one that is gone.
+            dropSaveSlot(id)
+            warnings.append("document \(i) ('\(documents[i].doc.name)') no longer has a file and is marked unsaved: this save replaced it; save it under a new name to keep it")
+        }
+        if !warnings.isEmpty { publish() }
+        return warnings
+    }
+
+    /// Whether saving document `st` to `path` writes a copy (photocraft `saves_copy`): the file can't hold the document
+    /// (a flat one its layers or the layered file it lives in, #2550; a layered one whatever its format has no place
+    /// for, `EngineIO.losses`), so the document keeps its file and the edits stay unsaved, as in Photoshop. So is a
+    /// TIFF whose layers TIFF Options discards.
     static func savesCopy(_ st: DocState, _ path: String, tiffLayers: Bool?) -> Bool {
-        let layered = { (p: String) in EngineIO.savesInPlace(p) || ["tif", "tiff"].contains(EngineIO.fileExtension(p) ?? "") }
-        return tiffLayers == false || (!layered(path) && (plainRaster(st.doc) == nil || (st.path.map(layered) ?? false)))
+        if tiffLayers == false { return true }
+        let tiff = { (p: String) in ["tif", "tiff"].contains(EngineIO.fileExtension(p) ?? "") }
+        if EngineIO.holds(st.doc, at: path) { return false }
+        let lost = !EngineIO.losses(st.doc, at: path).isEmpty
+        // A TIFF holds the layers, except those of a Lab or Multichannel document, which it saves flat.
+        if tiff(path), !lost, DocumentIO.tiffKeepsLayers(st.doc) { return false }
+        return lost || plainRaster(st.doc) == nil || (st.path.map { EngineIO.savesInPlace($0) || tiff($0) } ?? false)
     }
 
     /// The document's one layer when it is a plain raster a flat file holds as is: visible, opaque,

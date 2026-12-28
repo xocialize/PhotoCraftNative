@@ -47,6 +47,9 @@ public struct IOOptions: Sendable {
     /// The converter of a CMYK document's ICC profile (see `CMYKConverterFactory`); nil keeps the
     /// process-wide CMYK conversion (or an enclosing `ColorConvert.withCMYK` scope).
     public var cmykConverter: CMYKConverterFactory?
+    /// Whether an ICC profile is sRGB, which OpenRaster readers assume, so leaving it out loses nothing; nil warns about
+    /// every profile (PCIO has no colour management of its own).
+    public var isSRGBProfile: (@Sendable ([UInt8]) -> Bool)?
     /// PSD/PSB and layered TIFF: read and embed the files linked smart objects name (see
     /// `PSDExportOptions.readLinkedFiles`). On by default; automation turns it off.
     public var readLinkedFiles = true
@@ -325,7 +328,8 @@ public enum DocumentIO {
         case "af", "afdesign", "afphoto", "afpub":
             throw PCIOError.unsupported("Affinity export is not implemented; save a new PSD, PNG or .pcraft copy")
         case "ora":
-            return try OpenRaster.export(doc, compositor: options.compositor, codec: options.codec)
+            let isSRGB = doc.iccProfile.map { options.isSRGBProfile?($0) ?? false } ?? false
+            return try OpenRaster.export(doc, compositor: options.compositor, codec: options.codec, isSRGB: isSRGB)
         case PcraftFormat.fileExtension:
             let previews = try previews(doc, options, progress: 0.3).options
             try options.interrupt.check()

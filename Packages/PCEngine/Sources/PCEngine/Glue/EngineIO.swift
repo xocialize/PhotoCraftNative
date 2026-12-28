@@ -150,6 +150,7 @@ public enum EngineIO {
                           codec: PlatformImageCodec(jpegQuality: jpegQuality), interrupt: interrupt, placeSource: placeSource)
         o.photoshopRecordConventions = true
         o.cmykConverter = { DocumentCMYK.converter(forProfile: $0) }
+        o.isSRGBProfile = isSRGB
         // An untrusted session's stored paths are document data: embed none of them.
         o.readLinkedFiles = readLinkedFiles && services.fileSystem.readsDocumentPaths
         return o
@@ -196,6 +197,28 @@ public enum EngineIO {
 
     /// Whether a save without a new path may write back to `path` (photocraft `saves_in_place`).
     public static func savesInPlace(_ path: String) -> Bool { fileExtension(path).map(layeredExtension) ?? false }
+
+    /// Whether a file with the lower-case extension `ext` holds the whole of `doc`, so it can be the document's own
+    /// file: a `.pcraft` always, a PSD, PSB or OpenRaster file when it leaves nothing out, a flat file never. A save to
+    /// a format that doesn't hold the document is a copy, and Save goes through Save As, so an editable original is
+    /// never overwritten with less than it had (photocraft `file_cmds::holds`, #3806).
+    public static func holds(_ doc: Document, as ext: String) -> Bool { layeredExtension(ext) && losses(doc, as: ext).isEmpty }
+
+    /// `holds` for the file at `path`: whether Save may write `doc` back to it.
+    public static func holds(_ doc: Document, at path: String) -> Bool { fileExtension(path).map { holds(doc, as: $0) } ?? false }
+
+    /// What a save of `doc` to `path` would leave out when its format is a layered one that can't hold it (photocraft
+    /// `file_cmds::losses_at`).
+    public static func losses(_ doc: Document, at path: String) -> [String] { fileExtension(path).map { losses(doc, as: $0) } ?? [] }
+
+    static func losses(_ doc: Document, as ext: String) -> [String] {
+        DocumentIO.losses(doc, as: ext, isSRGB: ext == "ora" && doc.iccProfile.map(isSRGB) ?? false)
+    }
+
+    /// Whether ICC profile `bytes` is sRGB, however it is written.
+    @Sendable static func isSRGB(_ bytes: [UInt8]) -> Bool {
+        (try? ColorCommands.profile(fromBytes: bytes))?.sameColors(as: BuiltinProfile.srgb.profile) ?? false
+    }
 
     /// Imports `bytes` named `name` into a document (photocraft `file_cmds::import`).
     public static func importFile(name: String, bytes: [UInt8], services: EngineServices, interrupt: Interrupt = .none) throws -> ImportResult {

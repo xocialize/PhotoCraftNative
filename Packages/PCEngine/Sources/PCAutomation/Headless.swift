@@ -206,8 +206,8 @@ public final class Headless {
         return "invalid utf-8"
     }
 
-    /// Saves (exports by extension). With no path, saves to the document's own path — only a
-    /// layered file, in its own format (#416).
+    /// Saves (exports by extension). With no path, saves to the document's own path: only a
+    /// layered file that holds the whole document, in its own format (#416, #3806).
     @discardableResult
     public func save(index: Int?, path: String?, format: String?, options: FlatFiles.ExportOptions = .init()) throws -> JSONValue {
         let i = try docIndex(index)
@@ -219,9 +219,11 @@ public final class Headless {
         } else if let p = storedPath {
             let own = FlatFiles.extensionOf(path: p)
             let written = format.map { String($0.drop(while: { $0 == "." })).lowercased() } ?? own
-            if !FlatFiles.savesInPlace(p) || written != own {
+            if !EngineIO.holds(doc, at: p) || written != own {
+                let lost = EngineIO.losses(doc, at: p)
+                let why = lost.isEmpty ? "" : " (it can't keep: \(lost.joined(separator: "; ")))"
                 throw AutomationError.badRequest(
-                    "pass `path`: without one, only a PSD, PSB or .pcraft file is written back, in its own format, so `\(p)` was left unchanged")
+                    "pass `path`: without one, only a PSD, PSB, .pcraft or OpenRaster file that holds the whole document is written back, in its own format, so `\(p)` was left unchanged\(why)")
             }
             target = p
         } else {
@@ -241,10 +243,16 @@ public final class Headless {
             warnings = ws
         }
         warnings += FlatFiles.missingFontWarnings(doc)
-        // A layered save is a full write, not a flattened copy: it records the revision as saved
-        // and makes the file the document's path. A flat export is a copy (#1547).
+        // Copy or not, another document that was that file no longer is: opening it reads what was written.
+        switch filesystem {
+        case .workspace(let w): warnings += session.detachOthers(from: target, savedBy: doc.id, locate: w.writeLocation)
+        default: warnings += session.detachOthers(from: target, savedBy: doc.id)
+        }
+        // A layered save that holds the whole document is a full write, not a flattened copy: it
+        // records the revision as saved and makes the file the document's path. A flat export, or a
+        // layered file that drops part of the document, is a copy and leaves both alone (#1547, #3806).
         let ext = format.map { String($0.drop(while: { $0 == "." })).lowercased() } ?? FlatFiles.extensionOf(path: target)
-        if let ext, FlatFiles.layeredExtension(ext) {
+        if let ext, EngineIO.holds(doc, as: ext) {
             // Saving by index must not retarget the next automation command.
             let previous = session.activeIndex
             _ = session.setActive(i)

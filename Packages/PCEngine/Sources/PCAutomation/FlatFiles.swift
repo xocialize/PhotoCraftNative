@@ -180,10 +180,10 @@ public enum FlatFiles {
 
     /// Whether `ext` names a layered document format: a save to one becomes the document's file
     /// (photocraft `layered_extension`).
-    public static func layeredExtension(_ ext: String) -> Bool { ["psd", "psb", "pcraft", "ora"].contains(ext) }
+    public static func layeredExtension(_ ext: String) -> Bool { EngineIO.layeredExtension(ext) }
 
-    /// Whether a save without a new path may write back to `path`: layered files only
-    /// (photocraft `saves_in_place`).
+    /// Whether a save without a new path may write back to `path` as far as its format goes: layered
+    /// files only (photocraft `saves_in_place`). Whether the document fits is `EngineIO.holds`.
     public static func savesInPlace(_ path: String) -> Bool { extensionOf(path: path).map(layeredExtension) ?? false }
 
     /// Whether `path` names a document template (photocraft `is_template`).

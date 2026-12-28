@@ -103,7 +103,7 @@ import so a document → PSD → document round trip returns the same document.
 
 | Format | Import | Export | Notes |
 |---|---|---|---|
-| OpenRaster (`.ora`) | layers, groups, blend modes (`svg:*` and Krita `krita:*` ids), opacity, visibility, offsets, `edit-locked`; `stack.xml` through `XMLParser` with external entities off | layers as PNG (non-raster layers rendered by the compositor, then masked as photocraft does), merged image, thumbnail | `OpenRaster` |
+| OpenRaster (`.ora`) | layers, groups, blend modes (`svg:*` and Krita `krita:*` ids), opacity, visibility, offsets, `edit-locked`; `stack.xml` through `XMLParser` with external entities off | layers as PNG (non-raster layers rendered by the compositor, then masked as photocraft does), merged image, thumbnail; `losses` lists what a save would drop without rendering (photocraft `ora_losses`) | `OpenRaster` |
 | Krita (`.kra`) | the merged PNG as an editable raster layer (photocraft's scope: not Krita's layer tree) | — (photocraft never writes `.kra`) | `Krita` |
 | Paint.NET (`.pdn`, PDN3) | layers, blend modes, opacity, visibility (NRBF reader per MS-NRBF) | — (photocraft is import-only) | `PaintDotNet` |
 | Layered TIFF | Photoshop tags 37724/34377 transcoded to a PSD model in either byte order, then the PSD importer; the TIFF's own ICC/resolution/XMP win | the PSD exporter's layer section and resources in the file's byte order next to the composite; Gray/RGB/CMYK 8/16/32, BigTIFF when needed; Lab and Multichannel save flat with a warning | `TIFFLayers`, `LayeredTIFF`, `PSDTIFF`; corpus: all 36 PSDs transcode to TIFF and back byte-identically in both orders |

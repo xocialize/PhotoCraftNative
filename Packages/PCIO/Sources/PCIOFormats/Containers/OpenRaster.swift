@@ -518,8 +518,8 @@ public enum OpenRaster {
 
     private struct Writer {
         let doc: Document
-        let compositor: any DocumentCompositor
-        let codec: any FlatImageCodec
+        /// What renders and encodes the layers' pixels; nil only collects the warnings (`losses`).
+        let output: (compositor: any DocumentCompositor, codec: any FlatImageCodec)?
         var zip: ZipWriter
         var xml = ""
         var next = 0
@@ -543,14 +543,43 @@ public enum OpenRaster {
             attrs += " composite-op=\"\(op)\""
             if layer.locks.all || layer.locks.pixels { attrs += " edit-locked=\"true\"" }
             if layer.locks.transparency { attrs += " alpha-preserve=\"true\"" }
+            // OpenRaster's one edit lock reopens as Lock All; it has no position lock (photocraft #7018).
+            if layer.locks.pixels && !layer.locks.all {
+                warnings.layer(layer.name, "Lock Image Pixels was saved as OpenRaster's edit lock; it reopens as Lock All")
+            }
+            // The Background's position lock is part of being the Background, not one the user set: every new
+            // document has it, and OpenRaster has no Background to keep it on.
+            if layer.locks.position && !layer.locks.all && !doc.isBackground(layer.id) {
+                warnings.layer(layer.name, "Lock Position is not saved to OpenRaster")
+            }
             if layer.clipped {
                 warnings.layer(layer.name, "OpenRaster has no clipping masks; these layers were saved unclipped")
+            }
+            if layer.excludedChannels != 0 {
+                warnings.layer(layer.name, "OpenRaster drops channel blending restrictions from editable layers")
+            }
+            if !layer.blendIf.isDefault {
+                warnings.layer(layer.name, "OpenRaster drops Blend If settings from editable layers")
             }
             if !layer.effects.items.isEmpty || layer.effects.psdRaw != nil {
                 warnings.layer(layer.name, "layer styles are not saved to OpenRaster")
             }
-            if layer.vectorMask?.enabled == true {
+            // A turned-off mask is still the layer's: it is lost as well.
+            if layer.vectorMask != nil {
                 warnings.layer(layer.name, "vector masks are not saved to OpenRaster")
+            }
+            // Nor these (photocraft #23399).
+            if layer.label != .none {
+                warnings.layer(layer.name, "colour labels are not saved to OpenRaster")
+            }
+            if layer.linkGroup != nil {
+                warnings.layer(layer.name, "layer links are not saved to OpenRaster")
+            }
+            if layer.xmp != nil {
+                warnings.layer(layer.name, "layer metadata (XMP) is not saved to OpenRaster")
+            }
+            if layer.video != nil {
+                warnings.layer(layer.name, "video layers are saved to OpenRaster as their current frame")
             }
             if layer.fillOpacity < 1 {
                 if isGroup {
@@ -562,6 +591,24 @@ public enum OpenRaster {
             return attrs
         }
 
+        /// What saving a non-group layer's pixels loses: a type, shape, fill or smart object layer becomes pixels, and
+        /// its pixel mask is applied to them (a turned-off one is dropped).
+        mutating func contentWarnings(_ layer: Layer) {
+            if case .raster = layer.content {} else {
+                warnings.layer(layer.name, "\(layer.content.kindName.lowercased()) layers are saved to OpenRaster as pixels")
+            }
+            guard let mask = layer.mask else { return }
+            if mask.enabled {
+                if mask.feather > 0 {
+                    warnings.layer(layer.name, "layer mask feathering is not applied in OpenRaster")
+                }
+                warnings.layer(layer.name, "layer masks were applied to the layer pixels")
+            } else {
+                // Not applied to the pixels, and OpenRaster has nowhere else to keep it.
+                warnings.layer(layer.name, "disabled layer masks are not saved to OpenRaster")
+            }
+        }
+
         /// The layer's own pixels (straight RGBA floats) and their bounds; its pixel mask applied.
         ///
         /// A non-raster layer is rendered by compositing a document holding only that layer, as
@@ -569,7 +616,7 @@ public enum OpenRaster {
         /// no layer mask, no effects; its vector mask stays), over the canvas (photocraft
         /// `render_layer` over `composite_bounds`; the compositor cannot report bounds, so the
         /// canvas is rendered and transparent margins are cropped).
-        mutating func pixels(_ layer: Layer) throws -> (rect: PixelRect, px: [Float]) {
+        func pixels(_ layer: Layer, _ compositor: any DocumentCompositor) throws -> (rect: PixelRect, px: [Float]) {
             let canvas = doc.bounds
             var rect: PixelRect
             var buf: [Float]
@@ -590,14 +637,9 @@ public enum OpenRaster {
                 soloDoc.layers = [solo]
                 rect = canvas
                 try OpenRaster.admitLayer(rect)
-                warnings.layer(layer.name, "\(layer.content.kindName.lowercased()) layers are saved to OpenRaster as pixels")
                 buf = try OpenRaster.compositeRGBA(compositor, soloDoc, rect)
             }
             if let mask = layer.mask, mask.enabled {
-                if mask.feather > 0 {
-                    warnings.layer(layer.name, "layer mask feathering is not applied in OpenRaster")
-                }
-                warnings.layer(layer.name, "layer masks were applied to the layer pixels")
                 var values: [Float] = []
                 mask.values(rect, into: &values)
                 for i in 0 ..< min(values.count, buf.count / 4) { buf[i * 4 + 3] *= values[i] }
@@ -619,7 +661,7 @@ public enum OpenRaster {
                 case .group(let g):
                     let attrs = common(layer)
                     let isolation = layer.blend == .passThrough ? "auto" : "isolate"
-                    if layer.mask?.enabled == true {
+                    if layer.mask != nil {
                         warnings.layer(layer.name, "group masks are not saved to OpenRaster")
                     }
                     xml += "<stack \(attrs) isolation=\"\(isolation)\">"
@@ -629,14 +671,16 @@ public enum OpenRaster {
                     warnings.layer(layer.name, "adjustment layers cannot be saved to OpenRaster and were left out (the merged image keeps their look)")
                 default:
                     let attrs = common(layer)
-                    var (rect, px) = try pixels(layer)
+                    contentWarnings(layer)
+                    guard let output else { continue }
+                    var (rect, px) = try pixels(layer, output.compositor)
                     if rect.isEmpty {
                         rect = PixelRect(x0: 0, y0: 0, x1: 1, y1: 1)
                         px = [0, 0, 0, 0]
                     }
                     let src = "data/layer\(next).png"
                     next += 1
-                    let data = try OpenRaster.png(rect.width, rect.height, px, sample, codec)
+                    let data = try OpenRaster.png(rect.width, rect.height, px, sample, output.codec)
                     try zip.add(src, data)
                     xml += "<layer \(attrs) src=\"\(src)\" x=\"\(rect.x0)\" y=\"\(rect.y0)\"/>"
                 }
@@ -752,25 +796,22 @@ public enum OpenRaster {
 
     /// Exports `doc` as an OpenRaster archive. Layer PNGs, `mergedimage.png` and the thumbnail
     /// are encoded with `codec`; the merged image, the thumbnail and the pixels of non-raster
-    /// layers come from `compositor`.
-    public static func export(_ doc: Document, compositor: any DocumentCompositor, codec: any FlatImageCodec) throws -> ExportResult {
+    /// layers come from `compositor`. `isSRGB`: the document's colour profile is sRGB, which readers assume.
+    public static func export(_ doc: Document, compositor: any DocumentCompositor, codec: any FlatImageCodec, isSRGB: Bool = false) throws -> ExportResult {
         guard doc.mode == .rgb || doc.mode == .grayscale else {
-            throw PCIOError.unsupported("OpenRaster holds RGB layers; convert the document to RGB or Grayscale first")
+            throw PCIOError.unsupported(wrongMode)
         }
         let sample: SampleType = doc.depth == .u8 ? .u8 : .u16
         var zip = ZipWriter()
         // The mimetype must be the first entry, stored, so the type is readable at a fixed offset.
         try zip.add("mimetype", mimetype)
-        var w = Writer(doc: doc, compositor: compositor, codec: codec, zip: zip, sample: sample)
-        if doc.depth == .f32 {
-            w.warnings.note("32-bit float layers are saved as 16-bit PNGs")
-        }
+        var w = Writer(doc: doc, output: (compositor, codec), zip: zip, sample: sample)
+        documentWarnings(doc, isSRGB, &w.warnings)
         let res = rustDisplay(Float.maximum(doc.resolutionDpi.rounded(), 1))
         w.xml += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image version=\"0.0.6\" w=\"\(doc.size.width)\" h=\"\(doc.size.height)\" xres=\"\(res)\" yres=\"\(res)\"><stack>"
         try w.layers(doc.layers, 1)
         w.xml += "</stack></image>\n"
         zip = w.zip
-        var warnings = w.warnings
         try zip.add("stack.xml", Array(w.xml.utf8))
         let (cw, ch) = (doc.size.width, doc.size.height)
         let merged = try compositeRGBA(compositor, doc, doc.bounds)
@@ -779,19 +820,51 @@ public enum OpenRaster {
         let thumb = reduce(merged, cw, ch, tw, th)
         let (rw, rh) = (min(max(tw, 1), max(cw, 1)), min(max(th, 1), max(ch, 1)))
         try zip.add("Thumbnails/thumbnail.png", try png(rw, rh, thumb, .u8, codec))
+        return ExportResult(bytes: try zip.finish(), warnings: w.warnings.finish())
+    }
+
+    private static let wrongMode = "OpenRaster holds RGB layers; convert the document to RGB or Grayscale first"
+
+    /// What saving `doc` to OpenRaster loses that isn't in a layer.
+    private static func documentWarnings(_ doc: Document, _ isSRGB: Bool, _ warnings: inout Warnings) {
+        if doc.depth == .f32 {
+            warnings.note("32-bit float layers are saved as 16-bit PNGs")
+        }
         if !doc.channels.isEmpty {
             warnings.note("alpha channels are not saved to OpenRaster")
         }
         if !doc.metadata.text.isEmpty || doc.metadata.xmp != nil || doc.metadata.exif != nil {
             warnings.note("metadata (XMP, EXIF, text) is not saved to OpenRaster")
         }
-        if doc.iccProfile != nil {
+        // Readers assume sRGB, so an sRGB document loses nothing by the missing tag.
+        if doc.iccProfile != nil, !isSRGB {
             warnings.note("the colour profile is not saved to OpenRaster; readers assume sRGB")
         }
         if doc.mode == .grayscale {
             warnings.note("grayscale layers are saved as RGB")
         }
-        return ExportResult(bytes: try zip.finish(), warnings: warnings.finish())
+        // OpenRaster has no place for these; without a warning the save would count as holding the document
+        // (photocraft #23399).
+        if !doc.guides.horizontal.isEmpty || !doc.guides.vertical.isEmpty {
+            warnings.note("guides are not saved to OpenRaster")
+        }
+        if !doc.slices.isEmpty {
+            warnings.note("slices are not saved to OpenRaster")
+        }
+        if !doc.notes.isEmpty {
+            warnings.note("notes are not saved to OpenRaster")
+        }
+    }
+
+    /// Everything saving `doc` to OpenRaster would lose (the warnings `export` gives), without rendering or encoding
+    /// anything. Empty when an OpenRaster file holds the whole document, so it can be the document's own file; else a
+    /// save to OpenRaster is a copy (photocraft #3806).
+    public static func losses(_ doc: Document, isSRGB: Bool = false) -> [String] {
+        guard doc.mode == .rgb || doc.mode == .grayscale else { return [wrongMode] }
+        var w = Writer(doc: doc, output: nil, zip: ZipWriter(), sample: .u8)
+        documentWarnings(doc, isSRGB, &w.warnings)
+        do { try w.layers(doc.layers, 1) } catch { w.warnings.note("\(error)") }
+        return w.warnings.finish()
     }
 
     // MARK: - Shared helpers (also used by Krita)

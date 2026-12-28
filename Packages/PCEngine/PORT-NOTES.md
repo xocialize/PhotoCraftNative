@@ -115,10 +115,15 @@ let i = try EngineIO.importFile(name: "x.psd", bytes: bytes, services: session.s
   specs with the same ids; `CommandRegistry.add` replaces the `unavailable` stub by id.
 * **Files.** Without a path, the app shows its own picker and calls back with one (the commands
   take explicit paths; the CLI, control channel and MCP pass them). A save becomes the document's
-  file unless it is a flat file that can't hold it (photocraft `saves_copy`: layers, or a layered
-  original), which writes a copy; a save to its own file discards its crash-recovery data and runs
-  the Save Document script event and Image Assets. All reads and writes go through
-  `services.fileSystem` (crash-safe writes for the local one).
+  file unless the file can't hold it, which writes a copy (photocraft `saves_copy`): a flat file,
+  its layers or a layered original; a PSD, PSB or layered TIFF, a layer kept from a newer
+  photocraft; an OpenRaster file, anything its writer warns about (`EngineIO.holds`, `losses`).
+  Save without a path refuses such a file, and `savePlan` proposes a `.pcraft`. Filter layers,
+  which a PSD bakes into pixels, are not counted, as in photocraft. A save to its own file discards
+  its crash-recovery data and runs the Save Document script event and Image Assets. A save over the
+  file of another open document takes it: that one has no path then and is unsaved
+  (`Session.detachOthers`). All reads and writes go through `services.fileSystem` (crash-safe
+  writes for the local one).
 * **Saving off the session's thread (AB-T-0259).** `saveDocument` is `saveJob` (on the session's
   thread: what to write, and the document as a snapshot), `SaveJob.run` (any thread) and
   `finishSave` (the session's thread again: the file becomes the document's, the recovery data
@@ -340,6 +345,11 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
   flattened by a private CPU compositor per decode (rendering from inside the shared renderer could
   deadlock on its lock); decoded sources and smart-filter stages are cached (SHA-256 keys instead of
   blake3); linked files are watched by size + content hash (the file service has no stat).
+* **Where these differ from photocraft on purpose.** Split Channels' documents count as unsaved, like
+  every other document a command makes. File › Package keeps the folder name `<name>`, not
+  photocraft's `<name> Folder`. Headless saves compare paths to find a document whose file was
+  written over; photocraft also records the file each document was read from, for sessions that read
+  and write in different folders.
 * **Retouching gaps PixelAgencyEditor worked around (AB-T-0299).**
   - Spot Healing's Content-Aware rebuilds the spot with PCAlgo's `InpaintKit.patchFill` (Compositor's
     PatchPixels.c, ported) and lays it in by coverage, without the Poisson blend. photocraft's

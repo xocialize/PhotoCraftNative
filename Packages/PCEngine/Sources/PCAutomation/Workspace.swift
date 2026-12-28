@@ -243,6 +243,13 @@ public struct AuthorizedWorkspace: Sendable, Equatable {
 
     // MARK: Writing
 
+    /// Where on this disk a write to `path` goes, links not resolved; nil for a path `write` refuses (photocraft
+    /// `write_location`). For comparing paths only: writes go through the capability.
+    func writeLocation(_ path: String) -> String? {
+        guard let root = write, let relative = try? Self.requestPath(path, root) else { return nil }
+        return root.path + "/" + relative
+    }
+
     /// Creates or replaces one file below the configured write root, crash-safely: the bytes go
     /// to a temporary file beside the target, which is flushed and renamed over it (photocraft
     /// `atomic_write`, through the directory capability). On failure the previous file is

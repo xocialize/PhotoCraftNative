@@ -135,6 +135,13 @@ public enum PcraftFormat {
         return out
     }
 
+    /// Whether photocraft's Content Credentials setting is on in the file `doc` came from. It isn't modelled here, but
+    /// a `.pcraft` save keeps it and no other format does.
+    public static func contentCredentialsOn(_ doc: Document) -> Bool {
+        guard let c = doc.carried, let kept = try? JSONTree.parse(c.json) else { return false }
+        return kept["o"]["content_credentials"]["="] == .bool(true)
+    }
+
     /// Reads and migrates only the manifest (fast: no tiles are decoded).
     public static func readManifest(_ bytes: [UInt8]) throws(FormatError) -> Manifest {
         try Store.readManifest(try ZipSource(bytes), LoadOptions())

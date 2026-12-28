@@ -160,6 +160,7 @@ import Testing
         let doc = try load(try Self.withMembers())
         let v = try Self.saved(doc)
         #expect(v["content_credentials"] as? Bool == true)
+        #expect(PcraftFormat.contentCredentialsOn(doc) && !PcraftFormat.contentCredentialsOn(Document(name: "new", size: doc.size, mode: .rgb, depth: .u8)))
         #expect((v["mask_overlay"] as? J)?["opacity"] as? Double == 0.25)
         #expect((v["future_setting"] as? NSDictionary) == ["nested": [1, 2.5, "three"]] as J as NSDictionary)
         #expect(((v["metadata"] as? J)?["linked_stamps"] as? [J])?.first?["size"] as? Int == 4096)

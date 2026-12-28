@@ -115,6 +115,7 @@ extension FileCommands {
         let cmd = "file.saveACopy"
         let path = try strParam(p, "path", cmd)
         guard var doc = s.active?.doc else { throw EngineError.noDocument }
+        let saver = doc.id
         // A copy over the document's own file replaces it, and a flat or lossy format can't be
         // undone, so it takes an explicit `"overwrite": true` (photocraft #7437, `502d055c6`).
         if let own = s.active?.path, sameFile(path, own), p["overwrite"]?.boolValue != true {
@@ -127,7 +128,7 @@ extension FileCommands {
             let px = try flattenedChecked(s, doc, doc.pixelFormat, cmd)
             doc.layers = [Layer(name: "Background", content: .raster(px))]
         }
-        let warnings = try saveDoc(s, doc, path, opts)
+        let warnings = try saveDoc(s, doc, path, opts) + s.detachOthers(from: path, savedBy: saver)
         return ["path": .string(path), "warnings": .strings(warnings)]
     }
 

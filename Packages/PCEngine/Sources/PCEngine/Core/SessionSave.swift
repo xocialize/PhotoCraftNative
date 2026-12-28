@@ -5,7 +5,9 @@
 //   untitled                              (asks)                      <name>.pcraft, a package
 //   opened from a .pcraft package         the package, new tiles only
 //   opened from a single-file .pcraft     the single file (shared files stay shareable)
-//   opened from PSD / PSB / OpenRaster    PSD / PSB / ORA, with warnings naming what the format can't keep
+//   opened from PSD / PSB / OpenRaster    PSD / PSB / ORA
+//     … and now holding what that format  (asks)                      <stem>.pcraft, a package
+//     can't keep (`EngineIO.losses`)
 //   opened from a flat or import-only     (asks)                      <stem>.pcraft, a package
 //   file (PNG, JPEG, TIFF, Krita, …)
 //
@@ -51,7 +53,7 @@ public struct SavePlan: Sendable, Equatable {
     /// The format Save writes or, when `path` is nil, the one the Save panel proposes.
     public var format: Format
     /// The file Save writes back to; nil when Save asks where (an untitled document, or a file Save
-    /// doesn't write back to).
+    /// doesn't write back to, also because its format can't keep all the document holds now).
     public var path: String?
     /// The file name the Save panel proposes when it asks.
     public var proposedName: String
@@ -236,7 +238,7 @@ extension Session {
     public func savePlan(_ index: Int? = nil) throws -> SavePlan {
         guard let i = index ?? activeIndex, i >= 0, i < documents.count else { throw EngineError.noDocument }
         let st = documents[i]
-        if let path = st.path, EngineIO.savesInPlace(path), !st.sourceReadOnly {
+        if let path = st.path, EngineIO.holds(st.doc, at: path), !st.sourceReadOnly {
             let format: SavePlan.Format
             switch EngineIO.fileExtension(path) {
             case "psd": format = .psd
