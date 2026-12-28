@@ -337,6 +337,61 @@ public struct PSDChannel: Equatable, Sendable {
     var storedLength: UInt64 { UInt64(data.count) + (compression == nil ? 0 : 2) }
 }
 
+/// Encodes one channel a band of rows at a time, so a channel too large to hold decoded can be written. RLE rows pack
+/// independently and raw rows join: those are the bytes `PSDChannel.encode` writes. ZIP with prediction predicts per row
+/// and feeds one zlib stream: the same samples, not always the same bytes. Not for use from two threads at once.
+public final class PSDChannelBandEncoder: @unchecked Sendable {
+    private let id: Int16
+    private let compression: PSDCompression
+    private let width: Int, height: Int
+    private let depth: UInt16
+    private let version: PSDVersion
+    private var table: [UInt8] = []
+    private var body = Data()
+    private var zip: Zlib.Deflater?
+    private var rows = 0
+
+    /// `compression`: `.raw`, `.rle` or `.zipPrediction`.
+    public init(id: Int16, compression: PSDCompression, width: Int, height: Int, depth: UInt16, version: PSDVersion) throws {
+        switch compression {
+        case .raw, .rle: break
+        case .zipPrediction: zip = try Zlib.Deflater()
+        default: throw PSDError.unsupported("encoding \(compression) in bands")
+        }
+        (self.id, self.compression, self.width, self.height, self.depth, self.version) = (id, compression, width, height, depth, version)
+        if compression == .rle { table.reserveCapacity(height * (version.isPSB ? 4 : 2)) }
+    }
+
+    /// Adds the next `count` rows (planar big-endian samples).
+    public func append(_ plane: [UInt8], rows count: Int) throws {
+        let layout = PlaneLayout(planes: 1, width: width, height: count, depth: depth, version: version)
+        guard count >= 0, rows + count <= height, plane.count == count * layout.rowBytes else {
+            throw PSDError.invalid("a band of \(plane.count) bytes for \(count) rows at row \(rows) of \(height)")
+        }
+        switch compression {
+        case .rle:
+            let packed = try PlaneCodec.encodeRLE(plane, layout: layout)
+            let head = count * layout.countSize
+            table += packed[0 ..< head]
+            body.append(contentsOf: packed[head...])
+        case .zipPrediction:
+            var v = plane
+            try PlaneCodec.predict(&v, layout: layout)
+            try zip?.append(v)
+        default:
+            body.append(contentsOf: plane)
+        }
+        rows += count
+    }
+
+    /// The channel, once every row was added.
+    public func finish() throws -> PSDChannel {
+        guard rows == height else { throw PSDError.invalid("\(rows) of \(height) rows were encoded") }
+        if let zip { return PSDChannel(id: id, compression: compression, data: Data(try zip.finish())) }
+        return PSDChannel(id: id, compression: compression, data: table.isEmpty ? body : Data(table) + body)
+    }
+}
+
 /// A layer record together with its channel image data.
 public struct PSDLayerRecord: Equatable, Sendable {
     public var rect: PSDRect

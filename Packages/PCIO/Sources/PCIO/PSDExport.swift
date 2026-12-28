@@ -29,6 +29,21 @@ import PCIOText
 import PCPSD
 import enum PCRender.FillLayerRenderer
 
+/// Layers and masks too large to gather at once are saved a band of rows at a time (photocraft #5333).
+struct PSDBanding: Sendable {
+    /// Interleaved bytes past which a layer or mask is saved in bands. Below, it is gathered whole, which is faster and
+    /// peaks at about twice this.
+    var from: UInt64 = 1 << 30
+    /// Interleaved bytes gathered per band.
+    var bytes = 64 << 20
+    /// Called after each band.
+    var onBand: (@Sendable () -> Void)?
+
+    func applies(_ r: PixelRect, _ format: PixelFormat) -> Bool {
+        !r.isEmpty && UInt64(r.width) * UInt64(r.height) * UInt64(format.bytesPerPixel) > from
+    }
+}
+
 /// Options for a PSD/PSB export.
 public struct PSDExportOptions: Sendable {
     /// Renders the merged composite (the engine wires PCRender in).
@@ -60,6 +75,8 @@ public struct PSDExportOptions: Sendable {
     /// off, since a stored path is document data rather than a granted file: such a layer is
     /// then written as pixels, with a warning (photocraft `b4d6d3f63`).
     public var readLinkedFiles = true
+    /// When and how large layers and masks are saved in bands of rows (tests make the bands small).
+    var banding = PSDBanding()
 
     public init(compositor: any PCIOCore.DocumentCompositor, renderer: (any LayerContentRenderer)? = nil, forcePSB: Bool = false, mergedMatte: Bool = true,
                 mergedCompression: PSDCompression = .rle, imagePreviews: Bool = true, photoshopRecordConventions: Bool = true,
@@ -89,9 +106,13 @@ public enum PSDExport {
     /// How deep embedded documents are exported inside each other before a smart object is
     /// written as pixels instead.
     static let maxNesting = 8
-    /// Most bytes of one layer's interleaved samples the exporter gathers. The interleaved bytes
-    /// and the channel planes made from them are alive together, so the peak is about twice this.
-    static let maxLayerGatherBytes: UInt64 = 1 << 30
+    /// Whether a layer or mask of this span and `sampleBytes` a sample reopens with its pixels: within what a PSD layer
+    /// may span and what the reader decodes of one channel (photocraft #8612 `within_psd_limit`).
+    static func withinLayerLimits(_ r: PixelRect, sampleBytes: Int) -> Bool {
+        let (w, h) = (Int64(r.x1) - Int64(r.x0), Int64(r.y1) - Int64(r.y0))
+        guard w <= Int64(PSDHeader.maxDimension), h <= Int64(PSDHeader.maxDimension) else { return false }
+        return r.isEmpty || UInt64(w * h) * UInt64(sampleBytes) <= PSDLimits.maxDecodedBytes
+    }
     static let linkKeys: [FourCC] = ["lnk2", "lnk3", "lnkD", "lnkE"]
     static let fxKeys: [FourCC] = ["FEid", "FXid"]
 
@@ -939,16 +960,20 @@ struct Exporter {
     }
 
     mutating func pixelChannels(_ s0: Surface, _ name: String) -> (PSDRect, [PSDChannel]) {
+        // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly nothing. One the reader
+        // would refuse is saved empty, said so, before anything of it is gathered (photocraft #8955, #8612).
+        let span = s0.contentBounds
+        if !PSDExport.withinLayerLimits(span, sampleBytes: fmt.sample.bytes) {
+            warnings.append("layer \"\(name)\" spans \(span.width)×\(span.height) px, too large to write: saved without its pixels")
+            return (.zero, emptyChannels())
+        }
         let s = inFormat(s0, fmt, name)
         let r = s.contentBounds
         if r.isEmpty { return (.zero, emptyChannels()) }
-        // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
-        // nothing, gathered and then copied again. Past the cap the layer is saved empty, said so
-        // (photocraft #8955 `MAX_LAYER_GATHER_BYTES`).
-        let (px, o1) = UInt64(r.width).multipliedReportingOverflow(by: UInt64(r.height))
-        let (dense, o2) = px.multipliedReportingOverflow(by: UInt64(s.format.bytesPerPixel))
-        if o1 || o2 || dense > PSDExport.maxLayerGatherBytes {
-            warnings.append("layer \"\(name)\" spans \(r.width)×\(r.height) px, too large to write: saved without its pixels")
+        if options.banding.applies(r, s.format) {
+            let channels = [(Int16(-1), cc)] + (0 ..< cc).map { (Int16($0), $0) }
+            if let ch = bandedChannels(s, r, channels, [Bool](repeating: cmyk, count: cc) + [false]) { return (PSDExport.psdRect(r), ch) }
+            if !options.interrupt.isCancelled { warnings.append("layer \"\(name)\": its pixels could not be encoded: saved without its pixels") }
             return (.zero, emptyChannels())
         }
         var bytes = s.readInterleaved(r)
@@ -964,12 +989,55 @@ struct Exporter {
         return (PSDExport.psdRect(r), ch)
     }
 
-    func mask(_ m: LayerMask, _ vector: (Float, Float)?) -> (PSDMaskData, PSDChannel) {
+    /// `s` over `r` (non-empty) as the channels `channels` names (PSD channel id, component), gathered, split and
+    /// encoded a band of rows at a time: a layer or mask too large to gather whole (photocraft #5333, #10262). nil when
+    /// the export was cancelled, or it can't be encoded.
+    func bandedChannels(_ s: Surface, _ r: PixelRect, _ channels: [(id: Int16, component: Int)], _ invert: [Bool]) -> [PSDChannel]? {
+        func pass(_ compression: PSDCompression) throws -> [PSDChannel]? {
+            let n = s.format.channels
+            let step = max(1, options.banding.bytes / max(1, r.width * s.format.bytesPerPixel))
+            let encoders = try channels.map {
+                try PSDChannelBandEncoder(id: $0.id, compression: compression, width: r.width, height: r.height, depth: depthBits, version: version)
+            }
+            for y in stride(from: 0, to: r.height, by: step) {
+                if options.interrupt.isCancelled { return nil }
+                let rows = min(step, r.height - y)
+                let top = r.y0 + Int32(y)
+                var bytes = PSDPixels.parMap(PSDPixels.bands(rows)) {
+                    s.readInterleaved(PixelRect(x0: r.x0, y0: top + Int32($0.lowerBound), x1: r.x1, y1: top + Int32($0.upperBound)))
+                }.flatMap { $0 }
+                if s.format.mode == .lab, s.format.sample == .u16 { PSDPixels.lab16Chroma(&bytes, n, toDoc: false) }
+                let planes = PSDPixels.deinterleave(bytes, n, s.format.sample, invert)
+                bytes = []
+                let failed = PSDPixels.parMap(Array(encoders.indices)) { i in
+                    (try? encoders[i].append(planes[channels[i].component], rows: rows)) == nil
+                }
+                if failed.contains(true) { throw PSDError.invalid("a band could not be encoded") }
+                options.banding.onBand?()
+            }
+            return try encoders.map { try $0.finish() }
+        }
+        // RLE fails only on a row too long for its count; then the rows are written raw, as a channel encoded whole is.
+        do { return try pass(compression) } catch { return try? pass(.raw) }
+    }
+
+    /// A layer mask's record and channel; nil when it spans more than a PSD holds or can't be encoded.
+    func mask(_ m: LayerMask, _ vector: (Float, Float)?) -> (PSDMaskData, PSDChannel)? {
+        // Checked before anything is converted or gathered: a few strokes far apart make a box of tens of GB
+        // (photocraft #8612).
+        guard PSDExport.withinLayerLimits(m.surface.contentBounds, sampleBytes: maskFmt.sample.bytes) else { return nil }
         let s = m.surface.format == maskFmt ? m.surface
             : (m.surface.format.mode == .grayscale && !m.surface.format.alpha ? m.surface.converted(to: maskFmt) : Exporter.grayMask(m.surface, maskFmt))
         let def = s.defaultPixelValue.first ?? 0
         let r = s.contentBounds
-        let plane = r.isEmpty ? [] : PSDPixels.deinterleave(s.readInterleaved(r), 1, maskFmt.sample, [false])[0]
+        let channel: PSDChannel
+        if options.banding.applies(r, maskFmt) {
+            guard let c = bandedChannels(s, r, [(PSDChannelID.userMask, 0)], [false])?.first else { return nil }
+            channel = c
+        } else {
+            let plane = r.isEmpty ? [] : PSDPixels.deinterleave(s.readInterleaved(r), 1, maskFmt.sample, [false])[0]
+            channel = encode(PSDChannelID.userMask, plane, r.width, r.height)
+        }
         var flags: UInt8 = 0
         if !m.linked { flags |= PSDLayerMask.flagRelative }
         if !m.enabled { flags |= PSDLayerMask.flagDisabled }
@@ -977,17 +1045,18 @@ struct Exporter {
         if parameters != nil { flags |= PSDLayerMask.flagParameters }
         let pm = PSDLayerMask(rect: r.isEmpty ? .zero : PSDExport.psdRect(r), defaultColor: PSDExport.q255(def), flags: flags,
                               parameters: parameters, real: nil, trailing: parameters == nil ? [0, 0] : [], realFirst: true)
-        return (.mask(pm), encode(PSDChannelID.userMask, plane, r.width, r.height))
+        return (.mask(pm), channel)
     }
 
     /// A mask surface in another layout reduced to one gray channel.
     static func grayMask(_ s: Surface, _ target: PixelFormat) -> Surface {
         var out = Surface(format: target, defaultPixel: [s.defaultPixelValue.first ?? 0])
-        let r = s.tileBounds
-        if r.isEmpty { return out }
         let ch = s.format.channels
-        let v = s.readRegion(r)
-        out.writeRegion(r, stride(from: 0, to: v.count, by: ch).map { v[$0] })
+        // Tile by tile: the box around a few far apart can be tens of GB.
+        s.forEachTile { c, _ in
+            let v = s.readRegion(c.rect)
+            out.writeRegion(c.rect, stride(from: 0, to: v.count, by: ch).map { v[$0] })
+        }
         out.prune()
         return out
     }
@@ -1008,8 +1077,11 @@ struct Exporter {
         var maskData = PSDMaskData.none
         // Vector mask density/feather live in the mask parameters, with or without a user mask.
         let vector = l.vectorMask.map { ($0.density, $0.feather) }
-        if let m = l.mask {
-            let (md, ch) = mask(m, vector)
+        let written = l.mask.flatMap { mask($0, vector) }
+        if l.mask != nil, written == nil, !options.interrupt.isCancelled {
+            warnings.append("layer \"\(l.name)\": its layer mask is too large to write: saved without its layer mask")
+        }
+        if let (md, ch) = written {
             maskData = md
             channels.append(ch)
         } else if let parameters = PSDExport.maskParameters(nil, vector) {
@@ -1182,6 +1254,7 @@ struct Exporter {
         var raw: RawBlocks = l.psdBlocks.map { (FourCC($0.key), $0.data) }.filter { !PSDImport.regenerated.contains($0.0) && $0.0 != PSDImport.dividerKey }
         // A stale multi-effects block would override the regenerated lfx2.
         if PSDExport.effectsUnchanged(l) == false { raw.removeAll { $0.key == "lmfx" } }
+        if !PSDExport.legacyEffectsCurrent(l) { raw.removeAll { $0.key == "lrFX" } }
         var regenerated: RawBlocks = []
         // `keys` is in the importer's priority order (`psdRaw` came from the first key present),
         // not file order: Photoshop writes `PlLd` before `SoLd` (#200).
@@ -1254,7 +1327,6 @@ struct Exporter {
                 regenerated += w
             }
         case let .fill(f):
-        if !PSDExport.legacyEffectsCurrent(l) { raw.removeAll { $0.key == "lrFX" } }
             fillRule(&raw, &regenerated, f)
         case let .shape(sh):
             // A shape whose fill lives in `vscg` (every shape Photoshop CS6 and later writes) keeps it there:

@@ -175,6 +175,59 @@ enum Zlib {
 
     static func compress(_ bytes: [UInt8]) -> [UInt8] { bytes.withUnsafeBytes { compress($0) } }
 
+    /// One zlib stream fed in parts. The bytes inflate to the parts joined; they are not always the bytes `compress`
+    /// writes for them.
+    final class Deflater {
+        private var stream: compression_stream
+        private var adler: UInt32 = 1
+        private(set) var out: [UInt8] = [0x78, 0x9C]
+
+        init() throws {
+            stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0,
+                                        src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil)
+            guard compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+                throw PSDError.invalid("could not initialise the deflate encoder")
+            }
+        }
+
+        deinit { compression_stream_destroy(&stream) }
+
+        func append(_ bytes: [UInt8]) throws {
+            try bytes.withUnsafeBytes { src in
+                adler = Zlib.adler32(src, start: adler)
+                try run(src, flags: 0)
+            }
+        }
+
+        /// Ends the stream and returns it whole.
+        func finish() throws -> [UInt8] {
+            try run(UnsafeRawBufferPointer(start: nil, count: 0), flags: Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+            out.append(contentsOf: [UInt8(adler >> 24), UInt8(adler >> 16 & 0xFF), UInt8(adler >> 8 & 0xFF), UInt8(adler & 0xFF)])
+            return out
+        }
+
+        private func run(_ src: UnsafeRawBufferPointer, flags: Int32) throws {
+            stream.src_ptr = src.baseAddress?.assumingMemoryBound(to: UInt8.self) ?? UnsafePointer<UInt8>(bitPattern: 1)!
+            stream.src_size = src.count
+            var chunk = [UInt8](repeating: 0, count: 1 << 16)
+            while true {
+                let (status, got, full) = chunk.withUnsafeMutableBytes { dst in
+                    stream.dst_ptr = dst.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    stream.dst_size = dst.count
+                    let status = compression_stream_process(&stream, flags)
+                    let got = dst.count - stream.dst_size
+                    out.append(contentsOf: dst[0 ..< got])
+                    return (status, got, stream.dst_size == 0)
+                }
+                if status == COMPRESSION_STATUS_ERROR { throw PSDError.invalid("deflate failed") }
+                if status == COMPRESSION_STATUS_END { return }
+                // Without the finalize flag the encoder is done with a part once it took all of it and had room left.
+                if flags == 0, stream.src_size == 0, !full { return }
+                if got == 0, stream.src_size == 0, flags != 0 { throw PSDError.invalid("deflate did not finish") }
+            }
+        }
+    }
+
     /// A valid zlib stream of stored (uncompressed) deflate blocks; fallback only.
     static func storedZlib(_ src: UnsafeRawBufferPointer) -> [UInt8] {
         var out: [UInt8] = [0x78, 0x01]
