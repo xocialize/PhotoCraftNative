@@ -339,6 +339,9 @@ enum TransformCommands: CommandModule {
             l.withText { t in
                 t.transform = a.mul(t.transform)
                 TypeCommands.transformRecord(&t, a)
+                // Without its font, a type layer keeps its look: Photoshop transforms the pixels it has
+                // (warning they may look fuzzy) instead of setting the text in a substitute (#7278).
+                if CanvasGeometry.keepsOwnPixels(t), let c = t.cache { t.cache = warp(c, c.contentBounds, h, interp) }
             }
         case .shape:
             try l.withShape { sh in
@@ -428,7 +431,8 @@ enum TransformCommands: CommandModule {
     /// Smart objects read linked files through `services` (none without it).
     static func refreshText(_ doc: Document, _ l: inout Layer, services: EngineServices? = nil) {
         switch l.content {
-        case .text: l.withText { TypeCommands.refresh(doc, &$0) }
+        // Type without its font had its pixels transformed with it.
+        case .text: l.withText { if !CanvasGeometry.keepsOwnPixels($0) { TypeCommands.refresh(doc, &$0) } }
         case .shape: l.withShape { VectorCommands.refreshShape(doc, &$0) }
         // Unavailable sources keep the warped cache.
         case .smart: _ = try? SmartCommands.refreshLayer(doc, &l, services: services)

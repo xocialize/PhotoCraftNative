@@ -561,6 +561,7 @@ enum TypeCommands: CommandModule {
     static func refresh(_ doc: Document, _ t: inout TextLayer) {
         let r = fonts { TextEngine.rasterize(t, dpi: Double(doc.resolutionDpi), format: doc.pixelFormat) }
         t.cache = r.surface
+        t.cacheFromFile = false
         rebuildRecord(&t, dpi: doc.resolutionDpi, layout: r.layout)
     }
 
@@ -721,20 +722,19 @@ enum TypeCommands: CommandModule {
 
     // MARK: Missing fonts (photocraft type_extra_cmds, used by info/create here)
 
-    static func installedFamilies() -> Set<String> { Set(fonts { FontCatalog.families() }.map { $0.lowercased() }) }
+    static func installedFamilies() -> Set<String> { fonts { FontCatalog.installedFamilies() } }
 
-    /// Font families used by a type layer that the font catalogue cannot supply.
+    /// Fonts used by a type layer that the font catalogue cannot supply (`FontCatalog.missingName`).
     static func missingFontsInLayer(_ t: TextLayer, have: Set<String>? = nil) -> [String] {
         let have = have ?? installedFamilies()
         var out: [String] = []
         for r in t.charRuns() {
-            let f = r.style.fontFamily
-            if !f.isEmpty && !have.contains(f.lowercased()) && !out.contains(f) { out.append(f) }
+            if let f = fonts({ FontCatalog.missingName(r.style, installed: have) }), !out.contains(f) { out.append(f) }
         }
         return out
     }
 
-    /// Font families used by type layers that the font catalogue cannot supply.
+    /// Fonts used by type layers that the font catalogue cannot supply.
     static func missingFonts(_ doc: Document) -> [String] {
         let have = installedFamilies()
         var out: [String] = []

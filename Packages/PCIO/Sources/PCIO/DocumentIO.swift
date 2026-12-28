@@ -669,6 +669,7 @@ enum TextImport {
                 if changed { t.syncSummary() }
                 if t.cache == nil {
                     t.cache = renderer.renderText(t, format: format, dpi: dpi, maxPixels: maxRenderPixels) ?? Surface(format: format)
+                    t.cacheFromFile = false
                 }
             }
         }

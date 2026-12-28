@@ -440,7 +440,30 @@ public struct TextLayer: Equatable, Sendable {
     public var orientation: TextOrientation = .horizontal
     public var antialias: AntiAlias = .smooth
     /// Warp Text settings (applied to the glyph outlines when rendering).
-    public var warp: TextWarp?
+    public var warp: TextWarp? {
+        get { rare?.value.warp }
+        set { setRare { $0.warp = newValue } }
+    }
+    /// Whether the cached pixels were read from a file (photocraft `cache_from_file`); every render sets it to `false`.
+    /// Older native documents don't say where their type's pixels are from: nil.
+    public var cacheFromFile: Bool? {
+        get { rare.map(\.value.cacheFromFile) ?? false }
+        set { setRare { $0.cacheFromFile = newValue } }
+    }
+
+    /// What few type layers have, kept out of line so the layer content stays the size it was (see `Layer.rare`).
+    private var rare: Indirect<Rare>?
+
+    struct Rare: Equatable, Sendable {
+        var warp: TextWarp?
+        var cacheFromFile: Bool? = false
+    }
+
+    private mutating func setRare(_ body: (inout Rare) -> Void) {
+        var r = rare?.value ?? Rare()
+        body(&r)
+        rare = r == Rare() ? nil : .value(r)
+    }
 
     public init(text: String = "", fontFamily: String = "", sizePt: Float = 12, color: PCColor = .black) {
         self.text = text; self.fontFamily = fontFamily; self.sizePt = sizePt; self.color = color

@@ -214,23 +214,22 @@ public enum FlatFiles {
 
     // MARK: Missing fonts (photocraft type_extra_cmds)
 
-    /// Font families used by type layers that the font catalogue cannot supply.
+    /// Fonts used by type layers that the font catalogue cannot supply (`FontCatalog.missingName`).
     public static func missingFonts(_ doc: Document) -> [String] {
         var texts: [TextLayer] = []
         for e in doc.walk() { if case .text(let t) = e.layer.content { texts.append(t) } }
         if texts.isEmpty { return [] }
-        let have = Set(FontCatalog.families().map { $0.lowercased() })
+        let have = FontCatalog.installedFamilies()
         var out: [String] = []
         for t in texts {
             for r in t.charRuns() {
-                let f = r.style.fontFamily
-                if !f.isEmpty && !have.contains(f.lowercased()) && !out.contains(f) { out.append(f) }
+                if let f = FontCatalog.missingName(r.style, installed: have), !out.contains(f) { out.append(f) }
             }
         }
         return out
     }
 
-    /// Warnings for missing font families in `doc` (photocraft `missing_font_warnings`).
+    /// Warnings for missing fonts in `doc` (photocraft `missing_font_warnings`).
     public static func missingFontWarnings(_ doc: Document) -> [String] {
         missingFonts(doc).map { "font '\($0)' is not installed; text may render using a fallback face" }
     }

@@ -320,6 +320,58 @@ public enum FontCatalog {
         }
     }
 
+    // MARK: Missing fonts
+
+    /// The installed families' names in lowercase, for `missingName(_:installed:)`.
+    public static func installedFamilies() -> Set<String> { Set(families().map { $0.lowercased() }) }
+
+    /// The name the missing-font reports give the style's font, or nil when the catalogue supplies it: its family, or
+    /// its family and face when the family is installed without the face the file stored (#10142), as Photoshop lists
+    /// a missing face by its full name (photocraft type_extra_cmds `missing_font_name`). `installed` is
+    /// `installedFamilies()`, taken once for a document.
+    public static func missingName(_ s: CharStyle, installed: Set<String>) -> String? {
+        if s.fontFamily.isEmpty { return nil }
+        if installed.contains(s.fontFamily.lowercased()) {
+            // Not `fontStyle`: that label is informational and can name a face that is installed.
+            return faceMissing(s) ? "\(s.fontFamily) \(faceLabel(weight: Int(s.weight), italic: s.italic))" : nil
+        }
+        // An exact PostScript face wins over the import-time family guess; a guessed family is
+        // usable only when the stored one is unavailable.
+        if let ps = s.postscriptName, face(postScriptName: ps) != nil || installed.contains(guess(postScriptName: ps).family.lowercased()) { return nil }
+        return s.fontFamily
+    }
+
+    /// Whether the style's installed family lacks the face its PostScript name stores, so the text is drawn in another
+    /// face (an imported "Montserrat-Black" where only Montserrat Regular is installed; photocraft `face_missing`).
+    /// Only a PostScript name of the stored family counts: a name that belongs to another family, or a style without
+    /// one, isn't a missing face. Another name at the weight and slant of the face drawn isn't either.
+    static func faceMissing(_ s: CharStyle) -> Bool {
+        guard let ps = s.postscriptName, face(postScriptName: ps) == nil else { return false }
+        func key(_ s: String) -> String { s.filter { !$0.isWhitespace }.lowercased() }
+        let guessed = key(guess(postScriptName: ps).family), family = key(s.fontFamily)
+        // The guess drops a vendor tag that ends the name's family part ("GillSansMT-Bold" gives
+        // "Gill Sans"), while the installed family keeps it ("Gill Sans MT").
+        guard guessed == family || (["mt", "ps", "psmt"].contains { guessed + $0 == family } && key(ps).hasPrefix(family)) else { return false }
+        let drawn = resolveFace(s)
+        return !(key(drawn.family) == family && drawn.weight == Int(s.weight) && drawn.italic == s.italic)
+    }
+
+    /// The usual name of a face of this weight and slant (photocraft `fallback_style`).
+    static func faceLabel(weight: Int, italic: Bool) -> String {
+        let name = switch weight {
+        case ...150: "Thin"
+        case ...250: "ExtraLight"
+        case ...350: "Light"
+        case ...450: "Regular"
+        case ...550: "Medium"
+        case ...650: "SemiBold"
+        case ...750: "Bold"
+        case ...850: "ExtraBold"
+        default: "Black"
+        }
+        return !italic ? name : name == "Regular" ? "Italic" : "\(name) Italic"
+    }
+
     /// The CTFont for a style at `sizePx`, with variation axes, faux italic (12° skew, photocraft
     /// `FAUX_ITALIC_DEG`; also used when italic is asked of a face that has none) and
     /// horizontal/vertical scale in the font matrix. Cached per instance.

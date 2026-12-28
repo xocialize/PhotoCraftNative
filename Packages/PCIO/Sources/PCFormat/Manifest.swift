@@ -687,6 +687,8 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         public var color: PCColor
         public var transform: PCAffine
         public var cache: SurfaceM?
+        /// Whether the cached pixels were read from a file; files from before the member don't say.
+        public var cacheFromFile: Bool?
         public var psdRaw: Hash?
         public var runs: [TextRun] = []
         public var paragraphs: [ParagraphRun] = []
@@ -772,6 +774,7 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
     static func decodeText(_ c: KeyedDecodingContainer<ManifestKey>) throws -> TextM {
         var t = TextM(text: try c.req("text"), fontFamily: try c.req("font_family"), sizePt: try c.req("size_pt"), color: try c.req("color"),
                       transform: try c.req("transform"), cache: try c.opt("cache"), psdRaw: try c.opt("psd_raw"))
+        t.cacheFromFile = try c.opt("cache_from_file")
         t.runs = try c.def("runs", [])
         t.paragraphs = try c.def("paragraphs", [])
         t.shape = try c.def("shape", .point)
@@ -850,6 +853,7 @@ public indirect enum ContentM: Codable, Hashable, Sendable {
         try c.put("color", t.color)
         try c.put("transform", t.transform)
         try c.putOpt("cache", t.cache)
+        if let v = t.cacheFromFile { try c.put("cache_from_file", v) }
         try c.putOpt("psd_raw", t.psdRaw)
         try c.put("runs", t.runs)
         try c.put("paragraphs", t.paragraphs)

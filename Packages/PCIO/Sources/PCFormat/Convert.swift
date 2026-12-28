@@ -163,6 +163,7 @@ enum Convert {
         case .text(let t):
             var m = ContentM.TextM(text: t.text, fontFamily: t.fontFamily, sizePt: t.sizePt, color: t.color, transform: t.transform,
                                    cache: t.cache.map { surfaceM($0, sink) }, psdRaw: optBlob(t.psdRaw, sink))
+            m.cacheFromFile = t.cacheFromFile
             m.runs = t.runs
             m.paragraphs = t.paragraphs
             m.shape = t.shape
@@ -521,6 +522,7 @@ final class Loader {
             var tl = TextLayer(text: t.text, fontFamily: t.fontFamily, sizePt: t.sizePt, color: t.color)
             tl.transform = t.transform
             tl.cache = try optSurface(t.cache)
+            tl.cacheFromFile = t.cacheFromFile
             tl.psdRaw = try optBlob(t.psdRaw)
             tl.runs = t.runs
             tl.paragraphs = t.paragraphs

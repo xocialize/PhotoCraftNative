@@ -427,6 +427,7 @@ struct Importer {
             let cache = recordSurface(rec, name)
             let drawn = !cache.contentBounds.isEmpty || PSDText.engineTextIsBlank(d)
             t.cache = drawn ? cache : nil
+            t.cacheFromFile = drawn
             t.psdRaw = principal("TySh")
             content = .text(t)
         } else if let k = smartKey {

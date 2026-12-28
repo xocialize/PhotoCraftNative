@@ -221,6 +221,7 @@ enum CompMap {
             t.transform = PCAffine.translate(x, baseline).then(m)
         }
         t.cache = cache
+        t.cacheFromFile = true
         t.syncSummary()
         return t
     }

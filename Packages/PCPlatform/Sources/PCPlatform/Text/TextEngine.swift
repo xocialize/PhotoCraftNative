@@ -867,6 +867,7 @@ public enum TextEngine {
     public static func renderLayer(_ layer: inout TextLayer, dpi: Double = 72, format: PixelFormat) -> PixelRect {
         let r = rasterize(layer, dpi: dpi, format: format)
         layer.cache = r.surface
+        layer.cacheFromFile = false
         return r.rect
     }
 

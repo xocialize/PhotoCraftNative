@@ -347,12 +347,13 @@ enum TypeExtraCommands: CommandModule {
         return ["updated": .int(n)]
     }
 
-    /// Replace missing families per `map` (missing → installed; unmapped ones → the default family).
+    /// Replace missing fonts per `map` (missing, as `T.missingFonts` names it → an installed family; unmapped ones → the
+    /// default family).
     static func replaceFonts(_ s: Session, _ map: [String: JSONValue], all: Bool) throws -> JSONValue {
         guard let d = s.active else { throw EngineError.noDocument }
-        let missing = T.missingFonts(d.doc)
-        func pick(_ f: String) -> String? {
-            guard missing.contains(f) else { return nil }
+        let missing = T.missingFonts(d.doc), have = T.installedFamilies()
+        func pick(_ st: CharStyle) -> String? {
+            guard let f = T.fonts({ FontCatalog.missingName(st, installed: have) }) else { return nil }
             return map[f]?.stringValue ?? (all ? T.defaultFamily : nil)
         }
         let ids = T.textLayerIds(d.doc)
@@ -365,7 +366,7 @@ enum TypeExtraCommands: CommandModule {
                     var changed = false
                     var at = 0
                     for r in t.charRuns() {
-                        if let to = pick(r.style.fontFamily) {
+                        if let to = pick(r.style) {
                             T.styleRange(&t, at, at + r.len) { st in
                                 st.fontFamily = to
                                 st.postscriptName = nil

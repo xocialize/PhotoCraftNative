@@ -156,6 +156,7 @@ public enum AffinityImport {
         if changed { t.syncSummary() }
         if t.cache == nil {
             t.cache = renderer.renderText(t, format: format, dpi: dpi, maxPixels: maxTextPixels) ?? Surface(format: format)
+            t.cacheFromFile = false
         }
     }
 }

@@ -31,6 +31,25 @@ func isJSON(_ e: Error) -> Bool { if case FormatError.json = e { true } else { f
         #expect(try load(old) == doc)
     }
 
+    /// photocraft `text_pixel_origin_survives_native_save_and_legacy_absence`: whether a type layer's pixels came from a
+    /// file survives a save, and so does not knowing it, as in files from before the member.
+    @Test func textPixelOriginSurvivesNativeSaveAndLegacyAbsence() throws {
+        var doc = Document(name: "type caches", size: PixelSize(width: 2, height: 1), mode: .rgb, depth: .u8)
+        var pixels = Surface(format: doc.pixelFormat)
+        pixels.fill(PixelRect(x: 0, y: 0, width: 1, height: 1), with: [0.4, 0.1, 0.6, 1])
+        for origin in [true, false, nil] as [Bool?] {
+            var t = TextLayer(text: "X")
+            t.cache = pixels
+            t.cacheFromFile = origin
+            doc.layers.append(Layer(name: "Type", content: .text(t)))
+        }
+        let bytes = try save(doc)
+        let layers = (try manifestJSON(bytes)["document"] as? [String: Any])?["layers"] as? [[String: Any]] ?? []
+        #expect(layers.map { ($0["content"] as? [String: Any])?["cache_from_file"] as? Bool } == [true, false, nil])
+        #expect((layers.last?["content"] as? [String: Any])?.keys.contains("cache_from_file") == false)
+        #expect(try load(bytes) == doc)
+    }
+
     /// photocraft #8893 `manifest_with_too_many_values_is_refused`: a manifest of millions of tiny values (`[0,0,…]`
     /// deflates about 1000:1) is refused before it is parsed into a tree.
     @Test func manifestWithTooManyValuesIsRefused() throws {
