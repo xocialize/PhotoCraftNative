@@ -102,8 +102,9 @@ import Testing
     /// not know refuses the file; the member's absence decides nothing.
     @Test func anUnknownRequirementIsRefusedAndAMissingMemberIsNot() throws {
         let doc = FilterAdjustmentFormatTests.doc()
-        let bytes = try save(doc)
+        let bytes = try withManifest(try save(doc)) { $0["x-xocialize.requires"] = ["filter_adjustment"] }
         #expect(try PcraftFormat.readManifest(bytes).requires == ["filter_adjustment"])
+        #expect(try load(bytes) == doc)
         let future = try withManifest(bytes) { $0["x-xocialize.requires"] = ["filter_adjustment", "something_later"] }
         #expect { try load(future) } throws: { e in
             if case FormatError.unsupported(let m) = e { return m.contains("something_later") }

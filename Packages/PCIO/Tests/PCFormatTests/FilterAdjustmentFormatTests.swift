@@ -1,5 +1,5 @@
 // Filter adjustment layers in `.pcraft` (AB-T-0258): the four kinds round-trip in both containers, and a document
-// holding one stays photocraft's format 1 and names the layer kind in `x-xocialize.requires` (AB-D-0304).
+// holding one is photocraft's format 1 and needs nothing beyond it (AB-D-0304). Their form is `PhotocraftFormTests`'.
 
 import Foundation
 @testable import PCFormat
@@ -30,13 +30,13 @@ import Testing
         return d
     }
 
-    @Test func roundTripsInBothContainersAsFormat1NamingTheKind() throws {
+    @Test func roundTripsInBothContainersAsFormat1() throws {
         let d = Self.doc()
         let bytes = try save(d)
         #expect(try load(bytes) == d)
         #expect(try Format2Tests.manifestText(bytes).contains("\"format_version\": 1,"))
-        #expect(try Format2Tests.manifestText(bytes).contains("\"x-xocialize.requires\": [\n    \"filter_adjustment\"\n  ]"))
-        #expect(try Format2Tests.manifestText(bytes).contains("\"GaussianBlur\""))
+        #expect(try !Format2Tests.manifestText(bytes).contains(Manifest.requiresKey))
+        #expect(try Format2Tests.manifestText(bytes).contains("\"filter.blur.gaussianBlur\""))
         // A package, and a single file streamed to disk, read back the same.
         let dir = tempDir("filters")
         defer { remove(dir) }
@@ -52,19 +52,5 @@ import Testing
         #expect(try ZipReader(big).isZip64)
         #expect(try Format2Tests.manifestText(big) == Format2Tests.manifestText(bytes))
         #expect(try load(big) == d)
-    }
-
-    /// Without a filter adjustment layer a save names nothing, and its manifest has no such member: what photocraft
-    /// writes for the document.
-    @Test func onlyFilterDocumentsNameTheKind() throws {
-        let plain = try Format2Tests.manifestText(try save(richDoc(.rgb, .u8)))
-        #expect(plain.contains("\"format_version\": 1,") && !plain.contains("x-xocialize"))
-        #expect(Convert.holdsFilterAdjustment(Self.doc().layers))
-        #expect(!Convert.holdsFilterAdjustment(richDoc(.rgb, .u8).layers))
-        let dir = tempDir("requires")
-        defer { remove(dir) }
-        _ = try PcraftWriter().saveDir(Self.doc(), dir)
-        let text = String(decoding: try Data(contentsOf: dir.appendingPathComponent("manifest.json")), as: UTF8.self)
-        #expect(text.contains("\"format_version\": 1,") && text.contains("\"filter_adjustment\""))
     }
 }

@@ -7,6 +7,7 @@
 //
 // A kept tree is JSON itself, so that PCDocument can hold it as text:
 //   {"=": value, "?": digest}      a member this build doesn't know; `?` is the digest it holds for, where it has one
+//   {"w": value, "?": digest}      one of `wholes`: what the file has for a member this build writes, whose digest is `?`
 //   {"o": {name: node, …}}         an object with such members somewhere inside
 //   {"a": [{"i": index, "n": node, "k": identity, "d": digest, "c": count}, …]}   an array with them
 
@@ -80,6 +81,10 @@ enum Carry {
         "document.metadata.text",
     ]
 
+    /// Members this build writes in a form derived from its own settings (`PhotocraftForm`): the file's own text goes back,
+    /// whatever it says and however it says it, until those settings change.
+    static let wholes: Set<String> = ["layer.content.filter", "layer.content.adjustment.Light", "layer.content.adjustment.Grain"]
+
     // MARK: Finding them
 
     /// What `file` holds beyond `known`, the same thing decoded and encoded again; nil when nothing.
@@ -90,7 +95,10 @@ enum Carry {
             for m in members {
                 let at = path + "." + m.key
                 if let k = known.get(m.key) {
-                    if let r = residue(m.value, beyond: k, path: at, lists: lists) { out.append(JSONMember(key: m.key, value: r)) }
+                    if wholes.contains(at) {
+                        let own = digest(k, lists)
+                        if digest(m.value, lists) != own { out.append(JSONMember(key: m.key, value: .object([JSONMember(key: "w", value: m.value), JSONMember(key: "?", value: .string(own))]))) }
+                    } else if let r = residue(m.value, beyond: k, path: at, lists: lists) { out.append(JSONMember(key: m.key, value: r)) }
                 } else if m.value != .null, !omittedAtDefault.contains(at) {
                     var node = [JSONMember(key: "=", value: m.value)]
                     switch rule(at) {
@@ -135,6 +143,8 @@ enum Carry {
                     // What this build writes itself wins.
                     guard before.get(m.key) == nil, holds(rule(at), before, m.value.get("?"), lists) else { continue }
                     known[m.key] = value
+                } else if let value = m.value.get("w") {
+                    if let k = before.get(m.key), m.value["?"] == .string(digest(k, lists)) { known[m.key] = value }
                 } else if var inner = before.get(m.key) {
                     merge(m.value, into: &inner, path: at, lists: lists)
                     known[m.key] = inner
@@ -186,7 +196,8 @@ enum Carry {
         return digest(.object(m.filter { !names.contains($0.key) }), lists)
     }
 
-    /// The digest of what `v` says: members in any order, tiles in any order, identities left out.
+    /// The digest of what `v` says: members in any order, tiles in any order, numbers by value (another writer spells 1 as
+    /// 1.0, or 83.33 with 17 digits), identities left out.
     static func digest(_ v: JSONTree, _ lists: ManifestJSON.TileLists? = nil) -> String {
         String(PcraftCodec.digest(canonical(v, lists).bytes).hex.prefix(32))
     }
@@ -198,6 +209,10 @@ enum Carry {
                 JSONMember(key: $0.key, value: $0.key == "tiles" ? tiles($0.value, lists) : canonical($0.value, lists))
             })
         case .array(let a): return .array(a.map { canonical($0, lists) })
+        case .number(let s):
+            // A whole number stays as written: a u64 may not fit a Double.
+            guard s.contains(where: { ".eE".contains($0) }), let d = Double(s), d.isFinite else { return v }
+            return .number(abs(d) < 0x1p53 && d == d.rounded() ? String(Int64(d)) : "\(d)")
         default: return v
         }
     }

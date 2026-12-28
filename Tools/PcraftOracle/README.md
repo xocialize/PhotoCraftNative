@@ -39,12 +39,36 @@ differs in the edited opacity. Not covered: `lower_half`, a warp's `corners`, `c
 ## Versions (AB-D-0304)
 
 `PCRAFT_ORACLE_DIR=DIR swift test --filter PhotocraftCarryOracle` also writes `member.pcraft` (a plain document whose
-manifest carries `x-xocialize.requires`), `filter.pcraft` (a filter adjustment layer) and `zip64.pcraft` (a ZIP64
-archive). `pcraft-oracle open DIR/member.pcraft DIR/filter.pcraft DIR/zip64.pcraft` prints what photocraft says to each.
+manifest carries `x-xocialize.requires`), `filter.pcraft` (Grain, Add Noise, Gaussian Blur, Motion Blur and Light
+layers) and `zip64.pcraft` (a ZIP64 archive). `pcraft-oracle open DIR/member.pcraft DIR/filter.pcraft DIR/zip64.pcraft`
+prints what photocraft says to each.
 
 2026-11-29, photocraft 610c86b96: the first and the third open (9 layers each); the second is refused with
 ``manifest JSON: unknown variant `Filter`, expected one of `BrightnessContrast`, …``. The ZIP64 file is a small one with
 every ZIP64 field forced; a real one over 4 GiB was not tried.
+
+2026-12-27, photocraft d91b3ffe44, with those layers written in photocraft's form (`PhotocraftForm`): all three open.
+`pcraft-oracle resave DIR/filter.pcraft DIR/filter-photocraft.pcraft` prints the layers as photocraft holds them and saves
+the file from there, without the members it skips; the same `swift test` again then compares it with the original: all
+settings the same, but for Grain, which comes back as the nearest to photocraft's (Amount 40, Size 3.5 on a small canvas,
+where photocraft's largest cell is 1.15 px: 39.4 and 1.15). photocraft keeps a filter's extra members, so Add Noise's
+exact Amount comes back.
+
+## The same look
+
+`PCRAFT_ORACLE_DIR=DIR swift test --filter PhotocraftLookOracle` writes ten small documents, `DIR/look-*.pcraft`: one
+picture, plain and under each layer `PhotocraftForm` writes. `pcraft-oracle render DIR/look-*.pcraft` has photocraft's
+compositor and filters draw them (its engine's reading of the filter settings is copied into `main.rs`), and the same
+`swift test` again draws them natively and compares.
+
+2026-12-27, photocraft d91b3ffe44, 8-bit RGB, in levels of 255: Gaussian Blur within 3; Motion Blur 2.5 on average (an
+even streak there, a Gaussian one of the same width here); Add Noise and Grain, whose patterns differ, equally strong on
+mid grey within 0.5 %. This found that the same Amount of Add Noise is two (Uniform) or three (Gaussian) times as strong
+in photocraft, so the form converts it. Light with Exposure, Contrast, Whites and Blacks set is within 7 levels on this
+picture, and each alone within 9; photocraft measures the whole image for it, so another picture may differ more. Its
+Highlights and Shadows are kept but not drawn here. Past the canvas, photocraft repeats the edge for a blur, and here it
+is clear, so the comparison leaves the edges out. Only RGB was compared: 8-bit, and one blur at 16-bit with a mask and
+opacity.
 
 ## Through the editor (AB-T-0693)
 

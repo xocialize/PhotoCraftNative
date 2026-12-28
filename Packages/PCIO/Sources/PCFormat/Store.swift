@@ -603,11 +603,10 @@ public final class PcraftWriter {
         var previews: [(String, [UInt8])] = []
         if let t = opts.thumbnail { previews.append((Store.thumb, try png(Store.thumb, t))) }
         if let t = opts.composite { previews.append((Store.composite, try png(Store.composite, t))) }
-        // Always photocraft's version (AB-D-0304). A filter adjustment layer, which photocraft has no kind for, is named
-        // in `requires`; a ZIP64 container says what it is itself.
-        var manifest = Manifest(formatVersion: pcraftFormatVersion, generator: PcraftWriter.generator, document: document,
+        // Always photocraft's version (AB-D-0304), and every layer in a form it reads (`PhotocraftForm`), so `requires`
+        // names nothing; a ZIP64 container says what it is itself.
+        let manifest = Manifest(formatVersion: pcraftFormatVersion, generator: PcraftWriter.generator, document: document,
                                 thumbnail: opts.thumbnail == nil ? nil : Store.thumb, composite: opts.composite == nil ? nil : Store.composite)
-        if Convert.holdsFilterAdjustment(doc.layers) { manifest.requires = [Manifest.filterAdjustmentFeature] }
         // JSON can't hold NaN or the infinities (they would load as errors): refuse the save
         // instead, naming the value (photocraft #1101).
         do throws(Finite.Problem) {

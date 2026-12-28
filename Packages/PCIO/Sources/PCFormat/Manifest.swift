@@ -32,7 +32,8 @@ public let pcraftPhotocraftFormatVersion: UInt32 = 1
 public let pcraftZip64FormatVersion: UInt32 = 2
 
 /// Legacy, no longer written: PhotoCraftNative up to 0.16.0 wrote 3 for a document holding a filter adjustment layer
-/// (AB-D-0142). Such a file, recognised by its generator, still opens. The layer is now named in `Manifest.requires`.
+/// (AB-D-0142). Such a file, recognised by its generator, still opens. The layer is now written in photocraft's form
+/// (`PhotocraftForm`).
 public let pcraftFilterFormatVersion: UInt32 = 3
 
 /// Hex-encoded BLAKE3 hash (64 chars).
@@ -121,7 +122,8 @@ public struct Manifest: Codable, Hashable, Sendable {
 
     /// The member's name. Prefixed, so it cannot meet a member photocraft adds (its own are plain snake_case).
     public static let requiresKey = "x-xocialize.requires"
-    /// A filter adjustment layer (`Adjustment.filter`; AB-T-0258), which photocraft has no kind for.
+    /// Legacy, no longer written: PhotoCraftNative 0.17.0 to 0.21.0 wrote a filter adjustment layer (`Adjustment.filter`;
+    /// AB-T-0258) in a form of its own and named it here. Such a file still opens.
     public static let filterAdjustmentFeature = "filter_adjustment"
     /// The names this build understands.
     public static let knownFeatures: Set<String> = [filterAdjustmentFeature]

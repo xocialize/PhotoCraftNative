@@ -1,9 +1,16 @@
 // make <base.pcraft> <upstream.pcraft>: open a native file in photocraft, add what only photocraft writes, save.
 // check <upstream.pcraft> <resaved>:   open both in photocraft (the second a file or a directory bundle) and compare.
 // open <file>...:                      what photocraft says to each file.
+// resave <file> <out>:                 photocraft opens the file and saves it.
+// render <file>...:                    photocraft's picture of each, as <file>.f32.
 // hold <dir> <ms>, savedir <file> <dir> <wait ms>: the save lock, from photocraft's side.
+use photocraft_algo::{Distribution, FilterParams, Halo};
+use photocraft_color::PixelFormat;
+use photocraft_compose::Buffer;
+use photocraft_compose::filter_layer::{FilterLayerRenderer, set_renderer};
 use photocraft_doc::{Document, Layer, LayerContent, Path, Subpath};
 use photocraft_format::*;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -276,6 +283,54 @@ fn check(upstream: &str, resaved: &str) {
     }
 }
 
+/// photocraft-engine's filter layer renderer (crates/engine-core/src/filter_layer.rs, filters.rs) for the three filters
+/// PhotoCraftNative writes: its engine crate would bring in the whole application.
+struct Filters;
+
+fn filter_params(f: &photocraft_doc::FilterLayer) -> FilterParams {
+    let n = |k: &str, d: f32| f.params.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32);
+    match f.command.as_str() {
+        "filter.blur.gaussianBlur" => FilterParams::GaussianBlur { radius: n("radius", 1.0).clamp(0.1, 1000.0) },
+        "filter.blur.motionBlur" => FilterParams::MotionBlur { angle: n("angle", 0.0).clamp(-360.0, 360.0), distance: n("distance", 10.0).clamp(1.0, 2000.0) },
+        "filter.noise.addNoise" => FilterParams::AddNoise {
+            amount: n("amount", 12.5).clamp(0.1, 400.0),
+            distribution: if f.params["distribution"] == "gaussian" { Distribution::Gaussian } else { Distribution::Uniform },
+            monochromatic: f.params["monochromatic"] == true,
+            seed: f.params["seed"].as_u64().unwrap_or(0) as u32,
+        },
+        other => panic!("{other} isn't drawn here"),
+    }
+}
+
+impl FilterLayerRenderer for Filters {
+    fn reach(&self, filter: &photocraft_doc::FilterLayer, canvas: photocraft_geom::Rect) -> Option<i32> {
+        match filter_params(filter).halo_for(canvas) {
+            Halo::Radius(r) => Some(r),
+            Halo::Bounds => None,
+        }
+    }
+
+    fn apply(&self, filter: &photocraft_doc::FilterLayer, input: &Buffer, canvas: photocraft_geom::Rect) -> Option<Buffer> {
+        let mut surface = Surface::new(PixelFormat::RGBA32F);
+        surface.write_region(input.rect, input.px.as_flattened());
+        let out = photocraft_algo::apply_in(&surface, &filter_params(filter), input.rect, canvas, None, canvas);
+        let mut result = Buffer::transparent(input.rect);
+        out.read_rgba_into(input.rect, &mut result.px);
+        Some(result)
+    }
+}
+
+/// Each file composited by photocraft, as raw 32-bit RGBA beside it (`<file>.f32`).
+fn render(files: &[String]) {
+    set_renderer(&Filters);
+    for path in files {
+        let b = photocraft_compose::flatten(&open(path));
+        let bytes: Vec<u8> = b.px.as_flattened().iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(format!("{path}.f32"), bytes).unwrap();
+        println!("{path}: {}x{}", b.rect.width(), b.rect.height());
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args[1].as_str() {
@@ -290,6 +345,16 @@ fn main() {
                 }
             }
         }
+        // resave <file> <out>: photocraft opens the file and saves it, so what photocraft has no field for is gone.
+        "resave" => {
+            let doc = open(&args[2]);
+            for l in doc.layers.iter().filter(|l| matches!(l.content, LayerContent::Filter(_) | LayerContent::Adjustment(_))) {
+                println!("{}: {:?}", l.name, l.content);
+            }
+            std::fs::write(&args[3], save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap();
+        }
+        // render <file>...: photocraft's own picture of each.
+        "render" => render(&args[2..]),
         // hold <dir> <ms>: take the bundle's save lock as a photocraft save does (the same call) and keep it that long.
         "hold" => {
             let dir = std::path::Path::new(&args[2]);
@@ -311,6 +376,6 @@ fn main() {
                 Err(e) => println!("photocraft refused: {e}"),
             }
         }
-        _ => panic!("make | check | open | hold | savedir"),
+        _ => panic!("make | check | open | resave | render | hold | savedir"),
     }
 }

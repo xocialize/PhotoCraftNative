@@ -41,15 +41,42 @@ func carryBaseDoc() -> Document {
     }
 
     /// Three files for `pcraft-oracle open` (AB-D-0304): a plain document whose manifest carries the `x-xocialize.requires`
-    /// member, a document with a filter adjustment layer, and a ZIP64 archive.
+    /// member, a document with every layer `PhotocraftForm` writes, and a ZIP64 archive.
     @Test func versions() throws {
         guard let dir = Self.dir else { return }
         let plain = try save(richDoc(.rgb, .u8))
         try Data(try withManifest(plain) { $0[Manifest.requiresKey] = ["something_native"] }).write(to: dir.appendingPathComponent("member.pcraft"))
-        try Data(save(FilterAdjustmentFormatTests.doc())).write(to: dir.appendingPathComponent("filter.pcraft"))
+        try Data(save(Self.ownLayers())).write(to: dir.appendingPathComponent("filter.pcraft"))
         let w = PcraftWriter()
         w.forceZip64 = true
         try Data(w.saveZip(richDoc(.rgb, .u8)).0).write(to: dir.appendingPathComponent("zip64.pcraft"))
+    }
+
+    static func ownLayers() -> Document {
+        var d = FilterAdjustmentFormatTests.doc()
+        d.layers.append(Layer(name: "Light", content: .adjustment(.brightnessContrast(.init(brightness: 9, contrast: 20, mode: .light, exposure: 1.5, whites: -10, blacks: 5, highlights: -30, shadows: 40)))))
+        return d
+    }
+
+    /// `filter-photocraft.pcraft` is `filter.pcraft` as photocraft saved it again (`pcraft-oracle resave`), without the
+    /// members it has no field for: the same document but for Light's unused Brightness and Grain, whose settings are
+    /// then the nearest to photocraft's.
+    @Test func ownLayersSavedByPhotocraft() throws {
+        guard let dir = Self.dir, let bytes = try? Data(contentsOf: dir.appendingPathComponent("filter-photocraft.pcraft")) else { return }
+        let ours = Self.ownLayers(), back = try load([UInt8](bytes))
+        #expect(back.walk().map(\.layer.name) == ours.walk().map(\.layer.name))
+        for (a, b) in zip(ours.walk(), back.walk()) {
+            switch (a.layer.content, b.layer.content) {
+            case (.adjustment(.filter(.grain(let g))), .adjustment(.filter(.grain(let h)))):
+                print("grain \(g) -> \(h)")
+                #expect(h.seed == g.seed && h.roughness == g.roughness)
+            case (.adjustment(.brightnessContrast(var g)), .adjustment(.brightnessContrast(let h))) where g.mode == .light:
+                g.brightness = 0
+                #expect(g == h)
+            case (.adjustment(let g), .adjustment(let h)): #expect(g == h, "\(a.layer.name)")
+            default: break
+            }
+        }
     }
 
     /// The save lock against photocraft (AB-T-0694), in the folder `lock-bundle`. With `PCRAFT_ORACLE_LOCK=save`: one

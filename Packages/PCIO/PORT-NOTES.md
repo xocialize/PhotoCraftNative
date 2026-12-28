@@ -572,7 +572,24 @@ photocraft-format's, so bundles go both ways:
   where `F_FULLFSYNC` is refused (SMB), which photocraft fails on; a directory save fully flushes
   once, with its manifest, where photocraft's `write_bundle_file` flushes every object (AB-T-0259).
 
-### Format 3: filter adjustment layers (AB-T-0258)
+### What newer photocraft files hold, and the forms layers are written in (AB-D-0304)
+
+- **Always format 1**, photocraft's own number. Formats 2 and 3 below are only read, from files PhotoCraftNative 0.16.0
+  and earlier wrote (their `generator` says so).
+- **Kept, not refused (`Carry.swift`, `Carried.swift`).** An adjustment kind this build doesn't know opens as
+  `Adjustment.carried`, which draws nothing and can't be edited; a member it doesn't know is kept beside what it sits in.
+  Both go back into the file on a save. A member that describes something (a cached shape, a rendered variation) goes back
+  only while what it describes is unchanged.
+- **photocraft's forms (`PhotocraftForm.swift`).** Gaussian Blur, Motion Blur and Add Noise are written as its filter
+  layers (`"kind":"filter"`, the command and its params), Grain and Brightness/Contrast's Light mode as its adjustments,
+  and its own are read into the same native layers. `x-xocialize.requires` is no longer written.
+- **Where the two differ.** Add Noise's Amount is converted (Uniform ÷ 2, Gaussian ÷ 3). Grain gets the nearest settings
+  photocraft has, as strong at mid grey. What a conversion can't give back stands beside it in a member photocraft skips
+  (`x-xocialize.amount`, `.grain`, `.brightness`), trusted only while photocraft's own values still match it.
+- **What photocraft wrote goes back as written** for one of these layers until its settings change (`Carry.wholes`).
+- The form written up to 0.21.0, `{"Filter":{…}}`, still opens. Checks against photocraft itself: `Tools/PcraftOracle`.
+
+### Format 3: filter adjustment layers (AB-T-0258; read only since AB-D-0304)
 
 - `pcraftFormatVersion` is 3. A document holding a filter adjustment layer (`Adjustment.filter`:
   Grain, Add Noise, Gaussian Blur, Motion Blur; anywhere in the tree, hidden or not) is written as
