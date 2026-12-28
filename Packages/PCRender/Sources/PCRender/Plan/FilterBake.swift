@@ -70,12 +70,12 @@ public enum FilterBake {
     public static func bounds(_ l: Layer, canvas: PixelRect) -> PixelRect {
         var r = canvas
         if let m = l.mask, m.enabled, m.density >= 1, (m.surface.defaultPixelValue.first ?? 1) <= 0 {
-            r = r.intersect(ContentBounds.of(m.surface).inflated(featherReach(m.feather)))
+            r = r.intersect(ContentBounds.of(m.surface).inflated(MaskSpec.featherReach(m.feather)))
         }
         if let vm = l.vectorMask, vm.enabled, vm.density >= 1, !vm.path.inverted, let b = vm.path.controlBounds {
             let pr = PixelRect(x0: Int32(clamping: Int64(b.x.rounded(.down))), y0: Int32(clamping: Int64(b.y.rounded(.down))),
                                x1: Int32(clamping: Int64(b.z.rounded(.up))), y1: Int32(clamping: Int64(b.w.rounded(.up))))
-            r = r.intersect(pr.inflated(featherReach(vm.feather)))
+            r = r.intersect(pr.inflated(MaskSpec.featherReach(vm.feather)))
         }
         return r
     }
@@ -83,13 +83,6 @@ public enum FilterBake {
     /// Every pixel with any coverage made opaque.
     static func fullCoverage(_ b: inout RGBABuffer) {
         for i in b.px.indices where b.px[i].w > 0 { b.px[i].w = 1 }
-    }
-
-    /// How far a mask feather spreads a mask's edge (a Gaussian of sigma = feather, or three box
-    /// passes approximating it), with room to spare.
-    static func featherReach(_ feather: Float) -> Int32 {
-        let s = MaskSpec.featherSigma(feather)
-        return s > 0 ? Int32((4 * s).rounded(.up)) + 2 : 0
     }
 }
 

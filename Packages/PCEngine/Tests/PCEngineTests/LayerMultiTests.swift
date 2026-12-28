@@ -1177,4 +1177,103 @@ fileprivate func tiles(_ s: Session, _ id: LayerId) throws -> [String] {
         #expect(v["selectedLayers"] == .ids([a, b]))
         #expect(v["layers"]?[0]?["selected"] == true)
     }
+
+    // MARK: Effects of the groups around a change (photocraft #9329)
+
+    /// A group holding `layers`, with `effects`.
+    private func styledGroup(_ s: Session, _ layers: [LayerId], _ effects: [Effect] = [Effect.defaultDropShadow()]) throws -> LayerId {
+        try selectAll(s, layers)
+        let g = try layerResult(try s.execute("layer.groupLayers"))
+        try s.edit("fx") { doc, _ in doc.updateLayer(g) { $0.effects.items = effects } }
+        return g
+    }
+
+    /// `unchangedOutside` but for rounding: a blurred shadow sums half floats, which round differently when its extent moves.
+    private func same(_ s: Session, _ before: Document, _ after: Document, outside damage: PixelRect) throws -> Bool {
+        let (x, y) = (try render(s, before), try render(s, after))
+        let w = before.bounds.width
+        return zip(x.px, y.px).enumerated().allSatisfy { i, pq in
+            (0 ..< 4).allSatisfy { abs(pq.0[$0] - pq.1[$0]) < 1.0 / 1024 } || damage.contains(x: Int32(i % w), y: Int32(i / w))
+        }
+    }
+
+    /// Runs `step`, which must change canvas pixels, and checks that its damage, and its undo's and redo's, covers them.
+    @discardableResult
+    private func covered(_ s: Session, _ what: String, _ step: () throws -> Void) throws -> PixelRect {
+        let before = try doc(s)
+        try step()
+        let after = try doc(s)
+        #expect(try render(s, before) != render(s, after), "\(what): no canvas pixel changed")
+        let d = try #require(damage(s), "\(what): unbounded damage")
+        #expect(try same(s, before, after, outside: d), "\(what): pixels changed outside \(d)")
+        s.undo()
+        let u = try #require(damage(s), "undo \(what): unbounded damage")
+        #expect(try same(s, before, after, outside: u), "undo \(what): pixels changed outside \(u)")
+        s.redo()
+        let r = try #require(damage(s), "redo \(what): unbounded damage")
+        #expect(try same(s, before, after, outside: r), "redo \(what): pixels changed outside \(r)")
+        return d
+    }
+
+    @Test func paintingInsideAShadowedGroupDamagesTheShadow() throws {
+        let s = try session(8)
+        let a = try rectLayer(s, rect(20, 20, 30, 30))
+        let b = try rectLayer(s, rect(60, 40, 70, 50))
+        _ = try styledGroup(s, [a, b])
+        try covered(s, "fill") { try fill(s, a, rect(24, 24, 40, 36), [1, 0, 0, 1]) }
+        try covered(s, "erase") { try fill(s, a, rect(24, 24, 40, 36), [0, 0, 0, 0]) }
+        // A brush reports its own dab.
+        try s.execute("layer.select", ["layer": .id(b)])
+        try covered(s, "brush") { try s.execute("paint.stroke", ["points": [[40, 60], [50, 60]], "size": 6, "hardness": 1]) }
+        // Two groups' reaches add up.
+        let g = try #require(try doc(s).parent(of: a))
+        _ = try styledGroup(s, [g])
+        try covered(s, "nested") { try fill(s, a, rect(20, 60, 30, 65), [1, 0, 0, 1]) }
+    }
+
+    @Test func aBrushOnAStyledLayerDamagesItsEffects() throws {
+        let s = try session(8)
+        let a = try rectLayer(s, rect(20, 20, 30, 30))
+        try s.edit("fx") { doc, _ in doc.updateLayer(a) { $0.effects.items = [Effect.defaultDropShadow()] } }
+        try covered(s, "brush") { try s.execute("paint.stroke", ["points": [[40, 60], [50, 60]], "size": 6, "hardness": 1]) }
+    }
+
+    @Test func aBrushOnAFeatheredMaskDamagesTheFeather() throws {
+        let s = try session(8)
+        let a = try rectLayer(s, rect(0, 0, 100, 80))
+        try s.execute("layer.layerMask.revealAll", ["layer": .id(a)])
+        try s.edit("feather") { doc, _ in doc.updateLayer(a) { $0.mask?.feather = 4 } }
+        s.tools.foreground = SIMD4(0, 0, 0, 1)
+        try covered(s, "brush") { try s.execute("paint.stroke", ["points": [[40, 40], [50, 40]], "size": 10, "hardness": 1, "target": "mask"]) }
+    }
+
+    @Test func addingDeletingOrChangingALayerInsideAShadowedGroupDamagesTheShadow() throws {
+        let s = try session(8)
+        let a = try rectLayer(s, rect(20, 20, 30, 30))
+        let b = try rectLayer(s, rect(50, 40, 60, 50))
+        _ = try styledGroup(s, [a, b])
+        try covered(s, "opacity") { try s.execute("layer.setProps", ["layer": .id(a), "opacity": 0.3]) }
+        try covered(s, "delete") { try s.execute("layer.delete", ["layer": .id(a)]) }
+    }
+
+    @Test func anOffCanvasLayerDamagesItsGroupsShadowOnTheCanvas() throws {
+        let s = try session(8)
+        let k = try rectLayer(s, rect(-10, 20, -1, 30))
+        let b = try rectLayer(s, rect(50, 40, 60, 50))
+        _ = try styledGroup(s, [k, b])
+        try covered(s, "paint") { try fill(s, k, rect(-10, 40, -1, 50), [1, 0, 0, 1]) }
+        try covered(s, "delete") { try s.execute("layer.delete", ["layer": .id(k)]) }
+    }
+
+    @Test func hidingOrDeletingALayerInAGroupWithAGradientOverlayDamagesTheGroup() throws {
+        let s = try session(8)
+        let a = try rectLayer(s, rect(10, 10, 30, 30))
+        let b = try rectLayer(s, rect(60, 40, 80, 60))
+        _ = try styledGroup(s, [a, b], [.gradientOverlay(.init(common: FxCommon(blend: .normal, opacity: 1), gradient: StyleGradient()))])
+        try covered(s, "paint") { try fill(s, b, rect(80, 60, 90, 70), [1, 0, 0, 1]) }
+        try covered(s, "hide") { try s.execute("layer.setProps", ["layer": .id(b), "visible": false]) }
+        s.undo()
+        let d = try covered(s, "delete") { try s.execute("layer.delete", ["layer": .id(b)]) }
+        #expect(d.contains(rect(10, 10, 30, 30)), "\(d)")
+    }
 }

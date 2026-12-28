@@ -171,7 +171,7 @@ import PCFoundation
         l.visible = false
         d.layers.append(l)
         // Clipped to the canvas: the 2 px feather's sigma (2.04, AB-T-0685) reaches a pixel past its top.
-        let reach = window.outset(by: FilterBake.featherReach(2)).intersect(d.bounds)
+        let reach = window.outset(by: MaskSpec.featherReach(2)).intersect(d.bounds)
         #expect(FilterBake.bounds(l, canvas: d.bounds) == reach)
         let s = try #require(try DT.cpu.bakeFilterLayer(d, layer: l.id))
         #expect(ContentBounds.of(s) == reach)

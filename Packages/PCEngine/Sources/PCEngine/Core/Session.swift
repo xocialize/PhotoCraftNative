@@ -439,10 +439,25 @@ public final class Session {
     }
 
     /// Records the damage of the latest step more tightly than the transaction's (a command that
-    /// knows exactly which pixels it changed).
+    /// knows exactly which pixels it changed), grown by what effects make of those pixels.
     public func noteDamage(_ r: PixelRect?) {
         guard let i = activeIndex else { return }
-        documents[i].lastDamage = r
+        let doc = documents[i].doc
+        guard let r, !r.isEmpty, let t = documents[i].lastTransaction else {
+            documents[i].lastDamage = r
+            return
+        }
+        let grown = TransactionBuilder.grown(r, in: doc)
+        // Effects laid out over a whole frame reach past any margin: the transaction's damage has them.
+        let framed = t.ops.contains { op in
+            guard case .paintTiles(let ref, _) = op else { return false }
+            switch ref {
+            case .layer(let id), .layerMask(let id):
+                return doc.layer(id).map { TransactionBuilder.spansFrame($0.effects) } ?? false || TransactionBuilder.effectsAround(doc, id).framed != nil
+            default: return false
+            }
+        }
+        documents[i].lastDamage = framed ? documents[i].lastDamage?.union(grown) : grown
     }
 
     // MARK: Undo / redo

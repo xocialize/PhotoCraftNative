@@ -95,6 +95,13 @@ public struct MaskSpec: Hashable, Sendable {
         return min((f * f + min(f, 1) / 6).squareRoot(), 1000)
     }
 
+    /// How far a mask feather spreads a mask's edge (a Gaussian of sigma = feather, or three box
+    /// passes approximating it), with room to spare.
+    public static func featherReach(_ feather: Float) -> Int32 {
+        let s = featherSigma(feather)
+        return s > 0 ? Int32((4 * s).rounded(.up)) + 2 : 0
+    }
+
     /// Whether the mask is built canvas-wide (a feathered pixel or vector mask).
     public var hasFeather: Bool {
         (pixel != nil && MaskSpec.featherSigma(feather) > 0) || (vector != nil && MaskSpec.featherSigma(vectorFeather) > 0)

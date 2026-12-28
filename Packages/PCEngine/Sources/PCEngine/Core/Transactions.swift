@@ -179,10 +179,27 @@ public enum TransactionBuilder {
             if !r.isEmpty { out = out.isEmpty ? r : out.union(r) }
             return true
         }
+        /// Adds `r`, changed inside layer `id`, as far as the effects of the groups around it carry the change: a group's
+        /// drop shadow falls past the pixels that cast it (photocraft #9329).
+        func add(_ r: PixelRect?, inside id: LayerId) -> Bool {
+            guard let r else { return false }
+            if r.isEmpty { return true }
+            let around = [before, after].map { effectsAround($0, id) }
+            let reach = max(around[0].reach, around[1].reach)
+            if !add(reach > 0 ? r.outset(by: reach).intersect(after.bounds) : r) { return false }
+            // Effects laid out over a group's whole frame move with it.
+            for (d, a) in zip([before, after], around) {
+                guard let g = a.framed.flatMap(d.layer) else { continue }
+                let whole = LayerGeometry.changeBounds(g, canvas: d.bounds.outset(by: a.reach))
+                if !add(whole.map { $0.isEmpty ? $0 : $0.outset(by: a.reach).intersect(d.bounds) }) { return false }
+            }
+            return true
+        }
         func layerBounds(_ id: LayerId) -> Bool {
             for d in [before, after] {
                 guard let l = d.layer(id) else { continue }
-                if !add(LayerGeometry.changeBounds(l, canvas: d.bounds)) { return false }
+                // Pixels just off the canvas still cast a group's shadow onto it.
+                if !add(LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach)), inside: id) { return false }
             }
             return true
         }
@@ -202,7 +219,9 @@ public enum TransactionBuilder {
                         } else {
                             surfaces = (before.layer(id)?.mask?.surface, l.mask?.surface)
                         }
-                        for p in patches { _ = add(changedRect(p.coord, surfaces.0, surfaces.1)) }
+                        var changed = PixelRect.empty
+                        for p in patches { changed = changed.union(changedRect(p.coord, surfaces.0, surfaces.1)) }
+                        if !add(changed, inside: id) { return nil }
                     }
                 case .channel, .quickMask, .selection: break
                 }
@@ -226,9 +245,9 @@ public enum TransactionBuilder {
             case .replaceLayer(let l):
                 if !layerBounds(l.id) { return nil }
             case .insertLayer(let l, _):
-                if !add(oneSidedDamage(after, l.id)) { return nil }
+                if !add(oneSidedDamage(after, l.id), inside: l.id) { return nil }
             case .removeLayer(let id):
-                if !add(oneSidedDamage(before, id)) { return nil }
+                if !add(oneSidedDamage(before, id), inside: id) { return nil }
             case .moveLayer, .replaceDocument:
                 return nil
             case .setDocumentProperties:
@@ -263,7 +282,50 @@ public enum TransactionBuilder {
             depth < 256 && l.video == nil && l.excludedChannels == 0 && (l.children ?? []).allSatisfy { contained($0, depth + 1) }
         }
         if (!l.clipped && aboveClipped) || !contained(l, 0) { return nil }
-        return LayerGeometry.changeBounds(l, canvas: d.bounds)
+        return LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach))
+    }
+
+    /// How far the effects of the groups around layer `id` carry a change inside them (their reaches add up), and the
+    /// outermost of those groups whose effects are laid out over its whole frame, which a change can move.
+    static func effectsAround(_ d: Document, _ id: LayerId) -> (reach: Int32, framed: LayerId?) {
+        var reach: Int32 = 0
+        var framed: LayerId?
+        var at = d.parent(of: id)
+        while let g = at {
+            if let l = d.layer(g), LayerGeometry.hasEffects(l) {
+                reach += LayerGeometry.margin(l)
+                if spansFrame(l.effects) { framed = g }
+            }
+            at = d.parent(of: g)
+        }
+        return (reach, framed)
+    }
+
+    /// Whether an effect of `fx` changes past its reach when the layer's extent does: gradients and patterns laid out
+    /// over it, and maps that depend on where it starts.
+    static func spansFrame(_ fx: Effects) -> Bool {
+        !EffectMath.mapsAreLocal(fx) || fx.items.contains { e in
+            guard e.isEnabled else { return false }
+            switch e {
+            case .gradientOverlay, .patternOverlay, .bevelEmboss: return true
+            case .stroke(let s): if case .color = s.paint { return false } else { return true }
+            default: return false
+            }
+        }
+    }
+
+    /// `hint`, a command's own rectangle for the pixels it changed in some layer of `d`, as far as the change can show:
+    /// by a mask's feather, the layer's effects and those of the groups around it, for whichever layer it was
+    /// (photocraft `grow_hint`). Hidden layers show nothing.
+    static func grown(_ hint: PixelRect, in d: Document) -> PixelRect {
+        if hint.isEmpty { return hint }
+        func reach(_ layers: [Layer]) -> Int32 {
+            layers.lazy.filter(\.visible).map { l in
+                (LayerGeometry.hasEffects(l) ? LayerGeometry.margin(l) : 0) + MaskSpec.featherReach(l.mask?.feather ?? 0) + reach(l.children ?? [])
+            }.max() ?? 0
+        }
+        let by = reach(d.layers) + LayerGeometry.filterReach(d.layers, nested: true)
+        return by > 0 ? hint.outset(by: by) : hint
     }
 
     /// The pixels of tile `c` that differ between two versions of a surface, compared row by row
