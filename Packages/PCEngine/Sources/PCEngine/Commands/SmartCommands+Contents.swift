@@ -1,8 +1,9 @@
 // Port of photocraft-engine (crates/engine/src/smart_cmds.rs `edit_contents`, `commit_child`, `on_close`, `SmartLink`; crates/engine/src/link_watch.rs `update_changed`), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 //
 // Edit Contents opens a smart object's contents as a document of its own; saving it (Save
-// Contents) or closing it after an edit writes it back into every instance of those contents in
-// the parent document, as one undoable step there. Update Changed Linked Content re-renders the
+// Contents, or Save) writes it back into every instance of those contents in the parent document,
+// as one undoable step there. Closing it without saving discards the edits, as for any document
+// (photocraft #17250). Update Changed Linked Content re-renders the
 // linked smart objects whose files changed since they were last seen. photocraft stamps a file
 // with its size and modification time; the session's file service has no metadata call (and the
 // automation layer's sandbox must hold), so here a file's stamp is its size and a SHA-256 of its
@@ -14,7 +15,7 @@ import PCDocument
 import PCFoundation
 
 extension SmartCommands {
-    /// An open Edit Contents document and the shared contents it updates when saved or closed.
+    /// An open Edit Contents document and the shared contents it updates when saved.
     struct SmartLink: Equatable, Sendable {
         var child: DocId
         var parent: DocId
@@ -90,13 +91,12 @@ extension SmartCommands {
         return true
     }
 
-    /// Before a document closes: an edited Edit Contents document updates its parent (photocraft
-    /// `on_close`).
+    /// Before a document closes: drops its Edit Contents links. Closing an Edit Contents document
+    /// discards its unsaved edits, as `file.close` does for any document (photocraft #17250);
+    /// saving it (`commitChild`) is what updates the smart object (photocraft `on_close`).
     static func onClose(_ s: Session, _ index: Int) {
         guard index >= 0, index < s.documents.count else { return }
-        let st = s.documents[index]
-        let id = st.id
-        if st.isDirty && s.state[SmartLinksKey.self].contains(where: { $0.child == id }) { _ = try? commitChild(s, index) }
+        let id = s.documents[index].id
         s.state[SmartLinksKey.self].removeAll { $0.child == id || $0.parent == id }
     }
 

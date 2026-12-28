@@ -30,9 +30,14 @@ enum FileMenuCommands: CommandModule {
             return .object(out)
         })
         r.add(CommandSpec("file.save", "Save", menu: ["File"], shortcut: "Cmd+S",
-                          params: #"{"path":str? (none: the document's own PSD, PSB or .pcraft file),"form":"package"|"singleFile"? (.pcraft; default: the file's own form, else a package),"quality":0..12?,"tiffLayers":bool?,"tgaBits":24|32?} → {path,warnings,copy,assets?,tiles?}"#,
+                          params: #"{"path":str? (none: the document's own PSD, PSB or .pcraft file; an Edit Contents document saves into its smart object),"form":"package"|"singleFile"? (.pcraft; default: the file's own form, else a package),"quality":0..12?,"tiffLayers":bool?,"tgaBits":24|32?} → {path,warnings,copy,assets?,tiles?}, or {updated:true} for a smart object's contents"#,
                           module: name, enabled: hasDoc) { s, p in
-            try save(s, p, "file.save", path: p["path"]?.stringValue)
+            // Contents opened by Edit Contents have no file of their own: Save updates the smart
+            // object, as photocraft's Save does (ui-egui app/files.rs).
+            if p["path"]?.stringValue == nil, SmartCommands.isSmartChild(s, [:]) == nil {
+                return try s.execute("layer.smartObjects.saveContents")
+            }
+            return try save(s, p, "file.save", path: p["path"]?.stringValue)
         })
         r.add(CommandSpec("file.saveAs", "Save As…", menu: ["File"], shortcut: "Cmd+Shift+S",
                           params: #"{"path":str,"form":"package"|"singleFile"? (.pcraft; default: the file's own form, else a package),"quality":0..12?,"tiffLayers":bool?,"tgaBits":24|32?} → {path,warnings,copy,assets?,tiles?} (the file becomes the document's, unless it is a flat file that can't hold it: a copy)"#,

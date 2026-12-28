@@ -383,7 +383,7 @@ enum SmartCommands: CommandModule {
                 try s.execute("layer.rasterize.smartObject", p)
             },
             CommandSpec("layer.smartObjects.editContents", "Edit Contents", menu: so,
-                        params: #"{"layer":id?} → opens the contents as a new document; saving (layer.smartObjects.saveContents) or closing it updates the smart object"#,
+                        params: #"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents, or file.save with no path) updates the smart object; closing it without saving discards the unsaved edits"#,
                         module: m, enabled: hasSmart, run: editContents),
             CommandSpec("layer.smartObjects.saveContents", "Save Contents", params: "{} (in an Edit Contents document)", module: m,
                         enabled: isSmartChild) { s, _ in

@@ -491,14 +491,43 @@ enum SmartFixture {
         let open = s.documents.count
         let again = try s.execute("layer.smartObjects.editContents")
         #expect(again["document"]?.uint64Value == UInt64(child) && s.activeIndex == child && s.documents.count == open)
-        // Closing an edited contents document also commits it.
+        // File › Save on the contents document saves into the smart object too: it has no file of its own.
         _ = s.setActive(child)
+        try paintChild(s, SIMD4(0, 1, 0, 1))
+        #expect(s.active?.isDirty == true)
+        let saved = try s.execute("file.save")
+        #expect(saved["updated"] == true, "\(saved.serialized())")
+        #expect(s.active?.isDirty == false && s.active?.path == nil)
+        _ = s.setActive(0)
+        #expect(F.at(try F.flat(s), 10, 20) == SIMD4(0, 1, 0, 1))
+        guard case .smart? = s.active?.doc.layer(id)?.content else { Issue.record("still a smart object"); return }
+    }
+
+    /// Closing an edited contents document without saving it discards the edit, as closing any
+    /// document does: the smart object, its undo history and its saved state stay as they were
+    /// (photocraft `on_close`).
+    @Test func closingEditedContentsWithoutSavingLeavesTheParentAlone() throws {
+        let s = try F.session(8)
+        try F.paint(s)
+        try F.convert(s)
+        try s.execute("layer.smartObjects.editContents")
+        try s.updateDocument(at: 0) { $0.savedRevision = $0.revision }
+        let before = s.documents[0]
         try paintChild(s, SIMD4(0, 0, 1, 1))
+        #expect(s.active?.isDirty == true)
         try s.execute("file.close")
         #expect(SmartCommands.smartLinks(s).isEmpty)
-        _ = s.setActive(0)
-        #expect(F.at(try F.flat(s), 10, 20) == SIMD4(0, 0, 1, 1))
-        guard case .smart? = s.active?.doc.layer(id)?.content else { Issue.record("still a smart object"); return }
+        #expect(s.documents.count == 1 && s.activeIndex == 0)
+        #expect(s.documents[0].doc == before.doc, "the smart object is as it was")
+        #expect(s.documents[0].history.pastCount == before.history.pastCount, "no history step")
+        #expect(s.documents[0].isDirty == false)
+        // Closing the parent while its contents are open leaves a document of its own, unsaved.
+        try s.execute("layer.smartObjects.editContents")
+        try paintChild(s, SIMD4(0, 0, 1, 1))
+        try s.execute("file.close", ["document": 0])
+        #expect(SmartCommands.smartLinks(s).isEmpty)
+        #expect(s.documents.count == 1 && s.active?.isDirty == true)
+        #expect(throws: EngineError.self, "it has no smart object to save into any more") { try s.execute("file.save") }
     }
 
     @Test func rasterizeAndViaCopy() throws {
@@ -690,7 +719,8 @@ enum SmartFixture {
     }
 
     /// Every smart_cmds command is registered, available, with photocraft's id, label, menu path,
-    /// shortcut and params, and nothing else is registered under the module.
+    /// shortcut and params (or the ones recorded in PhotocraftExtensions), and nothing else is
+    /// registered under the module.
     @Test func registrationsMatchPhotocraftsCatalogue() throws {
         let r = CommandRegistry.standard()
         let expected = PhotocraftCatalog.commands.filter { $0.module == "smart_cmds" }
@@ -698,7 +728,7 @@ enum SmartFixture {
         for c in expected {
             let spec = try #require(r.spec(c.id), "\(c.id)")
             #expect(spec.module == c.module && spec.label == c.label && spec.menu == c.menu, "\(c.id)")
-            #expect(spec.shortcut == c.shortcut && spec.params == c.params, "\(c.id)")
+            #expect(spec.shortcut == c.shortcut && spec.params == PhotocraftExtensions.expected(c), "\(c.id)")
             #expect(spec.isAvailable, "\(c.id)")
         }
         for spec in r.specs where spec.module == "smart_cmds" {
