@@ -130,21 +130,68 @@ extension FileCommands {
         return t
     }
 
+    /// Where `processFiles` saves the result of `input`: its name in `output`, with the extension
+    /// of `format` (`"same"` keeps the input's).
+    static func plannedOutput(_ input: String, output: String, format: String, suffix: String) -> String {
+        var fmt = Substring(format)
+        while fmt.hasPrefix(".") { fmt = fmt.dropFirst() }
+        let ext = format == "same" ? (input.components(separatedBy: ".").last ?? "png").lowercased() : fmt.lowercased()
+        return join(output, "\(stem(input))\(suffix).\(ext)")
+    }
+
+    /// What `path` names, to tell whether two paths are one file: on a local file system the path
+    /// with every symbolic link resolved (its folder's, for a file that isn't there yet), else the
+    /// path as written without `.`, `..` and doubled separators. Case is ignored, as macOS file
+    /// systems do. Hard links are files of their own: a save puts a new file in place of one name
+    /// and leaves the others.
+    static func fileIdentity(_ s: Session, _ path: String) -> String {
+        func real(_ p: String) -> String? {
+            guard let c = realpath(p, nil) else { return nil }
+            defer { free(c) }
+            return String(cString: c)
+        }
+        guard let url = s.services.fileSystem.localURL(path) else { return (path as NSString).standardizingPath.lowercased() }
+        let plain = url.path
+        if let r = real(plain) { return r.lowercased() }
+        let folder = (plain as NSString).deletingLastPathComponent
+        return ((real(folder) ?? (folder as NSString).standardizingPath) + "/" + (plain as NSString).lastPathComponent).lowercased()
+    }
+
+    /// Refuses a list where one file's output is another listed file, before anything is written:
+    /// that source would be replaced before it is read, or after its own result was made from it.
+    /// A file saved over itself is read first, so it isn't refused here (photocraft `batch_run`).
+    static func refuseOverlaps(_ s: Session, _ inputs: [String], _ planned: (String) -> String) throws {
+        let sources = inputs.map { fileIdentity(s, $0) }
+        var byFile: [String: String] = [:]
+        for (path, id) in zip(inputs, sources) where byFile[id] == nil { byFile[id] = path }
+        for (input, own) in zip(inputs, sources) {
+            let out = planned(input)
+            let id = fileIdentity(s, out)
+            if id != own, let other = byFile[id] {
+                throw EngineError.other("the output of \(input) would replace the source file \(other) (\(out)); choose a different output folder (nothing was written)")
+            }
+        }
+    }
+
     /// Opens each input in a scratch session, runs `f` on it and saves it to `output` as `format`
-    /// (`"same"` keeps the input's extension). Errors per file are collected, not fatal
-    /// (photocraft `process_files`).
+    /// (`"same"` keeps the input's extension). Errors per file are collected, not fatal, but a
+    /// list whose outputs would replace each other's sources is refused whole (`refuseOverlaps`).
+    /// `keepSources` also reports a file whose output would replace itself (photocraft
+    /// `process_files`).
     static func processFiles(_ s: Session, _ inputs: [String], output: String, format: String, save: SaveOpts, suffix: String,
-                             _ f: (Session) throws -> Void) -> JSONValue {
+                             keepSources: Bool = false, _ f: (Session) throws -> Void) throws -> JSONValue {
+        func planned(_ path: String) -> String { plannedOutput(path, output: output, format: format, suffix: suffix) }
+        try refuseOverlaps(s, inputs, planned)
         var files: [String] = []
         var errors: [JSONValue] = []
         var written = OutputClaims()
         for path in inputs {
-            var fmt = Substring(format)
-            while fmt.hasPrefix(".") { fmt = fmt.dropFirst() }
-            let ext = format == "same" ? (path.components(separatedBy: ".").last ?? "png").lowercased() : fmt.lowercased()
-            let out = join(output, "\(stem(path))\(suffix).\(ext)")
+            let out = planned(path)
             do {
                 if let e = written.check(out) { throw EngineError.other(e) }
+                if keepSources, fileIdentity(s, out) == fileIdentity(s, path) {
+                    throw EngineError.other("not written: the output would replace a source file: \(out)")
+                }
                 let bytes = try readFile(s, path)
                 let scratch = scratchSession(s)
                 let doc = try `import`(s, fileName(path), bytes)
@@ -219,7 +266,7 @@ extension FileCommands {
         // from one input to the next (failed or not) and back to this session.
         var carried = playbackSteps
         var scriptSteps = current.scriptSteps
-        let result = processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
+        let result = try processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
             var st = state
             st.playbackSteps = carried
             st.scriptSteps = scriptSteps
@@ -251,7 +298,8 @@ extension FileCommands {
         let toSRGB = p["convertToSrgb"]?.boolValue ?? false
         var save = try SaveOpts.from(s, p, cmd)
         if save.quality == nil { save.quality = 8 }
-        return processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
+        // Results are resized copies: none replaces the file it was made from (photocraft #15238).
+        return try processFiles(s, inputs, output: output, format: format, save: save, suffix: "", keepSources: true) { scratch in
             if toSRGB, let d = scratch.active, d.doc.mode != .rgb { try scratch.execute("image.mode.rgb") }
             if let fp = fit { _ = try fitImage(scratch, fp) }
         }

@@ -5,7 +5,8 @@
 // folder, through FileCommands' batch helpers (photocraft `file_cmds::batch_inputs` /
 // `process_files`): every format PCIO imports (flat images, PSD/PSB, .pcraft, OpenRaster,
 // Paint.NET, Affinity, SVG, layered TIFF…) opens as photocraft opens it, and results are saved by
-// PCIO's exporters, layered formats included. Errors per file are collected, not fatal.
+// PCIO's exporters, layered formats included. Errors per file are collected, not fatal; a list
+// whose outputs would replace each other's sources is refused before anything is written.
 
 import Foundation
 import PCDocument
@@ -23,7 +24,7 @@ extension LensCommands {
         if m["profile"] == nil { m["profile"] = .string("auto") }
         let params = JSONValue.object(m)
         let save = try FileCommands.SaveOpts.from(s, p, cmd)
-        return FileCommands.processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
+        return try FileCommands.processFiles(s, inputs, output: output, format: format, save: save, suffix: "") { scratch in
             if (scratch.active?.doc.layers.count ?? 0) > 1 { try scratch.execute("layer.flattenImage", [:]) }
             try scratch.execute(lens, params)
         }
