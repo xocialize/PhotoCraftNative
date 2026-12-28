@@ -122,30 +122,50 @@ enum SmartCommands: CommandModule {
     }
 
     /// Swaps shared contents, keeping each instance's transform and filters, and re-renders
-    /// (photocraft `set_source`).
-    static func setSource(_ s: Session, _ p: JSONValue, _ label: String, keepPSD: Bool,
+    /// (photocraft `set_source`). `alone` changes the target layer only and gives it contents of
+    /// its own: the other copies keep theirs, and an open contents editor for them (#26917).
+    static func setSource(_ s: Session, _ p: JSONValue, _ label: String, keepPSD: Bool, alone: Bool = false,
                           _ make: (Metadata, SmartSource) throws -> SmartSource) throws -> JSONValue {
         let id = try s.layerParam(p)
         guard let doc = s.active?.doc else { throw EngineError.noDocument }
         let new = try make(doc.metadata, try smart(doc, id).source)
-        return try setSharedSource(s, id, label, keepPSD: keepPSD, new)
+        return try setSharedSource(s, id, label, keepPSD: keepPSD, alone: alone, new)
     }
 
-    static func setSharedSource(_ s: Session, _ id: LayerId, _ label: String, keepPSD: Bool, _ new: SmartSource) throws -> JSONValue {
+    static func setSharedSource(_ s: Session, _ id: LayerId, _ label: String, keepPSD: Bool, alone: Bool = false,
+                                _ new: SmartSource) throws -> JSONValue {
         let services = s.services
-        let (parent, contentsId) = try s.edit(label) { doc, _ -> (DocId, SmartContentsId) in
+        let (parent, contentsId, changed, remaining) = try s.edit(label) { doc, _ -> (DocId, SmartContentsId, [LayerId], [LayerId]) in
             let contentsId = try smart(doc, id).contentsId
-            for instance in instances(doc, contentsId) {
-                try updateSmart(&doc, instance) { $0.source = new }
+            let changed = alone ? [id] : instances(doc, contentsId)
+            for instance in changed {
+                try updateSmart(&doc, instance) { sm in
+                    sm.source = new
+                    if alone { sm.contentsId = .fresh() }
+                }
                 if !keepPSD { doc.updateLayer(instance) { detachPSD(&$0) } }
                 try refreshOrFail(&doc, instance, services: services)
             }
-            return (doc.id, contentsId)
+            // Copies that still use the old contents id: only when `alone` left some behind.
+            return (doc.id, contentsId, changed, alone ? instances(doc, contentsId) : [])
         }
-        // An old editor must not overwrite newly replaced/relinked contents on close. Keep its
-        // document open, but the next Edit Contents opens the replacement source.
-        s.state[SmartLinksKey.self].removeAll { $0.parent == parent && $0.contentsId == contentsId }
-        return ["layer": .id(id)]
+        if let keeper = remaining.first {
+            // The copies that kept the contents keep their open editor, so it can still save into
+            // them; it never reaches the layer that now has contents of its own. An editor opened
+            // from that layer is re-pointed at a copy that stayed.
+            var links = s.state[SmartLinksKey.self]
+            for i in links.indices where links[i].parent == parent && links[i].contentsId == contentsId && links[i].layer == id {
+                links[i].layer = keeper
+            }
+            s.state[SmartLinksKey.self] = links
+        } else {
+            // An old editor must not overwrite newly replaced/relinked contents when it is saved.
+            // Keep its document open, but the next Edit Contents opens the replacement source.
+            s.state[SmartLinksKey.self].removeAll { $0.parent == parent && $0.contentsId == contentsId }
+        }
+        // Every instance changed, not only `layer`: list them, so a caller doesn't repeat the
+        // command once per copy (photocraft #4075).
+        return ["layer": .id(id), "instances": .ids(changed)]
     }
 
     static func replaceContents(_ s: Session, _ p: JSONValue) throws -> JSONValue {
@@ -422,10 +442,10 @@ enum SmartCommands: CommandModule {
                     return .embedded(fileName: name, bytes: bytes)
                 }
             },
-            CommandSpec("layer.smartObjects.convertToLinked", "Convert to Linked…", menu: so, params: #"{"layer":id?,"path":str} (writes the contents there)"#,
+            CommandSpec("layer.smartObjects.convertToLinked", "Convert to Linked…", menu: so, params: #"{"layer":id?,"path":str} (writes the contents there and links this layer only: other copies of the smart object stay embedded)"#,
                         module: m, enabled: hasSmart) { s, p in
                 let path = try pathParam("layer.smartObjects.convertToLinked", p)
-                return try setSource(s, p, "Convert to Linked", keepPSD: false) { meta, src in
+                return try setSource(s, p, "Convert to Linked", keepPSD: false, alone: true) { meta, src in
                     guard let (_, bytes) = sourceBytes(meta, src, fs: s.services.fileSystem) else { throw other("the smart object's contents are unavailable") }
                     try FileCommands.writeFile(s, path, bytes)
                     return .linked(path: path)

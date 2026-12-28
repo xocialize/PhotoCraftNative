@@ -37,6 +37,8 @@ enum PhotocraftExtensions {
         "file.saveACopy": ##"{"path":str (format from the extension),"quality":0..12? (JPEG),"layers":bool=true,"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24)}"##,
         // photocraft #17250: closing an Edit Contents document no longer saves it.
         "layer.smartObjects.editContents": #"{"layer":id?} → opens the contents as a new document; saving it (layer.smartObjects.saveContents, or file.save with no path) updates the smart object; closing it without saving discards the unsaved edits"#,
+        // photocraft #26917: Convert to Linked changes the target layer only.
+        "layer.smartObjects.convertToLinked": #"{"layer":id?,"path":str} (writes the contents there and links this layer only: other copies of the smart object stay embedded)"#,
     ]
 
     /// The params a command registered from `c` should have.
