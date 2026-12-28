@@ -254,16 +254,11 @@ public final class TCPControlServer: Sendable {
     public let localAddress: String
 
     public init(_ addr: String, _ shared: SharedHeadless, token: String) throws {
-        let fd = try Sockets.listen(addr)
-        let (local, loopback) = Sockets.localAddress(fd)
-        if !loopback {
-            Darwin.close(fd)
-            throw AutomationError.badRequest("\(addr) is not a loopback address")
-        }
+        let fd = try Sockets.listen(addr, loopbackOnly: true)
         self.fd = fd
         self.shared = shared
         self.token = token
-        localAddress = local
+        localAddress = Sockets.localAddress(fd).0
     }
 
     deinit { Darwin.close(fd) }

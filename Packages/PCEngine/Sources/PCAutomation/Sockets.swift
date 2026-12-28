@@ -70,6 +70,14 @@ enum Sockets {
         }
     }
 
+    /// Whether a resolved address is loopback.
+    static func isLoopback(_ address: Data) -> Bool {
+        var storage = sockaddr_storage()
+        guard address.count <= MemoryLayout<sockaddr_storage>.size else { return false }
+        withUnsafeMutableBytes(of: &storage) { $0.copyBytes(from: address) }
+        return describe(storage).1
+    }
+
     static func localAddress(_ fd: Int32) -> (String, Bool) {
         var storage = sockaddr_storage()
         var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -77,10 +85,16 @@ enum Sockets {
         return describe(storage)
     }
 
-    /// A listening socket on `addr` (photocraft `TcpListener::bind`).
-    static func listen(_ addr: String) throws -> Int32 {
+    /// A listening socket on `addr` (photocraft `TcpListener::bind`). With `loopbackOnly`, an address that isn't this
+    /// Mac's own is refused before a socket is opened, so nothing ever listens on it, and what was checked is what is
+    /// bound: a name is looked up once, and every address it gives has to be loopback.
+    static func listen(_ addr: String, loopbackOnly: Bool = false) throws -> Int32 {
         var last = "no address"
-        for (family, address) in try resolve(addr, passive: true) {
+        let addresses = try resolve(addr, passive: true)
+        if loopbackOnly, !addresses.allSatisfy({ isLoopback($0.address) }) {
+            throw AutomationError.badRequest("\(addr) is not a loopback address")
+        }
+        for (family, address) in addresses {
             let fd = socket(family, SOCK_STREAM, 0)
             if fd < 0 { last = OSFailure.current.description; continue }
             var on: Int32 = 1

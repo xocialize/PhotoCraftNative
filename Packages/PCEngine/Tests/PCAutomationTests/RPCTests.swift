@@ -449,7 +449,15 @@ func waitUntil(_ seconds: Double = 60, _ done: () throws -> Bool) throws -> Bool
         #expect(try reader.readBoundedLine() == .eof)
     }
 
+    /// Refused for what the address is, before anything listens on it: 192.0.2.54 isn't this Mac's, so binding it
+    /// first would fail with its own error (photocraft `serve_tcp`).
     @Test func tcpRefusesNonLoopbackAddresses() throws {
-        #expect(throws: EngineError.self) { try TCPControlServer("0.0.0.0:0", SharedHeadless(Headless()), token: Self.token) }
+        for addr in ["0.0.0.0:0", "192.0.2.54:1", "[::]:0", "[2001:db8::1]:1"] {
+            do {
+                _ = try TCPControlServer(addr, SharedHeadless(Headless()), token: Self.token)
+                Issue.record("\(addr) was served")
+            } catch { #expect("\(error)" == "\(addr) is not a loopback address") }
+        }
+        #expect(try TCPControlServer("localhost:0", SharedHeadless(Headless()), token: Self.token).port > 0)
     }
 }
