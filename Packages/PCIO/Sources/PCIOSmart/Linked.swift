@@ -203,6 +203,58 @@ public enum Linked {
         return out
     }
 
+    /// Why the items of a linked-layer block can't be copied.
+    public enum SelectError: Error, Equatable, CustomStringConvertible {
+        case truncated
+        case invalidUUID
+
+        public var description: String {
+            switch self {
+            case .truncated: "can't copy a truncated selected PSD linked-layer record"
+            case .invalidUUID: "can't verify a PSD linked-layer source ID with invalid UTF-8"
+            }
+        }
+    }
+
+    /// Only the items of a linked-layer block that `keep` accepts (by uuid and bytes, length prefix
+    /// and padding included), byte for byte whatever their kind; nil when that is the whole block.
+    /// Items without a readable uuid are never kept: nothing says whose they are, and they may be
+    /// another smart object's file. A selected item that is cut short, or whose uuid isn't valid
+    /// text (two such ids can read alike), is an error rather than a guess.
+    public static func selectItems(_ data: [UInt8], keep: (String, ArraySlice<UInt8>) -> Bool) throws(SelectError) -> [UInt8]? {
+        var out: [ArraySlice<UInt8>] = []
+        var kept = 0
+        for (uuid, bytes) in splitItems(data) {
+            // A cut-short item still names its uuid when its header is there.
+            let id = uuid ?? itemUuid(bytes.dropFirst(8))
+            guard let id, !id.isEmpty, keep(id, bytes) else { continue }
+            if uuid == nil { throw .truncated }
+            let header = bytes.startIndex + 8 + 9
+            guard String(validating: bytes[header ..< header + Int(bytes[header - 1])], as: UTF8.self) != nil else { throw .invalidUUID }
+            out.append(bytes)
+            kept += bytes.count
+        }
+        return kept == data.count ? nil : Array(out.joined())
+    }
+
+    /// Whether a linked-layer block holds `record` (one item of `splitItems`), padding aside.
+    public static func containsItem(_ data: [UInt8], _ record: ArraySlice<UInt8>) -> Bool {
+        func content(_ item: ArraySlice<UInt8>) -> ArraySlice<UInt8>? {
+            guard item.count >= 8, let len = Int(exactly: item.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }), len <= item.count - 8 else { return nil }
+            return item.prefix(8 + len)
+        }
+        guard let wanted = content(record) else { return false }
+        return splitItems(data).contains { item in
+            guard let have = content(item.bytes), have.count == wanted.count else { return false }
+            return have.withUnsafeBytes { a in
+                wanted.withUnsafeBytes { b in
+                    guard let p = a.baseAddress, let q = b.baseAddress else { return a.count == b.count }
+                    return p == q || memcmp(p, q, a.count) == 0
+                }
+            }
+        }
+    }
+
     /// The uuids of every item in a linked-layer block.
     public static func blockUuids(_ data: [UInt8]) -> [String] {
         splitItems(data).compactMap(\.uuid)

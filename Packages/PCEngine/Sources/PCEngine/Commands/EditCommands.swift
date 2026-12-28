@@ -17,6 +17,7 @@ import Foundation
 import PCDocument
 import PCFoundation
 import PCHistory
+import PCIOSmart
 import PCRender
 
 enum EditCommands: CommandModule {
@@ -96,6 +97,45 @@ enum EditCommands: CommandModule {
             copies.layers.append(l)
         }
         return copies
+    }
+
+    /// The global PSD blocks that hold placed files (embedded, external and alias records).
+    static let linkedRecordKeys: Set<PSDKey> = ["lnk2", "lnk3", "lnkD", "lnkE"]
+
+    /// Copies the linked-layer records that the smart objects of `copies` name from `source` into
+    /// `copies`, and no others: a record left behind would leave the copy without its contents, and
+    /// one too many would hand out another layer's file (photocraft `copy_linked_sources`).
+    static func copyLinkedSources(from source: Document, into copies: inout Document) throws {
+        var paths: Set<String> = []
+        for e in copies.walk() {
+            if case .smart(let sm) = e.layer.content, case .linked(let path) = sm.source { paths.insert(path) }
+        }
+        if paths.isEmpty { return }
+        for block in source.metadata.psdGlobalBlocks where linkedRecordKeys.contains(block.key) {
+            let selected: [UInt8]?
+            do { selected = try Linked.selectItems(block.data) { uuid, _ in paths.contains(uuid) } } catch {
+                throw EngineError.other("Could not copy smart-object contents: \(error)")
+            }
+            if selected?.isEmpty == true || block.data.isEmpty { continue }
+            copies.metadata.psdGlobalBlocks.append(selected.map { PSDGlobalBlock(signature: block.signature, key: block.key, data: $0) } ?? block)
+        }
+    }
+
+    /// The linked-layer records of `copies` that `dest` doesn't hold yet: what landing the copies
+    /// there must add. Complete records are compared, so copying within a document, or pasting
+    /// twice, doesn't store a large file again (photocraft `linked_to_land`).
+    static func linkedToLand(_ dest: Document, _ copies: Document, _ verb: String) throws -> [PSDGlobalBlock] {
+        var out: [PSDGlobalBlock] = []
+        for block in copies.metadata.psdGlobalBlocks where linkedRecordKeys.contains(block.key) {
+            let there = dest.metadata.psdGlobalBlocks.filter { $0.key == block.key }
+            let missing: [UInt8]?
+            do { missing = try Linked.selectItems(block.data) { _, raw in !there.contains { Linked.containsItem($0.data, raw) } } } catch {
+                throw EngineError.other("Could not \(verb) smart-object contents: \(error); the document was not changed")
+            }
+            if missing?.isEmpty == true { continue }
+            out.append(missing.map { PSDGlobalBlock(signature: block.signature, key: block.key, data: $0) } ?? block)
+        }
+        return out
     }
 
     /// Every pixel surface of a layer tree (photocraft `image_cmds::for_each_surface`); the flag
@@ -247,6 +287,10 @@ enum EditCommands: CommandModule {
             }
         }
         if clip.bounds.isEmpty { throw EngineError.other("Could not copy: the selected area is empty") }
+        if var copies = clip.layers {
+            try copyLinkedSources(from: d.doc, into: &copies)
+            clip.layers = copies
+        }
         let b = clip.bounds
         s.state[ClipboardKey.self] = clip
         return ["bounds": .rect(b)]
@@ -324,9 +368,11 @@ enum EditCommands: CommandModule {
         try adaptCopies(s, &copies, dest: d.doc)
         translateCopies(&copies, dx, dy)
         let patterns = copies.patterns.filter { pat in !d.doc.patterns.contains { $0.id == pat.id } }
+        let linked = try linkedToLand(d.doc, copies, "paste")
         let pasted = copies.layers
         let id = try s.edit("Paste") { doc, active -> LayerId in
             doc.patterns += patterns
+            doc.metadata.psdGlobalBlocks += linked
             for l in pasted { active = doc.insertAbove(active, l) }
             doc.selection = nil
             guard let a = active else { throw EngineError.other("nothing to paste") }

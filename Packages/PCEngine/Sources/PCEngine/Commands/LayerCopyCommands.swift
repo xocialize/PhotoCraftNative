@@ -228,6 +228,7 @@ enum LayerCopyCommands: CommandModule {
         }
         if let name = p["name"]?.stringValue, !name.isEmpty, layers.count == 1 { layers[0].name = name }
         copies.layers = layers
+        try EditCommands.copyLinkedSources(from: sdoc, into: &copies)
         try adaptCopies(s, &copies, ddoc)
         // Placement: centred on the destination's canvas, centred on a point, or offset from where
         // the layers are in the source (default: the same canvas position).
@@ -244,6 +245,7 @@ enum LayerCopyCommands: CommandModule {
         let dx = clampedInt32(delta.x.rounded()), dy = clampedInt32(delta.y.rounded())
         translateCopies(&copies, dx, dy)
         let patterns = sdoc.patterns.filter { pat in !ddoc.patterns.contains { $0.id == pat.id } }
+        let linked = try EditCommands.linkedToLand(ddoc, copies, "copy")
         _ = s.setActive(dest)
         let label = ids.count == 1 ? "Duplicate Layer" : "Duplicate Layers"
         let landing = copies.layers
@@ -251,6 +253,7 @@ enum LayerCopyCommands: CommandModule {
         do {
             new = try s.edit(label) { doc, active -> [LayerId] in
                 doc.patterns += patterns
+                doc.metadata.psdGlobalBlocks += linked
                 var above = active
                 var new: [LayerId] = []
                 for l in landing {
