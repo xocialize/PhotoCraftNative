@@ -578,6 +578,7 @@ enum LayerMenuCommands: CommandModule {
         try s.edit(copy ? "Copy Layer Effects" : "Move Layer Effects") { doc, _ in
             guard doc.updateLayer(to, { (dst: inout Layer) -> Void in
                 dst.effects.psdRaw = nil
+                LayerStyleCommands.dropFileStyle(&dst)
                 if index != nil {
                     dst.effects.enabled = true
                     for e in moved.items {
@@ -597,8 +598,11 @@ enum LayerMenuCommands: CommandModule {
                     case let i? where i < src.effects.items.count:
                         src.effects.items.remove(at: i)
                         src.effects.psdRaw = nil
+                        LayerStyleCommands.dropFileStyle(&src)
                     case .some: break
-                    case nil: src.effects = Effects()
+                    case nil:
+                        src.effects = Effects()
+                        LayerStyleCommands.dropFileStyle(&src)
                     }
                 }) != nil else { throw EngineError.noLayer(from) }
             }
@@ -691,6 +695,7 @@ enum LayerMenuCommands: CommandModule {
             guard doc.updateLayer(id, { (src: inout Layer) -> Void in
                 src.effects.items.removeAll()
                 src.effects.psdRaw = nil
+                LayerStyleCommands.dropFileStyle(&src)
             }) != nil else { throw EngineError.noLayer(id) }
             // Below layers under the source (in order), clipped layers above it.
             var prev = id

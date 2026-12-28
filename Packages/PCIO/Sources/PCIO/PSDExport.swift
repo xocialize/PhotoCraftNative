@@ -629,11 +629,11 @@ public enum PSDExport {
     static func legacyEffects(_ l: Layer) -> [UInt8]? { l.psdBlocks.first { $0.key == FourCC("lrFX").psdKey }?.data }
 
     /// Whether a kept legacy `lrFX` may be written back (photocraft #23841): the layer's effects are still the ones read
-    /// with it, judged by the kept `lmfx`/`lfx2` when there is one, else by the `lrFX` itself. What the importer never
-    /// read the effects from stays as it was: the `lrFX` of a group (its effects are in `lfxs`), one beside an
-    /// `lmfx`/`lfx2` that can't be decoded, and one that can't be decoded itself.
+    /// with it, judged by the kept `lmfx`/`lfx2`/`lfxs` when there is one, else by the `lrFX` itself. What the importer
+    /// never read the effects from stays as it was: one beside a modern style that can't be decoded, and one that can't
+    /// be decoded itself.
     static func legacyEffectsCurrent(_ l: Layer) -> Bool {
-        guard let legacy = legacyEffects(l), !l.isGroup else { return true }
+        guard let legacy = legacyEffects(l) else { return true }
         if let same = effectsUnchanged(l) { return same }
         if l.effects.psdRaw != nil || l.psdBlocks.contains(where: { $0.key == FourCC("lmfx").psdKey }) { return true }
         guard let (m, items) = EffectsMap.parseLrfx(legacy) else { return true }
@@ -1128,9 +1128,9 @@ struct Exporter {
         var lfx2: [UInt8]?
         let unchanged = PSDExport.effectsUnchanged(l)
         // A regenerated style beside a legacy `lrFX` would supersede it on reopen and lose the effects in it that can't be
-        // read (bevels): while the effects are still the `lrFX`'s own, it is written alone. Groups ignore theirs.
+        // read (bevels): while the effects are still the `lrFX`'s own, it is written alone.
         let multi = extra.contains { $0.key == "lmfx" }
-        let legacy = l.isGroup ? nil : extra.first { $0.key == "lrFX" }.flatMap { EffectsMap.parseLrfx([UInt8]($0.data)) }
+        let legacy = extra.first { $0.key == "lrFX" }.flatMap { EffectsMap.parseLrfx([UInt8]($0.data)) }
         let legacyUnchanged = fx.psdRaw == nil && !multi && legacy.map { $0.enabled == fx.enabled && $0.items == fx.items } == true
         if legacyUnchanged {
             // Nothing beside the legacy block.
@@ -1145,8 +1145,7 @@ struct Exporter {
         if let d = lfx2 { blocks.append(PSDTaggedBlock(key: l.isGroup ? "lfxs" : "lfx2", bytes: d)) }
         // A stale legacy block is read back when no modern style is written, as after Clear Layer Style (photocraft #23841).
         let cleared = fx.items.isEmpty && legacy.map { !$0.items.isEmpty } == true
-        // A group's, which nothing reads, stays beside the `lfxs` it was read with, so an unedited file keeps its bytes.
-        let keepsLegacy = (fx.psdRaw != nil || multi) && (l.isGroup ? unchanged != false : PSDExport.legacyEffectsCurrent(l))
+        let keepsLegacy = (fx.psdRaw != nil || multi) && PSDExport.legacyEffectsCurrent(l)
         let dropsLegacy = lfx2 != nil || multi ? !keepsLegacy : cleared
         blocks += dropsLegacy ? extra.filter { $0.key != "lrFX" } : extra
         // Photoshop writes every layer block with its length a multiple of 4, the pad inside the

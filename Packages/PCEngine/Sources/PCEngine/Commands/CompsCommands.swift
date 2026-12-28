@@ -75,6 +75,7 @@ enum CompsCommands: CommandModule {
                     l.blend = a.blend
                     l.opacity = a.opacity
                     l.fillOpacity = a.fillOpacity
+                    if l.effects != a.effects { LayerStyleCommands.dropFileStyle(&l) }
                     l.effects = a.effects
                 }
             }

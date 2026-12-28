@@ -153,6 +153,7 @@ extension PresetCommands {
                         l.effects.items = fx
                     }
                     l.effects.psdRaw = nil
+                    LayerStyleCommands.dropFileStyle(&l)
                     l.effects.enabled = true
                     if !add || style.blend != nil {
                         if let b = style.blend { l.blend = b }

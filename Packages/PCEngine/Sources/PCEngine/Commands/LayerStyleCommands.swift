@@ -532,7 +532,9 @@ public enum LayerStyleCommands: CommandModule {
             let mode = doc.mode
             guard doc.layer(id) != nil else { throw EngineError.noLayer(id) }
             doc.updateLayer(id) { l in
-                l.effects.items = list.map { $0.inMode(mode) }
+                let items = list.map { $0.inMode(mode) }
+                if items != l.effects.items { dropFileStyle(&l) }
+                l.effects.items = items
                 l.effects.enabled = true
             }
         }
@@ -598,13 +600,24 @@ public enum LayerStyleCommands: CommandModule {
         return ok
     }
 
+    /// Drops the blocks of a Photoshop file that hold the layer's style beside its effects, the legacy `lrFX` and
+    /// `lmfx`, for a style that is cleared, replaced or loses an effect. The export can't always tell: a bevel in the
+    /// `lrFX` isn't read, so once the style is empty the block looks as it did when opened (photocraft
+    /// `discard_preserved_style_blocks`).
+    static func dropFileStyle(_ l: inout Layer) {
+        l.psdBlocks.removeAll { $0.key == PSDKey("lrFX") || $0.key == PSDKey("lmfx") }
+    }
+
     static func clear(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         if let effect = p["effect"], effect != .null { return try deleteEffect(s, p, effect) }
         let ids = try styleTargets(s, p) { !$0.effects.items.isEmpty }
         try s.edit("Clear Layer Style") { doc, _ in
             for id in ids {
                 guard doc.layer(id) != nil else { throw EngineError.noLayer(id) }
-                doc.updateLayer(id) { $0.effects = Effects(enabled: true) }
+                doc.updateLayer(id) { l in
+                    dropFileStyle(&l)
+                    l.effects = Effects(enabled: true)
+                }
             }
         }
         return .null
@@ -629,7 +642,9 @@ public enum LayerStyleCommands: CommandModule {
         try s.edit("Delete Effect") { doc, _ in
             guard doc.layer(id) != nil else { throw EngineError.noLayer(id) }
             doc.updateLayer(id) { l in
-                if index < l.effects.items.count { l.effects.items.remove(at: index) }
+                guard index < l.effects.items.count else { return }
+                dropFileStyle(&l)
+                l.effects.items.remove(at: index)
             }
         }
         return .null

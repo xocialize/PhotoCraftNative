@@ -166,6 +166,7 @@ enum RasterizeStyleCommands: CommandModule {
                 l.vectorMask = nil
                 l.effects.items.removeAll()
                 l.effects.psdRaw = nil
+                LayerStyleCommands.dropFileStyle(&l)
                 l.effects.reference = nil
                 l.effects.enabled = true
                 l.advanced.blendInterior = false

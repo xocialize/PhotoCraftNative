@@ -355,8 +355,8 @@ struct Importer {
             let data = [UInt8](fx.data)
             let parsed = EffectsMap.parseLfx2(data) ?? (Blocks.effectsEnabled(data), [])
             l.effects = Effects(enabled: parsed.enabled, items: parsed.items, psdRaw: single.map { [UInt8]($0.data) }, reference: nil)
-        } else if let fx = rec.block("lrFX"), !rec.sectionType.isFolder, let parsed = EffectsMap.parseLrfx([UInt8](fx.data)) {
-            // Legacy effects only on non-group layers (Photoshop ignores them on groups).
+        } else if let fx = rec.block("lrFX"), let parsed = EffectsMap.parseLrfx([UInt8](fx.data)) {
+            // Legacy effects, on groups too: Photoshop 28.1 draws a group's when there is no `lfxs` (photocraft skips them).
             l.effects = Effects(enabled: parsed.enabled, items: parsed.items, psdRaw: nil, reference: nil)
         }
         // Effects reference point (`fxrp`: two f64, x then y); also left in `psdBlocks`.

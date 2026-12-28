@@ -361,6 +361,7 @@ extension FileCommands {
                 guard doc.updateLayer(id, { (l: inout Layer) -> Void in
                     l.content = .raster(px)
                     l.effects = Effects()
+                    LayerStyleCommands.dropFileStyle(&l)
                     l.fillOpacity = 1
                     l.fillCache = nil
                     l.psdBlocks.removeAll { effectBakedKeys.contains($0.key) }

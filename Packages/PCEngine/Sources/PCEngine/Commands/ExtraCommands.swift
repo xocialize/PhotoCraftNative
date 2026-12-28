@@ -938,6 +938,7 @@ enum ExtraCommands: CommandModule {
                 fx.items = fx.items.map { $0.inMode(mode) }
                 for id in ids {
                     guard doc.updateLayer(id, { (l: inout Layer) -> Void in
+                        LayerStyleCommands.dropFileStyle(&l)
                         l.effects = fx
                         l.blend = style.blend
                         l.fillOpacity = style.fillOpacity

@@ -162,8 +162,9 @@ import Testing
         #expect(again.layers[1].effects.psdRaw != nil && Self.legacy(again) == nil)
     }
 
-    /// A styled group as Photoshop writes it, `lfxs` with an `lrFX` nothing reads beside it: both stay while the style is
-    /// unedited (upstream drops the `lrFX` on open), and an edited or copied style takes the place of both.
+    /// A styled group as Photoshop writes it, `lfxs` with an `lrFX` beside it: both stay while the style is unedited
+    /// (upstream drops the `lrFX` on open), an edited style takes the place of both, and a cleared one leaves neither:
+    /// Photoshop 28.1 draws a group's `lrFX` when there is no `lfxs`.
     @Test func aStyledGroupKeepsItsLegacyBlockUntilItsStyleIsEdited() throws {
         var d = Self.art()
         var g = Layer.group("set", [d.layers.removeLast()])
@@ -180,12 +181,30 @@ import Testing
         let back = try MapsKit.roundtrip(edited)
         #expect(back.layers[1].effects.items == edited.layers[1].effects.items && Self.legacy(back) == nil)
 
-        // A style copied onto a group whose own block happens to describe it.
-        let (enabled, items) = try #require(EffectsMap.parseLrfx(Self.legacyShadow))
-        var copied = read
-        copied.layers[1].effects = Effects(enabled: enabled, items: items, psdRaw: nil, reference: nil)
-        let again = try MapsKit.roundtrip(copied)
-        #expect(again.layers[1].effects.items.count == 1 && again.layers[1].effects.psdRaw != nil && Self.legacy(again) == nil)
+        var cleared = read
+        cleared.layers[1].effects = Effects()
+        let none = try MapsKit.roundtrip(cleared)
+        #expect(none.layers[1].effects.items.isEmpty && Self.legacy(none) == nil, "no effects after Clear Layer Style")
+    }
+
+    /// A group whose style is in the legacy block alone has that style, as in Photoshop 28.1, and keeps the block until
+    /// the style is edited.
+    @Test func aGroupsLegacyOnlyStyleIsRead() throws {
+        let block = Self.legacyBevelAndShadow
+        let (enabled, items) = try #require(EffectsMap.parseLrfx(block))
+        var d = Self.art()
+        var g = Layer.group("set", [d.layers.removeLast()])
+        g.effects = Effects(enabled: enabled, items: items, psdRaw: nil, reference: nil)
+        g.psdBlocks.append(PSDLayerBlock(key: Self.lrfx, data: block))
+        d.layers.append(g)
+        for _ in 0 ..< 2 {
+            d = try MapsKit.roundtrip(d)
+            #expect(d.layers[1].isGroup && d.layers[1].effects.items == items && d.layers[1].effects.psdRaw == nil)
+            #expect(Self.legacy(d)?.starts(with: block) == true)
+        }
+        d.layers[1].effects.items = [Self.stroke(5, .outside, .color(.black), 1)]
+        let edited = try MapsKit.roundtrip(d)
+        #expect(edited.layers[1].effects.items == d.layers[1].effects.items && Self.legacy(edited) == nil)
     }
 
     @Test func aLegacyBlockNoEffectsWereReadFromSurvivesAnUnchangedSave() throws {
@@ -193,15 +212,8 @@ import Testing
         let garbage: [UInt8] = [0, 0, 0, 1, 88, 89]
         let back = try MapsKit.roundtrip(try MapsKit.roundtrip(Self.art(legacy: garbage)))
         #expect(Self.legacy(back)?.starts(with: garbage) == true && back.layers[1].effects.items.isEmpty)
-        // A group's: its effects are in `lfxs`.
-        var d = Self.art()
-        var g = Layer.group("set", [d.layers.removeLast()])
-        g.psdBlocks.append(PSDLayerBlock(key: Self.lrfx, data: Self.legacyShadow))
-        d.layers.append(g)
-        let group = try MapsKit.roundtrip(d)
-        #expect(Self.legacy(group)?.starts(with: Self.legacyShadow) == true && group.layers[1].effects.items.isEmpty)
         // One beside an `lfx2` that can't be decoded, until a style is added.
-        d = Self.art(Effects(enabled: true, items: [], psdRaw: [0, 0], reference: nil), legacy: Self.legacyShadow)
+        let d = Self.art(Effects(enabled: true, items: [], psdRaw: [0, 0], reference: nil), legacy: Self.legacyShadow)
         // (Not through `MapsKit.export`: its linter refuses the broken block, as it should.)
         func resave(_ d: Document) throws -> Document {
             let o = PSDExportOptions(compositor: MapsKit.compositor, photoshopRecordConventions: false)

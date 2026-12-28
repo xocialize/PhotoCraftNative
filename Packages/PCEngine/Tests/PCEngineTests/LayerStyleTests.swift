@@ -355,4 +355,46 @@ enum StyleTestSupport {
         try s.execute("layer.layerStyle.replace", ["layer": .id(id), "effects": entries])
         #expect(try T.pixel(s, 24, 14) == before, "both strokes render identically after the round trip")
     }
+
+    // MARK: The style blocks kept from a Photoshop file
+
+    /// photocraft `style_mutations_discard_only_preserved_effect_blocks_and_undo_restores_them` and
+    /// `deleting_or_moving_one_effect_drops_the_kept_legacy_block`, on a layer and on a group: a style that is cleared,
+    /// replaced, moved away or loses an effect takes the file's `lrFX` and `lmfx` with it, whatever they hold.
+    @Test(arguments: [false, true]) func editingAStyleDropsTheFilesOtherStyleBlocks(_ group: Bool) throws {
+        let keys = ["lrFX", "lmfx", "lyvr"]
+        func kept(_ s: Session, _ id: LayerId) -> [String] {
+            let blocks = s.active?.doc.layer(id)?.psdBlocks ?? []
+            return keys.filter { k in blocks.contains { $0.key == PSDKey(k) } }
+        }
+        let edits: [(String, (Session, LayerId, LayerId) throws -> Void)] = [
+            ("clear", { s, id, _ in try s.execute("layer.layerStyle.clear", ["layer": .id(id)]) }),
+            ("delete", { s, id, _ in try s.execute("layer.layerStyle.clear", ["layer": .id(id), "effect": 0]) }),
+            ("replace", { s, id, _ in try s.execute("layer.layerStyle.replace", ["layer": .id(id), "effects": []]) }),
+            ("move all", { s, id, to in try s.execute("layer.layerStyle.transferEffects", ["from": .id(id), "to": .id(to)]) }),
+            ("move one", { s, id, to in try s.execute("layer.layerStyle.transferEffects", ["from": .id(id), "to": .id(to), "effect": 0]) }),
+        ]
+        for (name, run) in edits {
+            let s = try T.session()
+            func add(_ n: String) throws -> LayerId {
+                let r = try s.execute(group ? "layer.new.group" : "layer.new.layer", ["name": .string(n)])
+                return LayerId(try #require(r["layer"]?.uint64Value))
+            }
+            let to = try add("target"), id = try add("styled")
+            try s.execute("layer.layerStyle.stroke", ["layer": .id(id), "size": 3])
+            try s.edit("Blocks") { doc, _ in
+                for l in [to, id] { doc.updateLayer(l) { l in l.psdBlocks += keys.map { PSDLayerBlock(key: PSDKey($0), data: [0, 0, 0, 0]) } } }
+            }
+            // A style replaced by the same one leaves the file's blocks alone.
+            let same = JSONValue.array((s.active?.doc.layer(id)?.effects.items ?? []).map { ["kind": "stroke", "fx": T.snapshot($0), "params": [:]] })
+            try s.execute("layer.layerStyle.replace", ["layer": .id(id), "effects": same])
+            #expect(kept(s, id) == keys, "\(name)")
+            try run(s, id, to)
+            #expect(s.active?.doc.layer(id)?.effects.items.isEmpty == true, "\(name)")
+            #expect(kept(s, id) == ["lyvr"], "\(name)")
+            if name.hasPrefix("move") { #expect(kept(s, to) == ["lyvr"], "\(name), the target") }
+            try s.execute("edit.undo")
+            #expect(kept(s, id) == keys && kept(s, to) == keys, "\(name), undone")
+        }
+    }
 }
