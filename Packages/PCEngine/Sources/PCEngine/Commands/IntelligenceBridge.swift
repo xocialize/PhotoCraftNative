@@ -246,14 +246,27 @@ enum IntelligenceBridge: CommandModule {
         brush.spacing = 0.1
         brush.pressureSize = false
         brush.color = SIMD4(1, 1, 1, 1)
+        let canvas = doc.bounds
+        // The hole and what is filled around it are held whole, so the box around the strokes is bounded; what lies off
+        // the canvas can't be removed and isn't drawn (photocraft `reject_huge_stroke` and Remove's own limit).
+        var box = PixelRect.empty
+        for st in strokes {
+            let pts = st.map { StrokePoint($0[0], $0[1], Float($0[2])) }
+            try RetouchCommands.checkCoords(pts, cmd)
+            box = box.union(reach(of: st, size: size, on: canvas))
+        }
+        let pixels = UInt64(box.area)
+        if pixels > Retouch.maxStrokePixels {
+            throw EngineError.bad(cmd, "the stroke is too large to remove (\(pixels) px, at most \(Retouch.maxStrokePixels)): use shorter strokes")
+        }
         var hole = Surface(format: .graya8)
         for st in strokes {
             let pts = st.map { StrokePoint($0[0], $0[1], Float($0[2])) }
-            renderStroke(&hole, brush, pts)
+            renderStroke(&hole, brush, pts, clip: canvas)
             // A loop whose ends meet (within the brush) is filled inside.
             if closeLoops, st.count > 2, let a = st.first, let b = st.last, hypot(a[0] - b[0], a[1] - b[1]) <= Double(size) {
                 let poly = VectorPath([Subpath.polygon(st.map { ($0[0], $0[1]) })])
-                let area = doc.bounds
+                let area = reach(of: st, size: size, on: canvas)
                 let cov = VectorRasterizer.fillCoverage(poly, rect: area)
                 if cov.contains(where: { $0 > 0 }) {
                     var px = hole.readRegion(area)
@@ -264,7 +277,7 @@ enum IntelligenceBridge: CommandModule {
         }
         // The hole as gray coverage (the stroke's alpha).
         var mask = Surface(format: .gray8)
-        let hb = hole.contentBounds
+        let hb = hole.contentBounds.intersect(canvas)
         if !hb.isEmpty {
             let px = hole.readRegion(hb)
             mask.writeRegion(hb, stride(from: 0, to: px.count, by: 2).map { px[$0 + 1] })
@@ -280,6 +293,16 @@ enum IntelligenceBridge: CommandModule {
             r = r.setting("damage", .rect(out.changedRect))
             return r
         })
+    }
+
+    /// The part of `canvas` a stroke of `size` through `points` can reach.
+    static func reach(of points: [[Double]], size: Float, on canvas: PixelRect) -> PixelRect {
+        let r = Double(size) / 2 + 2
+        let xs = points.map { $0[0] }, ys = points.map { $0[1] }
+        guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return .empty }
+        // `checkCoords` keeps points within a million pixels, so these fit an Int32.
+        return PixelRect(x0: Int32((x0 - r).rounded(.down)), y0: Int32((y0 - r).rounded(.down)),
+                         x1: Int32((x1 + r).rounded(.up)), y1: Int32((y1 + r).rounded(.up))).intersect(canvas)
     }
 
     /// The alpha channel `"channel"` names (an index or a name), for custom sampling.

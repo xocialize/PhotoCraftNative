@@ -35,6 +35,11 @@ public struct LiveRetouchStroke {
     let base: (DocId, UInt64)
     /// Every point rendered so far, in order, as the command parses them.
     var points: [StrokePoint] = []
+    /// The box they span, and the most pixels it may hold once the brush's reach is added, as the command refuses a
+    /// stroke too large to run.
+    var extent = PointBounds()
+    let reach: Double
+    let room: UInt64
     var kind: Kind
     let cmyk: (any CMYKConverter)?
     /// Where Clone Stamp's composite sampler leaves the error it met (its push can't throw).
@@ -63,12 +68,15 @@ public struct LiveRetouchStroke {
             let sel = doc.selection
             let kind: Kind
             var sampleFailure: SampleFailure?
+            var reach = Double(stroke.brush.size) / 2
+            let room: UInt64
             if cmd == "paint.cloneStamp" {
                 let which = try RetouchCommands.sampleLayers(p, cmd)
                 let mode = try RetouchCommands.blendParam(p, cmd)
                 // The mapping the commit will resolve, without remembering the aligned anchor.
                 let (map, _) = try CloneSourceCommands.resolve(s, p, first: RetouchCommands.firstPoint(stroke), cmd)
                 let pre = try Channels.withTargetSurface(&doc, layer: id, p) { surf, lock in (surf, lock) }
+                room = RetouchCommands.strokeRoom(st.doc.bounds, stroke.brush)
                 let paint: PCPaint.LiveRetouch.Paint
                 if which == .current {
                     paint = .clone(source: pre.0, map: map)
@@ -89,11 +97,13 @@ public struct LiveRetouchStroke {
                 let (tool, _) = try RetouchCommands.DabTool.parse(s, cmd, p, stroke)
                 let all = tool.samplesAllLayers && RetouchCommands.sampleAllLayers(p)
                 let (pre, lock) = try Channels.withTargetSurface(&doc, layer: id, p) { surf, lock in (surf, lock) }
-                kind = .dabs(LiveDabs(tool: tool, brush: stroke.brush, pre: pre, preDoc: st.doc, all: all, renderer: s.services.renderer,
+                reach += Double(tool.halo)
+                room = RetouchCommands.dabRoom(pre.format, planes: all ? 2 : 1)
+                kind = .dabs(LiveDabs(cmd, tool: tool, brush: stroke.brush, pre: pre, preDoc: st.doc, all: all, renderer: s.services.renderer,
                                       selection: sel, lockTransparency: lock))
             }
-            var live = LiveRetouchStroke(doc: doc, cmd: cmd, params: p, layer: id, base: (st.doc.id, st.revision), kind: kind, cmyk: cmyk,
-                                         sampleFailure: sampleFailure)
+            var live = LiveRetouchStroke(doc: doc, cmd: cmd, params: p, layer: id, base: (st.doc.id, st.revision), reach: reach, room: room,
+                                         kind: kind, cmyk: cmyk, sampleFailure: sampleFailure)
             _ = try live.pushInSpace(stroke.points)
             return live
         }
@@ -117,7 +127,8 @@ public struct LiveRetouchStroke {
     }
 
     /// Render more points; returns the rectangle of `doc` that changed. The doc shows the stroke as committing it now
-    /// would. Invalid coordinates reject the whole batch without changing the preview.
+    /// would. Invalid coordinates, or points that make the stroke too large, reject the whole batch without changing
+    /// the preview.
     @discardableResult
     public mutating func push(_ pts: [StrokePoint]) throws -> PixelRect {
         try ColorConvert.withCMYK(cmyk) { try pushInSpace(pts) }
@@ -127,6 +138,10 @@ public struct LiveRetouchStroke {
         // As the command parses them: position and pressure.
         let pts = pts0.map { StrokePoint($0.x, $0.y, $0.pressure) }
         try RetouchCommands.checkCoords(pts, cmd)
+        var grown = extent
+        grown.add(pts)
+        if grown.pixels(grownBy: reach) > room { throw RetouchCommands.tooLarge(cmd, room) }
+        extent = grown
         points += pts
         // Edit the preview document in place (moved out, so its storage stays unique).
         var d = doc
@@ -211,6 +226,7 @@ struct LiveDabs {
 
     /// What doesn't change during the stroke.
     struct Config {
+        let cmd: String
         let fmt: PixelFormat
         let ctx: BrushContext
         let halo: Int32
@@ -260,19 +276,25 @@ struct LiveDabs {
 
         /// The pre-stroke pixels over `rect` mixed with `work`'s, at the stroke's opacity and the selection.
         func mix(_ surf: inout Surface, _ rect: PixelRect, _ work: Region) {
-            if rect.isEmpty { return }
-            PCPaint.Retouch.mixBack(&surf, orig: Region.read(pre, rect), work: work, rect: rect, opacity: opacity, selection: sel,
-                                    lockTransparency: lock)
+            for band in PCPaint.Retouch.tileRows(rect) {
+                PCPaint.Retouch.mixBack(&surf, orig: Region.read(pre, band), work: work, rect: band, opacity: opacity, selection: sel,
+                                        lockTransparency: lock)
+            }
         }
 
         /// `st` grown to cover `need`: the new part is the pre-stroke pixels (and composite), as no dab has reached it.
-        /// It grows by a margin, so a stroke grows it now and then rather than at every dab.
+        /// It grows by a margin, so a stroke grows it now and then rather than at every dab, while the margin fits. The
+        /// stroke is refused where the command would be (`rejectHugeDabs`).
         func grow(_ st: inout Working, _ need: PixelRect) throws {
             let old = st.work.rect
             if need.isEmpty || (!old.isEmpty && old.contains(need)) { return }
             let side = old.isEmpty ? 0 : max(old.width, old.height)
             let grown = need.outset(by: Int32(max(64, side / 4)))
-            let nr = old.isEmpty ? grown : old.union(grown)
+            let planes = st.visible == nil ? 1 : 2
+            func fits(_ r: PixelRect) -> Bool { PCPaint.Retouch.dabStrokeFits(r, halo: 0, channels: fmt.channels * planes) }
+            var nr = old.union(grown)
+            if !fits(nr) { nr = old.union(need) }
+            if !fits(nr) { throw RetouchCommands.tooLarge(cmd, RetouchCommands.dabRoom(fmt, planes: planes)) }
             let pre = pre
             st.work = Self.regrown(st.work, nr) { Region.read(pre, $0) }
             if let v = st.visible {
@@ -322,11 +344,11 @@ struct LiveDabs {
         var count = 0
     }
 
-    init(tool: RetouchCommands.DabTool, brush: BrushSettings, pre: Surface, preDoc: Document, all: Bool, renderer: EngineRenderer,
+    init(_ cmd: String, tool: RetouchCommands.DabTool, brush: BrushSettings, pre: Surface, preDoc: Document, all: Bool, renderer: EngineRenderer,
          selection: Surface?, lockTransparency: Bool) {
         let fmt = pre.format
         let smudge = tool.smudgeState(fmt)
-        cfg = Config(fmt: fmt, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil ? tool.effect(fmt, brush.spacing) : nil, pre: pre,
+        cfg = Config(cmd: cmd, fmt: fmt, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil ? tool.effect(fmt, brush.spacing) : nil, pre: pre,
                      preDoc: preDoc, renderer: renderer, sel: selection, lock: lockTransparency, opacity: brush.opacity)
         gen = DabGenerator(brush: brush, zoom: 1)
         state = Working(work: Region(rect: .empty, ch: fmt.channels), visible: all ? Region(rect: .empty, ch: fmt.channels) : nil, smudge: smudge)

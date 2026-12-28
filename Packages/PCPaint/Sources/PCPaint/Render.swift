@@ -773,12 +773,38 @@ public struct StrokeRenderer: Sendable {
         return ctx.strokeMaskWet(c, depth: cov.depth(x, y), dual: dual.map { $0.get(x, y) }, x, y)
     }
 
-    /// Dense final coverage over the stroke bounds.
-    public func denseCoverage() -> (PixelRect, [Float]) {
-        let b = bounds
+    /// Dense final coverage over the stroke bounds. The buffer is as large as the box around the dabs, however few they
+    /// are: ask `Retouch.renderedStroke` for a stroke whose box is known to fit, or go part by part (`parts`).
+    public func denseCoverage() -> (PixelRect, [Float]) { (bounds, denseCoverage(over: bounds)) }
+
+    /// `r` in the pieces to work through one at a time: whole when it holds at most `maxPixels`, else bands of the rows
+    /// of coverage tiles the stroke reaches, from the top down, each only as wide as the stroke is there. A band holds
+    /// at most `maxPixels`, or one row of tiles.
+    public func parts(of r: PixelRect, maxPixels: UInt64) -> [PixelRect] {
+        if r.isEmpty { return [] }
+        if Retouch.pixels(r) <= maxPixels { return [r] }
+        var rows: [Int32: PixelRect] = [:]
+        for key in cov.tiles.keys {
+            let part = key.rect.intersect(r)
+            if !part.isEmpty { rows[key.ty, default: .empty] = rows[key.ty, default: .empty].union(part) }
+        }
+        var out: [PixelRect] = []
+        for (_, row) in rows.sorted(by: { $0.key < $1.key }) {
+            if let last = out.last, last.y1 == row.y0, Retouch.pixels(last.union(row)) <= maxPixels {
+                out[out.count - 1] = last.union(row)
+            } else {
+                out.append(row)
+            }
+        }
+        return out
+    }
+
+    /// Dense final coverage over `b`, one value per pixel in rows.
+    public func denseCoverage(over b: PixelRect) -> [Float] {
         let w = b.width
         var out = [Float](repeating: 0, count: w * b.height)
-        for (key, t) in cov.tiles {
+        for key in CovKey.keys(b) {
+            guard let t = cov.tiles[key] else { continue }
             let tr = key.rect.intersect(b)
             if tr.isEmpty { continue }
             for y in tr.y0..<tr.y1 {
@@ -792,7 +818,7 @@ public struct StrokeRenderer: Sendable {
                 }
             }
         }
-        return (b, out)
+        return out
     }
 
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the

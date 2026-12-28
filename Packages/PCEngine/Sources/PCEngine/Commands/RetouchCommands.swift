@@ -285,11 +285,11 @@ enum RetouchCommands: CommandModule {
         if let dmg = try runOffered(s, cmd, "Clone Stamp", id, p, stroke) { return cloneResult(dmg, off, aligned, p, stroke).setting("fromLive", true) }
         let renderer = s.services.renderer
         let dmg = try runStroke(s, "Clone Stamp", id, p) { pre, surf, sel, lock in
-            let (bounds, cov) = Retouch.strokeCoverage(stroke)
             // Samples come from the pre-stroke state, so pixels painted earlier in the stroke are never re-cloned.
-            let paint = try cloneSample(Sampler(renderer: renderer, pre: pre, id: id, surf: surf, which: which), bounds, map, cmd)
-            return Retouch.applyCoverage(&surf, rect: bounds, cov: cov, opacity: stroke.brush.opacity, selection: sel, lockTransparency: lock,
-                                         paint: paint, blend: mode)
+            let sampler = Sampler(renderer: renderer, pre: pre, id: id, surf: surf, which: which)
+            return try paintThroughCoverage(cmd, &surf, stroke, canvas: pre.bounds, selection: sel, lock: lock, mode: mode) {
+                try cloneSample(sampler, $0, map, cmd)
+            }
         }
         return cloneResult(dmg, off, aligned, p, stroke)
     }
@@ -310,7 +310,7 @@ enum RetouchCommands: CommandModule {
         let off = map.offset
         let renderer = s.services.renderer
         let dmg = try runStroke(s, "Healing Brush", id, p) { pre, surf, sel, lock in
-            let (bounds, cov0) = Retouch.strokeCoverage(stroke)
+            let (bounds, cov0) = try coverage(cmd, stroke)
             let (g, cov) = Retouch.padCoverage(bounds, cov0, 2)
             let fmt = surf.format
             let src = try cloneSample(Sampler(renderer: renderer, pre: pre, id: id, surf: surf, which: which), g, map, cmd)
@@ -350,13 +350,13 @@ enum RetouchCommands: CommandModule {
         let (stroke, id) = try parseBrush(s, p, cmd)
         let mode = try blendParam(p, cmd)
         let srcSurface = try historySource(s, id, p, cmd)
-        let dmg = try runStroke(s, "History Brush", id, p) { _, surf, sel, lock in
+        let dmg = try runStroke(s, "History Brush", id, p) { pre, surf, sel, lock in
             let fmt = surf.format
-            let (bounds, cov) = Retouch.strokeCoverage(stroke)
-            let paint = Region.read(srcSurface.format == fmt ? srcSurface : srcSurface.convertedAny(to: fmt), bounds)
+            let source = srcSurface.format == fmt ? srcSurface : srcSurface.convertedAny(to: fmt)
             // Normal mode restores the state's pixels, transparency included (photocraft #14701).
-            return Retouch.applyCoverage(&surf, rect: bounds, cov: cov, opacity: stroke.brush.opacity, selection: sel, lockTransparency: lock,
-                                         paint: paint, blend: mode, replace: true)
+            return try paintThroughCoverage(cmd, &surf, stroke, canvas: pre.bounds, selection: sel, lock: lock, mode: mode, replace: true) {
+                Region.read(source, $0)
+            }
         }
         return ["damage": .rect(dmg)]
     }
@@ -624,6 +624,7 @@ enum RetouchCommands: CommandModule {
         let renderer = s.services.renderer
         let dmg = try runStroke(s, label, id, p) { pre, surf, sel, lock in
             let fmt = surf.format
+            try rejectHugeDabs(cmd, stroke, halo: tool.halo, fmt, planes: all ? 2 : 1)
             let effect = tool.effect(fmt, stroke.brush.spacing)
             var sampler: AllLayers? = all ? AllLayers(renderer: renderer, pre: pre, fmt: fmt) : nil
             let d = Retouch.applyDabStroke(&surf, stroke, selection: sel, lockTransparency: lock, halo: tool.halo) { work, fp in

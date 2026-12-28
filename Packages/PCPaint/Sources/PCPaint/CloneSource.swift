@@ -205,11 +205,12 @@ extension Retouch {
     }
 
     /// Clone Stamp: the stroke's coverage composited with pixels sampled from `source` (the
-    /// pre-stroke layer, or a flattened composite for Sample All Layers) through `map`.
+    /// pre-stroke layer, or a flattened composite for Sample All Layers) through `map`. A stroke whose box is past
+    /// `maxStrokePixels` paints nothing, here and in `healingBrush` and `historyBrush`.
     @discardableResult
     public static func cloneStamp(_ target: inout Surface, _ stroke: Stroke, source: Surface, map: CloneMapping, mode: BlendMode = .normal,
                                   selection: Surface? = nil, lockTransparency: Bool = false) -> PixelRect {
-        let (bounds, cov) = strokeCoverage(stroke)
+        guard let (bounds, cov) = strokeCoverage(stroke, maxPixels: maxStrokePixels) else { return .empty }
         guard !bounds.isEmpty, let paint = cloneSample(source, rect: bounds, map: map) else { return .empty }
         return applyCoverage(&target, rect: bounds, cov: cov, opacity: stroke.brush.opacity, selection: selection,
                              lockTransparency: lockTransparency, paint: paint, blend: mode)
@@ -223,7 +224,7 @@ extension Retouch {
     public static func healingBrush(_ target: inout Surface, _ stroke: Stroke, source: Surface, destination: Surface? = nil, map: CloneMapping,
                                     mode: BlendMode = .normal, selection: Surface? = nil, lockTransparency: Bool = false,
                                     solver: SeamlessClone) -> PixelRect {
-        let (bounds, cov0) = strokeCoverage(stroke)
+        guard let (bounds, cov0) = strokeCoverage(stroke, maxPixels: maxStrokePixels) else { return .empty }
         if bounds.isEmpty { return .empty }
         let (g, cov) = padCoverage(bounds, cov0, 2)
         guard let src = cloneSample(source, rect: g, map: map) else { return .empty }
@@ -237,7 +238,7 @@ extension Retouch {
     @discardableResult
     public static func historyBrush(_ target: inout Surface, _ stroke: Stroke, history: Surface, mode: BlendMode = .normal,
                                     selection: Surface? = nil, lockTransparency: Bool = false) -> PixelRect {
-        let (bounds, cov) = strokeCoverage(stroke)
+        guard let (bounds, cov) = strokeCoverage(stroke, maxPixels: maxStrokePixels) else { return .empty }
         if bounds.isEmpty { return .empty }
         return applyCoverage(&target, rect: bounds, cov: cov, opacity: stroke.brush.opacity, selection: selection,
                              lockTransparency: lockTransparency, paint: Region.read(history, bounds), blend: mode)
@@ -267,6 +268,8 @@ public struct LiveRetouch {
     let selection: Surface?
     let lockTransparency: Bool
     var tail = PixelRect.empty
+    /// The most pixels redrawn at once; more go part by part, with the same result.
+    var maxPixels = Retouch.maxStrokePixels
 
     public init(brush: BrushSettings, layer: Surface, paint: Paint, mode: BlendMode = .normal, selection: Surface? = nil,
                 lockTransparency: Bool = false, zoom: Float = 1) {
@@ -297,10 +300,10 @@ public struct LiveRetouch {
             dmg = old
         }
         let r = renderer.takeDirtyRect()
-        dmg = dmg.union(composite(r, renderer.coverageIn(r)))
+        for part in renderer.parts(of: r, maxPixels: maxPixels) { dmg = dmg.union(composite(part, renderer.coverageIn(part))) }
         if var t = renderer.tailPreview() {
             let tr = t.takeDirtyRect()
-            tail = composite(tr, t.coverageIn(tr))
+            for part in t.parts(of: tr, maxPixels: maxPixels) { tail = tail.union(composite(part, t.coverageIn(part))) }
             dmg = dmg.union(tail)
         }
         return dmg

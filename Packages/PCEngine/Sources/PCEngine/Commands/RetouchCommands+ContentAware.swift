@@ -119,7 +119,7 @@ extension RetouchCommands {
     /// texture from around it, as Edit › Fill does from its sampling window of the stroke's bounds.
     static func spotHealSurface(_ surf: inout Surface, _ pre: Document, _ stroke: Stroke, _ kind: SpotType, _ all: Bool, _ sel: Surface?,
                                 _ lock: Bool, _ renderer: EngineRenderer) throws -> PixelRect {
-        let (bounds, cov) = PCPaint.Retouch.strokeCoverage(stroke)
+        let (bounds, cov) = try coverage("paint.spotHealing", stroke)
         let size = stroke.brush.size
         let regionRect = FillCommands.samplingWindow(bounds, pre.bounds)
         if regionRect.isEmpty { return .empty }

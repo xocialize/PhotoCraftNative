@@ -18,6 +18,31 @@
 
 import PCFoundation
 
+/// The box a stroke's points span, grown as a live stroke is pushed to (photocraft `PointBounds`).
+public struct PointBounds: Sendable {
+    var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
+
+    public init() {}
+
+    public mutating func add(_ points: [StrokePoint]) {
+        for p in points {
+            x0 = Double.minimum(x0, p.x); y0 = Double.minimum(y0, p.y)
+            x1 = Double.maximum(x1, p.x); y1 = Double.maximum(y1, p.y)
+        }
+    }
+
+    /// Pixels in the box with `pad` added on every side; `UInt64.max` for more than that holds, 0 without points.
+    public func pixels(grownBy pad: Double) -> UInt64 {
+        func side(_ lo: Double, _ hi: Double) -> UInt64 {
+            let v = Double.maximum(hi - lo + 2 * pad, 0).rounded(.up)
+            return v < 1.8e19 ? UInt64(v) : .max
+        }
+        if !(x0 <= x1 && y0 <= y1) { return 0 }
+        let (area, over) = side(x0, x1).multipliedReportingOverflow(by: side(y0, y1))
+        return over ? .max : area
+    }
+}
+
 /// A rectangle of native-channel pixels (`rect.width × rect.height × ch` floats, row-major).
 public struct Region: Equatable, Sendable {
     public var rect: PixelRect
@@ -120,12 +145,46 @@ public enum Retouch {
     /// Accumulated coverage of a whole stroke: dabs build up (`c ← c + d·(ceil − c)`), capped at each
     /// dab's opacity ceiling; stroke-level masks (dual brush, texture) applied. Returns the stroke
     /// bounds and `width × height` coverage values. Uses the full brush engine.
+    ///
+    /// The buffer covers the box around the whole stroke, whatever the brush touches of it. For a stroke that comes
+    /// from outside, use the form with `maxPixels`.
     public static func strokeCoverage(_ stroke: Stroke) -> (PixelRect, [Float]) {
         var r = StrokeRenderer(stroke.brush, format: nil, zoom: 1)
         r.push(stroke.points)
         r.finish()
         return r.denseCoverage()
     }
+
+    /// The most pixels the box around a stroke may hold where a tool needs all of it at once (8192², so a stroke
+    /// corner to corner across a 24–36 MP canvas fits; photocraft `MAX_STROKE_PIXELS`).
+    public static let maxStrokePixels: UInt64 = 67_108_864
+
+    /// `strokeCoverage`, or nil when the box around the stroke holds more than `maxPixels` (photocraft
+    /// `stroke_coverage_within`, #4961, #8707).
+    public static func strokeCoverage(_ stroke: Stroke, maxPixels: UInt64) -> (PixelRect, [Float])? {
+        renderedStroke(stroke, maxPixels: maxPixels)?.denseCoverage()
+    }
+
+    /// The whole stroke's coverage tiles, or nil when the box around them holds more than `maxPixels`. The points are
+    /// checked before anything is drawn, as a stroke across the accepted coordinate range fills gigabytes of tiles;
+    /// the box itself is read once tips, dynamics and scattering have placed every dab.
+    public static func renderedStroke(_ stroke: Stroke, maxPixels: UInt64) -> StrokeRenderer? {
+        if pointsExtent(stroke) > maxPixels { return nil }
+        var r = StrokeRenderer(stroke.brush, format: nil, zoom: 1)
+        r.push(stroke.points)
+        r.finish()
+        return pixels(r.bounds) > maxPixels ? nil : r
+    }
+
+    /// Pixels in the box the stroke's points span, grown by the radius the renderer draws at (never under half a pixel):
+    /// what the stroke covers at least, but for a few radii of scatter (photocraft `points_extent`).
+    static func pointsExtent(_ stroke: Stroke) -> UInt64 {
+        var box = PointBounds()
+        box.add(stroke.points.filter { $0.x.isFinite && $0.y.isFinite })
+        return box.pixels(grownBy: Double.maximum(Double(stroke.brush.size) / 2, 0.5))
+    }
+
+    @inline(__always) static func pixels(_ r: PixelRect) -> UInt64 { UInt64(r.width) * UInt64(r.height) }
 
     /// Composite a paint image through a coverage map onto `target`. `paint` must cover `rect`;
     /// `cov` has one value per pixel of `rect`. The per-pixel weight is `cov × opacity × selection`.
@@ -176,8 +235,15 @@ public enum Retouch {
         return rect
     }
 
-    /// The most a sequential-dab stroke's three working planes (original, working copy, mix) may take.
+    /// The most a sequential-dab stroke's working plane may take. The mix back adds at most a row of tiles.
     public static let maxDabStrokeBytes: Int64 = 4 << 30
+
+    /// Whether `applyDabStroke` can run `stroke` on a surface of `channels`: past its budget it paints nothing, so a
+    /// command asks first and says so (photocraft `dab_stroke_area`, #8666).
+    public static func dabStrokeFits(_ stroke: Stroke, halo: Int32, channels: Int) -> Bool {
+        let ctx = BrushContext(stroke.brush)
+        return dabStrokeFits(dabs(stroke).reduce(PixelRect.empty) { $0.union(ctx.dabRect($1, dual: false)) }, halo: halo, channels: channels)
+    }
 
     /// Whether a dab stroke over `bounds` grown by `halo` fits `maxDabStrokeBytes`, without overflowing on the way.
     public static func dabStrokeFits(_ bounds: PixelRect, halo: Int32, channels: Int) -> Bool {
@@ -188,7 +254,7 @@ public enum Retouch {
         guard Int64(bounds.x0) - h >= Int64(Int32.min), Int64(bounds.x1) + h <= Int64(Int32.max),
               Int64(bounds.y0) - h >= Int64(Int32.min), Int64(bounds.y1) + h <= Int64(Int32.max) else { return false }
         let (area, o1) = w.multipliedReportingOverflow(by: ht)
-        let (bytes, o2) = area.multipliedReportingOverflow(by: Int64(max(channels, 1)) * 4 * 3)
+        let (bytes, o2) = area.multipliedReportingOverflow(by: Int64(max(channels, 1)) * 4)
         return !o1 && !o2 && bytes <= maxDabStrokeBytes
     }
 
@@ -203,16 +269,29 @@ public enum Retouch {
         if ds.isEmpty { return .empty }
         let ctx = BrushContext(stroke.brush)
         let bounds = ds.reduce(PixelRect.empty) { $0.union(ctx.dabRect($1, dual: false)) }
-        // The working copies are dense and sized by the area between the dabs, not by what they paint: two distant
+        // The working copy is dense and sized by the area between the dabs, not by what they paint: two distant
         // points on a sparse document would ask for gigabytes. Past the budget nothing is painted (photocraft #11070,
-        // which reports it as an error; here the damage is empty).
+        // which reports it as an error; here the damage is empty, and the commands ask `dabStrokeFits` first).
         guard dabStrokeFits(bounds, halo: halo, channels: target.format.channels) else { return .empty }
         let outer = PixelRect(bounds.x0 - halo, bounds.y0 - halo, bounds.x1 + halo, bounds.y1 + halo)
-        let orig = Region.read(target, outer)
-        var work = orig
+        // One plane: the originals stay in `target`, which no effect writes, and the mix back reads them again a row of
+        // tiles at a time (photocraft #11135).
+        var work = Region.read(target, outer)
         for (i, d) in ds.enumerated() { effect(&work, ctx.footprint(d, index: i)) }
-        mixBack(&target, orig: orig, work: work, rect: bounds, opacity: stroke.brush.opacity, selection: selection, lockTransparency: lockTransparency)
+        for band in tileRows(bounds) {
+            mixBack(&target, orig: Region.read(target, band), work: work, rect: band, opacity: stroke.brush.opacity, selection: selection,
+                    lockTransparency: lockTransparency)
+        }
         return bounds
+    }
+
+    /// `r` cut along a surface's rows of tiles, so each tile is written once.
+    public static func tileRows(_ r: PixelRect) -> [PixelRect] {
+        if r.isEmpty { return [] }
+        return (divEuclid(r.y0, tileSize)...divEuclid(r.y1 - 1, tileSize)).map { row in
+            let top = Int64(row) * Int64(tileSize)
+            return PixelRect(x0: r.x0, y0: max(r.y0, Int32(clamping: top)), x1: r.x1, y1: min(r.y1, Int32(clamping: top + Int64(tileSize))))
+        }
     }
 
     /// Mix a sequential-dab stroke's working pixels `work` back over the original `orig` at

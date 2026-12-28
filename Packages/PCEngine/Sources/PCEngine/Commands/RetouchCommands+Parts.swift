@@ -198,8 +198,8 @@ extension RetouchCommands {
 
     // MARK: - Pattern Stamp (retouch_cmds/pattern_stamp.rs)
 
-    /// A single stroke's accumulated coverage must stay at or under this many pixels (8192²).
-    static let maxStrokePixels: UInt64 = 67_108_864
+    /// The box around a single stroke must stay at or under this many pixels (8192²).
+    static let maxStrokePixels = Retouch.maxStrokePixels
     static let streamPhaseX: UInt64 = 101
     static let streamPhaseY: UInt64 = 102
 
@@ -265,6 +265,7 @@ extension RetouchCommands {
             let pre = doc
             return try Channels.withTargetSurface(&doc, layer: id, p) { surf, lock in
                 if impressionist {
+                    try rejectHugeDabs(cmd, stroke, surf.format)
                     return paintImpressionist(&surf, stroke, pre.selection, lock, tile, pat, phase, scale, angle, seed, mode)
                 }
                 return try paintAligned(&surf, stroke, pre.selection, lock, tile, phase, scale, angle, mode, cmd)
@@ -312,10 +313,54 @@ extension RetouchCommands {
         }
     }
 
-    static func rejectBounds(_ cmd: String, _ bounds: PixelRect) throws {
-        if bounds.isEmpty { return }
-        let (w, h) = (UInt64(bounds.width), UInt64(bounds.height))
-        if w * h > maxStrokePixels { throw bad(cmd, "stroke too large (\(w)×\(h) px, at most \(maxStrokePixels))") }
+    static func tooLarge(_ cmd: String, _ maxPixels: UInt64) -> EngineError {
+        bad(cmd, "stroke too large (at most \(maxPixels) px): use shorter strokes")
+    }
+
+    /// The stroke's coverage over the box around it, refused past `maxStrokePixels` before that box is allocated
+    /// (photocraft `retouch_cmds::coverage`, #4961, #8707).
+    static func coverage(_ cmd: String, _ stroke: Stroke) throws -> (PixelRect, [Float]) {
+        guard let c = Retouch.strokeCoverage(stroke, maxPixels: maxStrokePixels) else { throw tooLarge(cmd, maxStrokePixels) }
+        return c
+    }
+
+    /// The box a stroke may span where nothing needs all of it at once: `maxStrokePixels`, or the whole canvas and the
+    /// brush's reach past its edges when that is more, so a stroke on the canvas is never too large.
+    static func strokeRoom(_ canvas: PixelRect, _ b: BrushSettings) -> UInt64 {
+        // Dynamics place dabs past the points: Scattering by up to its amount times the tip, a Dual Brush dab by its own radius.
+        let size = Double(Float.maximum(b.size, 1))
+        let scatter = b.scattering.enabled ? size * Double(Float.maximum(b.scattering.scatter.jitter, 0)) : 0
+        let dual = b.dualBrush.enabled ? Double(Float.maximum(b.dualBrush.size, 0)) / 2 : 0
+        var box = PointBounds()
+        box.add([StrokePoint(x: Double(canvas.x0), y: Double(canvas.y0)), StrokePoint(x: Double(canvas.x1), y: Double(canvas.y1))])
+        return max(maxStrokePixels, box.pixels(grownBy: size / 2 + 4 + scatter + dual))
+    }
+
+    /// Lay `paint`'s pixels down through the stroke's coverage. A box past `whole` pixels goes strip by strip along the
+    /// stroke, which gives the same pixels and holds only the strip in memory.
+    static func paintThroughCoverage(_ cmd: String, _ surf: inout Surface, _ stroke: Stroke, canvas: PixelRect, selection: Surface?, lock: Bool,
+                                     mode: BlendMode, replace: Bool = false, whole: UInt64 = maxStrokePixels,
+                                     paint: (PixelRect) throws -> Region) throws -> PixelRect {
+        let room = strokeRoom(canvas, stroke.brush)
+        guard let r = Retouch.renderedStroke(stroke, maxPixels: room) else { throw tooLarge(cmd, room) }
+        for part in r.parts(of: r.bounds, maxPixels: whole) {
+            let image = try paint(part)
+            Retouch.applyCoverage(&surf, rect: part, cov: r.denseCoverage(over: part), opacity: stroke.brush.opacity, selection: selection,
+                                  lockTransparency: lock, paint: image, blend: mode, replace: replace)
+        }
+        return r.bounds
+    }
+
+    /// Refuse a sequential-dab stroke `Retouch.applyDabStroke` has no room for, which would paint nothing (photocraft
+    /// `reject_huge_extent`, #8666). `planes`: the working copies the tool holds, the composite's among them.
+    static func rejectHugeDabs(_ cmd: String, _ stroke: Stroke, halo: Int32 = 0, _ fmt: PixelFormat, planes: Int = 1) throws {
+        if Retouch.dabStrokeFits(stroke, halo: halo, channels: fmt.channels * planes) { return }
+        throw tooLarge(cmd, dabRoom(fmt, planes: planes))
+    }
+
+    /// The pixels a sequential-dab stroke's box may hold on a surface of `fmt`.
+    static func dabRoom(_ fmt: PixelFormat, planes: Int) -> UInt64 {
+        UInt64(Retouch.maxDabStrokeBytes) / UInt64(4 * fmt.channels * planes)
     }
 
     static func placement(_ phase: SIMD2<Float>, _ scale: Float, _ angle: Float) -> PatternPlacement {
@@ -351,8 +396,7 @@ extension RetouchCommands {
 
     static func paintAligned(_ surf: inout Surface, _ stroke: Stroke, _ sel: Surface?, _ lock: Bool, _ tile: PatternTile, _ phase: SIMD2<Float>,
                              _ scale: Float, _ angle: Float, _ mode: BlendMode, _ cmd: String) throws -> PixelRect {
-        let (bounds, cov) = Retouch.strokeCoverage(stroke)
-        try rejectBounds(cmd, bounds)
+        let (bounds, cov) = try coverage(cmd, stroke)
         if bounds.isEmpty { return .empty }
         let rgba = renderPattern(tile, placement(phase, scale, angle), bounds)
         let paint = rgbaToRegion(surf.format, bounds, rgba)

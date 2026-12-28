@@ -914,9 +914,8 @@ import Testing
             return Stroke(brush: b, points: pts.map { StrokePoint($0.0, $0.1, 1) })
         }
         #expect(throws: Never.self) { try RetouchCommands.rejectHugeStroke("t", stroke([(0, 0), (6015, 3999)], 100)) }
-        #expect(throws: Never.self) { try RetouchCommands.rejectBounds("t", PixelRect(x: -60, y: -60, width: 6136, height: 4120)) }
+        #expect(6136 * 4120 <= RetouchCommands.maxStrokePixels && 9000 * 9000 > RetouchCommands.maxStrokePixels)
         #expect(throws: EngineError.self) { try RetouchCommands.rejectHugeStroke("t", stroke([(0, 0), (9000, 9000)], 100)) }
-        #expect(throws: EngineError.self) { try RetouchCommands.rejectBounds("t", PixelRect(x: 0, y: 0, width: 9000, height: 9000)) }
     }
 
     @Test func retouchStrokesRefuseAbsurdPointCoordinates() throws {

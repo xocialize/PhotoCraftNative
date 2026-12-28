@@ -118,7 +118,11 @@ enum EraserCommands: CommandModule {
         let dmg: PixelRect = try s.edit("Background Eraser") { doc, _ in
             let selection = doc.selection
             LayerOps.backgroundToLayer(&doc, id)
-            guard let r = doc.withRaster(of: id, { surf in BackgroundEraser.apply(&surf, stroke, bs, selection: selection) }) else {
+            let erased = try doc.withRaster(of: id) { surf in
+                try RetouchCommands.rejectHugeDabs(cmd, stroke, surf.format)
+                return BackgroundEraser.apply(&surf, stroke, bs, selection: selection)
+            }
+            guard let r = erased else {
                 throw bad(cmd, "not a pixel layer")
             }
             return r

@@ -506,21 +506,28 @@ public enum BrushCommands: CommandModule {
             let sel = doc.selection
             var sample: Surface?
             if sampleAll {
+                // The composite is held twice over, as rendered and as the surface sampled, beside the working copy.
+                try RetouchCommands.rejectHugeDabs(cmd, stroke, .rgba32f, planes: 3)
                 let ds = dabs(stroke)
                 let ctx = BrushContext(stroke.brush)
                 let area = ds.reduce(PixelRect.empty) { $0.union(ctx.dabRect($1, dual: false)) }
                 var surf = Surface(format: .rgba32f)
                 if !area.isEmpty {
                     let buf = try renderer.render(doc, region: area)
-                    var flat: [Float] = []
-                    flat.reserveCapacity(buf.px.count * 4)
-                    for q in buf.px { flat += [q.x, q.y, q.z, q.w] }
-                    surf.writeRegion(area, flat)
+                    // A row of tiles at a time, so the composite is held once and not twice.
+                    for band in Retouch.tileRows(area) {
+                        let first = Int(band.y0 - area.y0) * area.width
+                        var flat: [Float] = []
+                        flat.reserveCapacity(band.area * 4)
+                        for q in buf.px[first..<first + band.area] { flat += [q.x, q.y, q.z, q.w] }
+                        surf.writeRegion(band, flat)
+                    }
                 }
                 sample = surf
             }
             return try Channels.withTargetSurface(&doc, layer: id, p) { surf, lock in
-                MixerBrush.apply(&surf, sample: sample, stroke: stroke, settings: mx, state: &state, selection: sel, lockTransparency: lock)
+                try RetouchCommands.rejectHugeDabs(cmd, stroke, surf.format)
+                return MixerBrush.apply(&surf, sample: sample, stroke: stroke, settings: mx, state: &state, selection: sel, lockTransparency: lock)
             }
         }
         if clean { state.clean() }
@@ -562,7 +569,8 @@ public enum BrushCommands: CommandModule {
             let sel = doc.selection
             let lock = doc.effectiveLocks(id).transparency
             return try LayerOps.withPaintSurface(&doc, id, .object([:])) { surf in
-                ColorReplacement.apply(&surf, stroke, rs, selection: sel, lockTransparency: lock)
+                try RetouchCommands.rejectHugeDabs("paint.colorReplacement", stroke, surf.format)
+                return ColorReplacement.apply(&surf, stroke, rs, selection: sel, lockTransparency: lock)
             }
         }
         return damageJSON(s, dmg)
