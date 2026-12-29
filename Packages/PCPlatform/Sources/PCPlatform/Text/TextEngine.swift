@@ -403,7 +403,7 @@ public enum TextEngine {
         return a
     }
 
-    /// Builds the attributed string of one paragraph: runs split at style boundaries; all-caps
+    /// Builds the attributed string of one paragraph: runs split at style boundaries; forced line breaks as line separators; all-caps
     /// uppercased and missing small caps synthesised at 70 % (photocraft
     /// `SYNTHETIC_SMALL_CAPS_SCALE`); in vertical type, upright characters set in vertical forms;
     /// manual kerning set on its pairs.
@@ -448,6 +448,8 @@ public enum TextEngine {
                 baseFont = FontCatalog.ctFont(for: s, sizePx: size)
                 current = (s, baseFont)
             }
+            // Photoshop's Shift+Return, a line break inside the paragraph: CoreText breaks a line at its line separator.
+            if b0 == forcedLineBreak { str = "\u{2028}" }
             if s.caps == .allCaps { str = str.uppercased() }
             if s.caps == .smallCaps, !FontCatalog.hasFeature(baseFont, "smcp"), str != str.uppercased() {
                 str = str.uppercased(); size *= 0.7
@@ -529,6 +531,62 @@ public enum TextEngine {
         return kerned - secondStart()
     }
 
+    // MARK: Lines
+
+    /// A line break inside a paragraph (Shift+Return), stored as U+0003 in PSD type.
+    private static let forcedLineBreak: UInt8 = 3
+
+    /// The line of `string`, a paragraph of `n` UTF-16 units, that starts at `pos`: the units it takes, and how many of
+    /// them it draws. A forced line break ends it and isn't drawn (some fonts have a glyph for it).
+    private static func nextLine(_ ts: CTTypesetter, _ string: NSString, _ pos: Int, _ avail: CGFloat) -> (count: Int, drawn: Int) {
+        let n = string.length
+        guard pos < n else { return (0, 0) }
+        var count = CTTypesetterSuggestLineBreak(ts, pos, Double(avail))
+        if count <= 0 { count = max(n - pos, 1) }
+        return (count, string.character(at: pos + count - 1) == 0x2028 ? count - 1 : count)
+    }
+
+    /// The word spaces that grow when the line of `string` in `r` is justified: those between its first and last ink,
+    /// and past its last tab, whose stop holds the text behind it.
+    private static func wordSpaces(_ string: NSString, _ r: Range<Int>) -> [Int] {
+        func blank(_ i: Int) -> Bool {
+            guard let u = Unicode.Scalar(string.character(at: i)) else { return false }
+            return u.properties.isWhitespace || u.properties.generalCategory == .control
+        }
+        guard let first = r.first(where: { !blank($0) }), let last = r.last(where: { !blank($0) }) else { return [] }
+        let start = (first...last).last { string.character(at: $0) == 9 } ?? first
+        return (start...last).filter { string.character(at: $0) == 0x20 }
+    }
+
+    /// The typesetter for the paragraph's justified lines, and the UTF-16 offsets they start at: Photoshop fills a line
+    /// by widening its word spaces alone (its letter spacing range is 0), where CoreText's own justification spreads the
+    /// letters too. `all` also fills the last line. A line with no word space, or no room to fill, isn't among them.
+    private static func justify(_ str: NSAttributedString, _ ts: CTTypesetter, all: Bool, avail: (Int) -> CGFloat) -> (CTTypesetter, Set<Int>)? {
+        let string = str.string as NSString, n = string.length
+        let kern = NSAttributedString.Key(kCTKernAttributeName as String)
+        let wide = NSMutableAttributedString(attributedString: str)
+        var starts: Set<Int> = [], pos = 0, line = 0
+        while pos < n {
+            let room = avail(line), (count, drawn) = nextLine(ts, string, pos, room)
+            let isLast = pos + count >= n && drawn == count
+            if drawn > 0, all || !isLast {
+                let l = CTTypesetterCreateLine(ts, CFRange(location: pos, length: drawn))
+                let slack = Double(room) - CTLineGetTypographicBounds(l, nil, nil, nil) + CTLineGetTrailingWhitespaceWidth(l)
+                let spaces = wordSpaces(string, pos..<(pos + drawn))
+                if slack > 0, slack.isFinite, !spaces.isEmpty {
+                    for i in spaces {
+                        let own = (str.attribute(kern, at: i, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+                        wide.addAttribute(kern, value: own + slack / Double(spaces.count), range: NSRange(location: i, length: 1))
+                    }
+                    starts.insert(pos)
+                }
+            }
+            pos += count
+            line += 1
+        }
+        return starts.isEmpty ? nil : (CTTypesetterCreateWithAttributedString(wide), starts)
+    }
+
     // MARK: Layout
 
     /// Lays out a text layer at `dpi` (photocraft `TextEngine::layout`; text space is pixels before
@@ -556,38 +614,45 @@ public enum TextEngine {
             let start = CGFloat(Double(ps.startIndentPt) * scale), end = CGFloat(Double(ps.endIndentPt) * scale)
             let first = CGFloat(Double(ps.firstLineIndentPt) * scale)
             if pi > 0 { baseline += CGFloat(Double(ps.spaceBeforePt) * scale) }
-            // An empty paragraph still takes a line at its style's size.
-            let str: NSAttributedString = para.string.length > 0 ? para.string : {
-                let s = block.style(at: pr.lowerBound)
-                return NSAttributedString(string: " ", attributes: attributes(s, font: FontCatalog.ctFont(for: s, sizePx: CGFloat(Double(s.sizePt) * scale)), scale: scale,
-                                                                          antialias: block.antialias))
-            }()
+            // An empty line (an empty paragraph, or nothing before a forced line break or after the paragraph's last one)
+            // still takes a line at its style's size.
+            func emptyLine(at i: Int) -> CTLine {
+                var s = block.style(at: i)
+                s.underline = false
+                let a = attributes(s, font: FontCatalog.ctFont(for: s, sizePx: CGFloat(Double(s.sizePt) * scale)), scale: scale, antialias: block.antialias)
+                return CTLineCreateWithAttributedString(NSAttributedString(string: " ", attributes: a))
+            }
+            let str = para.string, string = str.string as NSString
             let ts = CTTypesetterCreateWithAttributedString(str)
             let n = str.length
+            func available(_ line: Int) -> CGFloat { lineLength.map { max($0 - start - (line == 0 ? first : 0) - end, 1) } ?? 1e7 }
+            let justifies = box != nil && [.justifyLeft, .justifyCenter, .justifyRight, .justifyAll].contains(ps.align)
+            let justified = justifies ? justify(str, ts, all: ps.align == .justifyAll, avail: available) : nil
             var pos = 0
             var lineInPara = 0
+            var more = true
             repeat {
                 let indent = start + (lineInPara == 0 ? first : 0)
-                let avail: CGFloat = lineLength.map { max($0 - indent - end, 1) } ?? 1e7
-                var count = CTTypesetterSuggestLineBreak(ts, pos, Double(avail))
-                if count <= 0 { count = max(n - pos, 1) }
-                var line = CTTypesetterCreateLine(ts, CFRange(location: pos, length: count))
+                let avail = available(lineInPara)
+                let (count, drawn) = nextLine(ts, string, pos, avail)
+                let from = pos < para.map.count ? para.map[pos] : pr.upperBound
+                var line = drawn > 0 ? CTTypesetterCreateLine(ts, CFRange(location: pos, length: drawn)) : emptyLine(at: from)
                 var ascent: CGFloat = 0, descent: CGFloat = 0, lead: CGFloat = 0
                 var width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &lead))
                 // Trailing whitespace hangs outside the line's extent (photocraft: parley's advance
                 // less its trailing whitespace).
                 let trailing = CGFloat(CTLineGetTrailingWhitespaceWidth(line))
                 width -= trailing
-                let isLast = pos + count >= n
-                // Justification.
-                if box != nil {
-                    let justify = [TextAlign.justifyLeft, .justifyCenter, .justifyRight].contains(ps.align) && !isLast || ps.align == .justifyAll
-                    if justify, let j = CTLineCreateJustifiedLine(line, 1.0, Double(avail)) {
-                        line = j; width = avail
-                    }
+                more = pos + count < n || drawn < count
+                if let (wide, starts) = justified, drawn > 0, starts.contains(pos) {
+                    line = CTTypesetterCreateLine(wide, CFRange(location: pos, length: drawn))
+                    width = avail
+                } else if justifies, ps.align == .justifyAll, !more, drawn > 0, let j = CTLineCreateJustifiedLine(line, 1.0, Double(avail)) {
+                    // Justify All spreads the letters of a last line that has no word space.
+                    line = j; width = avail
                 }
                 // The line's leading: the largest of its characters' (Photoshop).
-                let srcRange = (para.map.isEmpty ? pr : (para.map[pos]..<(pos + count < para.map.count ? para.map[pos + count] : pr.upperBound)))
+                let srcRange = from..<(pos + count < para.map.count ? para.map[pos + count] : pr.upperBound)
                 var leading: CGFloat = 0
                 var i = srcRange.lowerBound
                 repeat {
@@ -619,10 +684,10 @@ public enum TextEngine {
                 let x: CGFloat
                 let align: TextAlign = {
                     switch ps.align {
-                    case .justifyLeft: return .left
-                    case .justifyCenter: return .center
-                    case .justifyRight: return .right
-                    case .justifyAll: return .left
+                    case .justifyLeft, .justifyAll: return .left
+                    // Only the last line; one before it that nothing could widen stays at the start.
+                    case .justifyCenter: return justifies && more ? .left : .center
+                    case .justifyRight: return justifies && more ? .left : .right
                     default: return ps.align
                     }
                 }()
@@ -644,8 +709,9 @@ public enum TextEngine {
                     ? LineInfo(range: srcRange, x: -baseline, baseline: x, width: width, ascent: ascent, descent: descent, leading: leading, trailingWhitespace: trailing)
                     : LineInfo(range: srcRange, x: x, baseline: baseline, width: width, ascent: ascent, descent: descent, leading: leading, trailingWhitespace: trailing))
                 ctLines.append(line)
-                maps.append(Array(para.map[min(pos, para.map.count)..<min(pos + count, para.map.count)]))
-                starts.append(pos)
+                // An empty line holds a space of its own, and either side of it is the line's start.
+                maps.append(drawn > 0 ? Array(para.map[pos..<(pos + count)]) : [from, from])
+                starts.append(drawn > 0 ? pos : 0)
                 // Glyphs and clusters.
                 for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
                     let gc = CTRunGetGlyphCount(run)
@@ -674,7 +740,7 @@ public enum TextEngine {
                     let centring = (CTFontGetAscent(font) - CTFontGetDescent(font)) / 2
                     for g in 0..<gc {
                         let k = idx[g] - 0
-                        let src = k < para.map.count ? para.map[k] : pr.upperBound
+                        let src = drawn == 0 ? from : k < para.map.count ? para.map[k] : pr.upperBound
                         let along = upright ? vt[g].height - ps2[g].y : ps2[g].x
                         var origin = CGPoint(x: x + ps2[g].x, y: baseline - ps2[g].y)
                         var orientation = GlyphOrientation.horizontal
@@ -700,16 +766,16 @@ public enum TextEngine {
                         }
                         glyphs.append(PlacedGlyph(glyph: gs[g], fontPostScriptName: psName, fontSize: CTFontGetSize(font), position: origin, advance: adv[g].width,
                                                   sourceIndex: src, orientation: orientation))
-                        let next = k + 1 < para.map.count ? para.map[k + 1] : pr.upperBound
+                        let next = drawn == 0 ? from : k + 1 < para.map.count ? para.map[k + 1] : pr.upperBound
                         clusters.append(ClusterInfo(range: src..<max(next, src + 1), x: x + along, width: adv[g].width, line: li, rtl: rtl))
                     }
                 }
                 // Strikethrough bars (CoreText draws underline but not strikethrough); in vertical
                 // type the underline is right of the column and the strikethrough on its centre line.
                 var deco: [TextLayout.Decoration] = []
-                for d in para.decorations where d.range.location < pos + count && d.range.location + d.range.length > pos {
+                for d in para.decorations where d.range.location < pos + drawn && d.range.location + d.range.length > pos {
                     let a = CTLineGetOffsetForStringIndex(line, max(d.range.location, pos), nil)
-                    let b = CTLineGetOffsetForStringIndex(line, min(d.range.location + d.range.length, pos + count), nil)
+                    let b = CTLineGetOffsetForStringIndex(line, min(d.range.location + d.range.length, pos + drawn), nil)
                     let th = max(CTFontGetUnderlineThickness(d.font), 1)
                     if vertical {
                         let x0 = d.underline ? -baseline + ascent : -baseline - th / 2
@@ -722,7 +788,7 @@ public enum TextEngine {
                 extras.append(deco)
                 pos += count
                 lineInPara += 1
-            } while pos < n
+            } while more
             if !firstLine { baseline += CGFloat(Double(ps.spaceAfterPt) * scale) }
         }
         return TextLayout(block: block, lines: lines, glyphs: glyphs, clusters: clusters, ctLines: ctLines, utf16ToSource: maps, utf16Starts: starts, extras: extras,

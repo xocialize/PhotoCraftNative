@@ -362,6 +362,133 @@ struct TextTests {
         #expect(b.lines.count == 2 && abs(b.lines[0].x + b.lines[0].width - CGFloat(boxWidth)) < 0.01 && b.lines[0].trailingWhitespace > 0)
     }
 
+    // MARK: Forced line breaks and justified lines (photocraft tests.rs, 17142621a6)
+
+    private func boxed(_ text: String, _ align: TextAlign, size: Float = 12, width: Float = 300, _ f: (inout CharStyle, inout ParagraphStyle) -> Void = { _, _ in }) -> TextLayer {
+        var s = CharStyle(fontFamily: "Helvetica Neue", sizePt: size), p = ParagraphStyle(align: align)
+        f(&s, &p)
+        var l = layer(text, s, paragraph: p)
+        l.shape = .box(.init(x: 0, y: 0, width: width, height: 200))
+        return l
+    }
+
+    /// U+0003 (Photoshop's Shift+Return) starts a line in the same paragraph: its leading, no paragraph spacing, and no
+    /// glyph for the break.
+    @Test func aForcedLineBreakStartsALineInTheSameParagraph() {
+        for family in ["Helvetica Neue", "Menlo", "Times New Roman", "Hiragino Sans"] {
+            let style = CharStyle(fontFamily: family, sizePt: 10)
+            var spaced = ParagraphStyle()
+            spaced.spaceBeforePt = 5
+            spaced.spaceAfterPt = 5
+            let text = "one\u{3}two"
+            let l = TextEngine.layout(layer(text, style, paragraph: spaced))
+            #expect(l.lines.map(\.range) == [0..<4, 4..<7], "\(family)")
+            #expect(abs(l.lines[1].baseline - 12) < 1e-3, "auto leading, no paragraph spacing: \(l.lines[1].baseline)")
+            #expect(l.glyphs.count == 6 && l.clusters.map(\.range.lowerBound) == [0, 1, 2, 4, 5, 6], "nothing drawn for the break")
+            // Each line measures and draws as the same text on its own does.
+            for (i, word) in ["one", "two"].enumerated() {
+                let own = TextEngine.layout(layer(word, style)).lines[0]
+                #expect(abs(l.lines[i].width - own.width) < 1e-3 && l.lines[i].ascent == own.ascent, "\(family) \(word)")
+            }
+            let p = TextEngine.layout(layer("one\ntwo", style, paragraph: spaced))
+            #expect(abs(p.lines[1].baseline - 22) < 1e-3, "a paragraph break in the same place adds the spacing")
+            let ink = TextEngine.rasterizeCoverage(layer(text, style, paragraph: spaced)), split = TextEngine.rasterizeCoverage(layer("one\ntwo", style))
+            #expect(ink.rect == split.rect && ink.surface == split.surface, "\(family): the ink is that of two lines")
+        }
+        // Centred lines are centred on their own, and box text breaks there too.
+        let c = TextEngine.layout(layer("a\u{3}wide line", CharStyle(fontFamily: "Helvetica Neue", sizePt: 20), paragraph: ParagraphStyle(align: .center)))
+        #expect(c.lines.count == 2 && c.lines.allSatisfy { abs($0.x + $0.width / 2) < 0.01 })
+        #expect(TextEngine.layout(boxed("short\u{3}next", .left)).lines.count == 2)
+        // The first-line indent is the paragraph's first line's alone.
+        let i = TextEngine.layout(boxed("a\u{3}b", .left) { $1.firstLineIndentPt = 20 })
+        #expect(i.lines.map(\.x) == [20, 0])
+        // In vertical type it starts a column.
+        var v = layer("ab\u{3}cd", CharStyle(fontFamily: "Helvetica Neue", sizePt: 20))
+        v.orientation = .vertical
+        #expect(TextEngine.layout(v).lines.map(\.range) == [0..<3, 3..<5])
+    }
+
+    /// A break with nothing before it, or nothing after it in its paragraph, still makes a line; the caret stands on it.
+    @Test func forcedBreaksMakeEmptyLinesWithTheirOwnCarets() {
+        for (text, ranges) in [("Now\u{3}", [0..<4, 4..<4]), ("\u{3}Now", [0..<1, 1..<4]), ("a\u{3}\u{3}b", [0..<2, 2..<3, 3..<4]), ("a\u{3}\nb", [0..<2, 2..<2, 3..<4]),
+                               ("\u{3}", [0..<1, 1..<1])] {
+            let l = TextEngine.layout(layer(text, CharStyle(fontFamily: "Helvetica Neue", sizePt: 20) ))
+            #expect(l.lines.map(\.range) == ranges, "\(text.debugDescription)")
+            for (i, line) in l.lines.enumerated() {
+                #expect(abs(line.baseline - 24 * CGFloat(i)) < 1e-3)
+                let at = line.range.lowerBound, caret = l.caret(at)
+                #expect(caret.x == 0 && caret.bottom == line.baseline + line.descent, "\(text.debugDescription) line \(i)")
+                for x: CGFloat in [-5, 2] where line.range.count <= 1 { #expect(l.hitTest(CGPoint(x: x, y: line.baseline - 5)) == at, "\(text.debugDescription) line \(i)") }
+            }
+            // A click past a line's end puts the caret before its break.
+            if text == "Now\u{3}" { #expect(l.hitTest(CGPoint(x: 200, y: -5)) == 3) }
+        }
+        // Neither underline nor strikethrough is drawn on an empty line.
+        func drawn(_ text: String) -> PixelRect {
+            TextEngine.rasterizeCoverage(layer(text, { var s = CharStyle(fontFamily: "Helvetica Neue", sizePt: 20); s.underline = true; s.strikethrough = true; return s }())).rect
+        }
+        #expect(drawn("a\u{3}\u{3}") == drawn("a"))
+    }
+
+    /// Photoshop fills every line of a justified paragraph but the last, one a forced break ends included, by widening
+    /// its word spaces: the letters keep their spacing.
+    @Test func justifiedLinesWidenTheirWordSpacesAlone() {
+        let wrapped = "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk"
+        for align in [TextAlign.justifyLeft, .justifyCenter, .justifyRight, .justifyAll] {
+            for (text, width) in [("aaa bbb ccc\u{3}ddd eee", Float(300)), (wrapped, 100)] {
+                let l = TextEngine.layout(boxed(text, align, width: width)), plain = TextEngine.layout(point(text, 12))
+                #expect(l.lines.count >= 2)
+                for (i, line) in l.lines.enumerated() {
+                    let last = i == l.lines.count - 1, filled = abs(line.x) < 0.01 && abs(line.width - CGFloat(width)) < 0.01
+                    #expect(filled == (!last || align == .justifyAll), "\(align) line \(i): \(line.x) \(line.width)")
+                    let drawn = l.clusters.filter { $0.line == i }
+                    let ends = drawn.last { text.utf8[text.utf8.index(text.utf8.startIndex, offsetBy: $0.range.lowerBound)] != 0x20 }
+                    if filled { #expect(abs((ends?.x ?? 0) + (ends?.width ?? 0) - CGFloat(width)) < 0.05, "\(align) line \(i): the ink reaches the edge") }
+                    // The letters of a word are as far apart as in plain text.
+                    for (a, b) in zip(drawn, drawn.dropFirst()) {
+                        let bytes = Array(text.utf8)
+                        guard bytes[a.range.lowerBound] != 0x20, bytes[b.range.lowerBound] != 0x20 else { continue }
+                        let (pa, pb) = (plain.clusters.first { $0.range == a.range }!, plain.clusters.first { $0.range == b.range }!)
+                        #expect(abs((b.x - a.x) - (pb.x - pa.x)) < 0.01, "\(align) at \(a.range)")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func justifiedLinesWithIndentsTabsAndOneWord() {
+        // The first line starts after its indent and still ends at the edge.
+        for (text, align) in [("aaa bbb\u{3}ccc", TextAlign.justifyLeft), ("aaa bbb", .justifyAll)] {
+            for indent: Float in [20, -10] {
+                let l = TextEngine.layout(boxed(text, align) { $1.firstLineIndentPt = indent; $1.startIndentPt = 15 }).lines[0]
+                #expect(abs(l.x - CGFloat(15 + indent)) < 0.01 && abs(l.x + l.width - 300) < 0.01, "\(align) \(indent): \(l)")
+            }
+        }
+        // One word has no word space to widen: it keeps its shape at the start of its line.
+        let word = TextEngine.layout(point("word", 12)).lines[0].width
+        for align in [TextAlign.justifyLeft, .justifyCenter, .justifyRight, .justifyAll] {
+            let l = TextEngine.layout(boxed("word\u{3}aa bb", align)).lines[0]
+            #expect(abs(l.width - word) < 1e-3 && l.x == 0, "\(align): \(l)")
+        }
+        // A tab at the end hangs past the edge.
+        let tab = TextEngine.layout(boxed("aaa bbb\t\u{3}ccc", .justifyLeft))
+        #expect(abs(tab.lines[0].width - 300) < 0.01)
+        let b = tab.clusters.first { $0.range.lowerBound == 6 }!
+        #expect(abs(b.x + b.width - 300) < 0.05)
+        // Strikethrough follows the stretched words, and stops with them.
+        let struck = TextEngine.layout(boxed("aaa bbb ccc\u{3}ddd", .justifyLeft) { s, _ in s.strikethrough = true })
+        let bars = struck.extras[0].map(\.rect)
+        #expect(zip(bars, bars.dropFirst()).allSatisfy { abs($0.maxX - $1.minX) < 0.01 }, "one bar, a character at a time")
+        #expect(abs((bars.first?.minX ?? -1)) < 0.01 && abs((bars.last?.maxX ?? 0) - 300) < 0.05)
+        // A vertical column fills the box's height the same way.
+        var v = boxed("aaa bbb ccc\u{3}ddd", .justifyLeft, width: 200)
+        v.orientation = .vertical
+        let column = TextEngine.layout(v)
+        #expect(column.lines.count == 2 && abs(column.lines[0].width - 200) < 0.01)
+        let c = column.clusters.first { $0.range.lowerBound == 10 }!
+        #expect(abs(c.x + c.width - 200) < 0.05)
+    }
+
     // MARK: Vertical type (photocraft vertical_tests.rs; PCEngine request 3)
 
     private func vertical(_ text: String, _ family: String = "Helvetica Neue", _ size: Float = 20) -> TextLayer {
