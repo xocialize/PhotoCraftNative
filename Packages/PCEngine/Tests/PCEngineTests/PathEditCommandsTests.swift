@@ -111,11 +111,68 @@ fileprivate func shapeOf(_ s: Session, _ id: UInt64) throws -> ShapeLayer {
         #expect(r["subpathRemoved"] == false)
         #expect(s.active?.history.undoLabel == "Delete Anchor Point")
         #expect(try knots(s) == 3)
-        // Deleting the middle anchor of the original curve joins the ends with their own handles.
+        // Deleting the middle anchor of the original curve fits the ends' handles to it; one undo restores them (#33144).
         try s.execute("path.set", ["path": curve])
         try s.execute("path.deleteAnchor", ["subpath": 0, "knot": 1])
         let k = try work(s).subpaths[0].knots
-        #expect(k.count == 2 && k[0].outCtrl == before.subpaths[0].knots[0].outCtrl && k[1].inCtrl == before.subpaths[0].knots[2].inCtrl)
+        #expect(k.count == 2 && k[0].outCtrl == PCPoint(10, 35) && k[1].inCtrl == PCPoint(110, 35), "\(k)")
+        #expect(s.undo())
+        #expect(try work(s) == before)
+    }
+
+    /// Port of photocraft-vector's `deleting_joins_the_neighbours_and_keeps_the_curves_shape` (#33144): the joined
+    /// segment keeps roughly the curve's shape, as measured in Photoshop.
+    @Test func deletingAnAnchorKeepsTheCurvesShape() throws {
+        typealias P = (Double, Double)
+        func delete(_ path: VectorPath, _ knot: Int) throws -> [Knot] {
+            var p = path
+            _ = try VectorCommands.deleteAnchor(&p, 0, knot)
+            return p.subpaths[0].knots
+        }
+        let square = VectorPath([Subpath.polygon([(0, 0), (10, 0), (10, 10), (0, 10)])])
+        #expect(try delete(square, 2) == Subpath.polygon([(0, 0), (10, 0), (0, 10)]).knots, "a corner's join is straight")
+        // a, its out handle, the deleted anchor, b's in handle, b; then the two new handles.
+        var cases: [([P], [P])] = [
+            // Parallel handles: an arch, its top off centre, one handle retracted, the anchor on the other side.
+            ([(100, 450), (100, 350), (250, 300), (400, 350), (400, 450)], [(100, 275), (400, 275)]),
+            ([(100, 450), (100, 350), (200, 300), (400, 350), (400, 450)], [(100, 268), (400, 268)]),
+            ([(100, 450), (100, 350), (250, 300), (400, 450), (400, 450)], [(100, 237.5), (400, 450)]),
+            ([(220, 530), (220, 490), (280, 570), (340, 490), (340, 530)], [(220, 560), (340, 560)]),
+        ]
+        // 20.2 degrees apart and 161 (nearly opposite) still count as parallel, 20.4 degrees doesn't.
+        cases.append(([(30, 150), (37.015, 110.62), (80, 90), (142.985, 110.62), (150, 150)], [(42.26, 81.17), (137.39, 79.23)]))
+        cases.append(([(30, 150), (69.452, 143.398), (80, 90), (110.548, 143.398), (150, 150)], [(97.39, 138.72), (72.05, 136.96)]))
+        cases.append(([(30, 150), (37.083, 110.632), (80, 90), (142.917, 110.632), (150, 150)], [(31.06, 144.1), (122.27, -4.1)]))
+        // Handles that point different ways: an S-curve's retract, an uneven curve's first one turns around.
+        cases.append(([(100, 450), (150, 350), (300, 450), (450, 350), (500, 450)], [(100, 450), (500, 450)]))
+        cases.append(([(100, 450), (125, 400), (194, 366), (350, 325), (400, 450)], [(66.8, 516.4), (283.9, 159.6)]))
+        func near(_ p: PCPoint, _ q: P) -> Bool { hypot(p.x - q.0, p.y - q.1) < 0.1 }
+        for (points, want) in cases {
+            let (a, out, d, into, b) = (points[0], points[1], points[2], points[3], points[4])
+            var knots = [Knot.corner(a.0, a.1), .corner(d.0, d.1), .corner(b.0, b.1)]
+            knots[0].outCtrl = PCPoint(out.0, out.1)
+            knots[2].inCtrl = PCPoint(into.0, into.1)
+            // Open, and closed with the deleted anchor first, so that its neighbours wrap around.
+            for closed in [false, true] {
+                let turned = closed ? [knots[1], knots[2], knots[0]] : knots
+                let left = try delete(VectorPath([Subpath(closed: closed, knots: turned)]), closed ? 0 : 1)
+                let (from, to) = closed ? (left[1], left[0]) : (left[0], left[1])
+                #expect(near(from.outCtrl, want[0]) && near(to.inCtrl, want[1]), "\(a) \(d) closed \(closed): \(from) \(to)")
+                #expect(near(from.inCtrl, a) && near(to.outCtrl, b), "the outer handles stay")
+                // A retracted handle sits exactly on its anchor.
+                for (h, k) in [(from.outCtrl, from.anchor), (to.inCtrl, to.anchor)] { #expect(h == k || hypot(h.x - k.x, h.y - k.y) > 1) }
+            }
+        }
+        // An open end joins nothing: its neighbour keeps its handles.
+        var open = knotsOfArch()
+        let kept = open[1]
+        open = try delete(VectorPath([Subpath(closed: false, knots: open)]), 0)
+        #expect(open[0] == kept)
+    }
+
+    private func knotsOfArch() -> [Knot] {
+        [.smooth(anchor: PCPoint(0, 50), inCtrl: PCPoint(-10, 60), outCtrl: PCPoint(10, 40)),
+         .smooth(anchor: PCPoint(50, 0), inCtrl: PCPoint(30, 0), outCtrl: PCPoint(70, 0)), .corner(100, 50)]
     }
 
     @Test func anchorToolsEditSavedPathsShapesAndVectorMasks() throws {

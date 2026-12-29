@@ -174,7 +174,7 @@ enum PathEditCommands: CommandModule {
                  ##""subpath":i,"knot":j (the segment leaving it),"t":0<t<1=0.5 (where on the segment) (a curve is split there without changing its shape and gets a smooth anchor; a straight segment gets a corner) (the result also has anchor:{subpath,knot})"##,
                  addAnchor),
             spec("path.deleteAnchor", "Delete Anchor Point",
-                 ##""subpath":i,"knot":j (its neighbours are joined, keeping their handles; a subpath's last anchor removes the subpath; the path's only anchor is refused) (the result also has subpathRemoved:bool)"##,
+                 ##""subpath":i,"knot":j (its neighbours are joined, their facing handles fitted to keep roughly the curve's shape; a subpath's last anchor removes the subpath; the path's only anchor is refused) (the result also has subpathRemoved:bool)"##,
                  deleteAnchor),
         ])
     }

@@ -861,8 +861,54 @@ extension VectorCommands {
         return (s, at)
     }
 
-    /// Delete Anchor Point: removes a knot (its neighbours are joined); a subpath's last anchor
+    /// Up to this sin² of the angle between two handles (about 20°, or 20° from opposite) they count as parallel in
+    /// `fitJoin`. Measured in Photoshop: 20.2° still does, 20.4° doesn't (photocraft #33144).
+    private static let parallelSin2 = 0.12
+
+    /// Fits the segment from `a` to `b`, which replaces the two that met at a deleted anchor `d`, to roughly their shape:
+    /// `a`'s out handle and `b`'s in handle change length along their own direction, or turn around. Handles that point
+    /// different ways get the lengths that take the segment's middle (t = 0.5) through `d`. (Nearly) parallel ones,
+    /// which may have no such lengths, get the length of the handle moved by the gap from the old handles' middle to
+    /// `d`. A retracted handle stays retracted. Both stay as they are when one would leave the ±1,000,000 px the path
+    /// commands take.
+    private static func fitJoin(_ a: inout Knot, _ d: PCPoint, _ b: inout Knot) {
+        func dot(_ p: SIMD2<Double>, _ q: SIMD2<Double>) -> Double { p.x * q.x + p.y * q.y }
+        func cross(_ p: SIMD2<Double>, _ q: SIMD2<Double>) -> Double { p.x * q.y - p.y * q.x }
+        // A handle within 1e-9 px of its anchor is retracted: rounding has no direction.
+        func arm(_ h: PCPoint, _ k: PCPoint) -> SIMD2<Double> { dist(h, k) < 1e-9 ? .zero : SIMD2(h.x - k.x, h.y - k.y) }
+        let u = arm(a.outCtrl, a.anchor), v = arm(b.inCtrl, b.anchor)
+        let mid = evalCubic([a.anchor, a.outCtrl, b.inCtrl, b.anchor], 0.5)
+        let gap = SIMD2(d.x - mid.x, d.y - mid.y)
+        let det = cross(u, v)
+        // How much of its own length each handle grows by.
+        let gu: Double, gv: Double
+        if det * det > parallelSin2 * dot(u, u) * dot(v, v) {
+            // Solves 3/8 (gu·u + gv·v) = gap; 3/8 is the weight of either control point at t = 0.5.
+            gu = cross(gap, v) / (0.375 * det)
+            gv = cross(u, gap) / (0.375 * det)
+        } else {
+            func grow(_ h: SIMD2<Double>) -> Double {
+                let to = h + gap, len = hypot(h.x, h.y)
+                let scale = len > 0 ? hypot(to.x, to.y) / len : 1
+                return (dot(to, h) < 0 ? -scale : scale) - 1
+            }
+            gu = grow(u)
+            gv = grow(v)
+        }
+        func fitted(_ k: PCPoint, _ h: SIMD2<Double>, _ g: Double) -> PCPoint {
+            let to = PCPoint(k.x + (1 + g) * h.x, k.y + (1 + g) * h.y)
+            return dist(to, k) < 1e-9 ? k : to
+        }
+        let out = fitted(a.anchor, u, gu), into = fitted(b.anchor, v, gv)
+        guard [out.x, out.y, into.x, into.y].allSatisfy({ abs($0) <= 1_000_000 }) else { return }
+        a.outCtrl = out
+        b.inCtrl = into
+    }
+
+    /// Delete Anchor Point: removes a knot. Its neighbours are joined by one segment that keeps roughly the shape of the
+    /// two it replaces, as in Photoshop; the last anchor of a closed pair keeps its handles. A subpath's last anchor
     /// removes the subpath; the path's only anchor is refused. Returns whether the subpath went.
+    @discardableResult
     static func deleteAnchor(_ path: inout VectorPath, _ s: Int, _ k: Int) throws(GeometryError) -> Bool {
         try knotIndex(path, s, k)
         let total = path.subpaths.reduce(0) { $0 + $1.knots.count }
@@ -871,7 +917,16 @@ extension VectorCommands {
             path.subpaths.remove(at: s)
             return true
         }
-        path.subpaths[s].knots.remove(at: k)
+        // The anchors either side: an open subpath's end has only one, and a closed pair one for both sides.
+        var knots = path.subpaths[s].knots
+        let closed = path.subpaths[s].closed, last = knots.count - 1
+        if let i = k > 0 ? k - 1 : (closed ? last : nil), let j = k < last ? k + 1 : (closed ? 0 : nil), i != j {
+            var (a, b) = (knots[i], knots[j])
+            fitJoin(&a, knots[k].anchor, &b)
+            (knots[i], knots[j]) = (a, b)
+        }
+        knots.remove(at: k)
+        path.subpaths[s].knots = knots
         return false
     }
 }
