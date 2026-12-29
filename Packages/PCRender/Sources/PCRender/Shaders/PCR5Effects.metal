@@ -14,7 +14,8 @@ constant uint PCR_FX_SHAPEALPHA = 1u << 21;// scale alpha by the shape (else by 
 constant uint PCR_FX_FIRST = 1u << 22;     // first outside stroke (nothing accumulated)
 constant uint PCR_FX_VECTOR = 1u << 23;    // shape layer: outside strokes never inside
 constant uint PCR_FX_NOPAINT = 1u << 24;   // missing pattern: the stroke keeps the result as is
-constant uint PCR_FX_SPLIT = 1u << 28;     // outside strokes take the rest of covered pixels (pcr_fx_merge_split)
+constant uint PCR_FX_SPLIT = 1u << 28;     // outside strokes take the rest of covered pixels (pcr_fx_merge_split, pcr_fx_mix)
+constant uint PCR_FX_MERGED = 1u << 29;    // the layer is already merged with the backdrop (`EffectsSpec.mergesFirst`)
 
 constant float PCR_INSIDE_EPS = 0.5f / 255.0f;
 
@@ -149,9 +150,26 @@ kernel void pcr_fx_scale_alpha(constant PCROp& op [[buffer(0)]], uint2 gid [[thr
     out.write(p, t);
 }
 
-/// A stroked shape's vector stroke over the layer, relative to the shape, at fill p0.x.
+/// The layer 3 blended with the backdrop 0 in its mode at its Fill, before its interior effects (`EffectsSpec.mergesFirst`).
+/// With PCR_FX_SHAPELESS its own transparency joins Fill in the special eight.
+kernel void pcr_fx_premerge(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_position_in_grid]], texture2d<float, access::read> beneath [[texture(0)]],
+                            texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> lay [[texture(3)]],
+                            texture2d<float, access::write> out [[texture(7)]]) {
+    uint2 t; int2 d;
+    if (!pcr_coords(op, gid, t, d)) return;
+    float4 l = lay.read(t);
+    if (shape.read(t).r > PCR_INSIDE_EPS) {
+        float f = op.fill;
+        if ((op.flags & PCR_FX_SHAPELESS) != 0u && l.a > 0.0f && pcr_fill_is_special(op.mode)) { f *= l.a; l.a = 1.0f; }
+        l = pcr_composite_fill(op.mode, beneath.read(t), l, 1.0f, f, op.gamma, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+    }
+    out.write(l, t);
+}
+
+/// A stroked shape's vector stroke over the layer, relative to the shape and outside its Fill. PCR_FX_MERGED: blended with
+/// the backdrop 1 in the layer's mode.
 kernel void pcr_fx_vstroke(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_position_in_grid]], texture2d<float, access::read> target [[texture(0)]],
-                           texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> vs [[texture(3)]],
+                           texture2d<float, access::read> beneath [[texture(1)]], texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> vs [[texture(3)]],
                            texture2d<float, access::read> mtex [[texture(4)]], texture2d<float, access::read> vtex [[texture(5)]],
                            texture2d<float, access::write> out [[texture(7)]]) {
     uint2 t; int2 d;
@@ -161,7 +179,10 @@ kernel void pcr_fx_vstroke(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_
     float a = shape.read(t).r;
     if (s.a > 0.0f && a > PCR_INSIDE_EPS) {
         float km = pcr_mask(op, mtex, vtex, d);
-        p = pcr_composite(PC_NORMAL, p, float4(s.rgb, op.p[0].x * min(km * s.a / a, 1.0f)), 1.0f, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+        float share = min(km * s.a / a, 1.0f);
+        bool lab = (op.flags & PCR_F_LAB) != 0u; uint sp = pcr_sp(op);
+        if ((op.flags & PCR_FX_MERGED) != 0u) p = pcr_mix_premul(p, pcr_composite(op.mode, beneath.read(t), float4(s.rgb, 1.0f), 1.0f, lab, sp), share);
+        else p = pcr_composite(PC_NORMAL, p, float4(s.rgb, share), 1.0f, lab, sp);
     }
     out.write(p, t);
 }
@@ -192,10 +213,10 @@ kernel void pcr_fx_stroke_acc(constant PCROp& op [[buffer(0)]], device const flo
     float band = clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f);
     float kk;
     if ((op.flags & PCR_FX_OUTLINE) != 0u) {
-        kk = band * pcr_outline_share(a, la);
+        kk = (op.flags & PCR_FX_MERGED) != 0u ? band : band * pcr_outline_share(a, la);
     } else if (a > PCR_INSIDE_EPS) {
         if ((op.flags & PCR_FX_VECTOR) != 0u) kk = 0.0f;
-        else if ((op.flags & PCR_FX_SPLIT) != 0u) kk = 1.0f;
+        else if ((op.flags & (PCR_FX_SPLIT | PCR_FX_MERGED)) != 0u) kk = 1.0f;
         else {
             float c = clamp(la, 0.0f, 1.0f);
             float outside = 1.0f - clamp(a, 0.0f, 1.0f);
@@ -259,6 +280,19 @@ kernel void pcr_fx_merge_split(constant PCROp& op [[buffer(0)]], uint2 gid [[thr
         if (l.a > 0.0f) b = pcr_composite_gamma(op.mode, b, l, 1.0f, op.gamma, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
         w = pcr_mix_premul(w, b, a);
     }
+    out.write(w, t);
+}
+
+/// A layer merged before its interior effects (3, holding the backdrop already) mixed into the exterior result 0 by the
+/// shape's coverage 2.
+kernel void pcr_fx_mix(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_position_in_grid]], texture2d<float, access::read> w0 [[texture(0)]],
+                       texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> lay [[texture(3)]],
+                       texture2d<float, access::write> out [[texture(7)]]) {
+    uint2 t; int2 d;
+    if (!pcr_coords(op, gid, t, d)) return;
+    float4 w = w0.read(t);
+    float a = shape.read(t).r;
+    if (a > PCR_INSIDE_EPS) w = pcr_mix_premul_gamma(w, lay.read(t), min(a, 1.0f), op.gamma);
     out.write(w, t);
 }
 

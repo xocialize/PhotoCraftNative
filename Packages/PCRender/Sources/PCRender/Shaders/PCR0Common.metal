@@ -472,6 +472,16 @@ inline float4 pcr_mix_premul(float4 a, float4 b, float k) {
     return float4((a.rgb * a.a + (b.rgb * b.a - a.rgb * a.a) * k) / alpha, alpha);
 }
 
+/// `PSBlend.mixPremulGamma`.
+inline float4 pcr_mix_premul_gamma(float4 a, float4 b, float k, float g) {
+    if (g == 1.0f) return pcr_mix_premul(a, b, k);
+    float alpha = a.a + (b.a - a.a) * k;
+    if (alpha <= 0.0f) return float4(0.0f);
+    float4 o = float4(0.0f, 0.0f, 0.0f, alpha);
+    for (int i = 0; i < 3; i++) o[i] = pcr_text_dec((pcr_text_enc(a[i], g) * a.a * (1.0f - k) + pcr_text_enc(b[i], g) * b.a * k) / alpha, g);
+    return o;
+}
+
 /// `advanced::mix`: colours clamped to 0…1, alpha to ≤ 1.
 inline float4 pcr_mix_clamped(float4 a, float4 b, float k) {
     float alpha = a.a + (b.a - a.a) * k;

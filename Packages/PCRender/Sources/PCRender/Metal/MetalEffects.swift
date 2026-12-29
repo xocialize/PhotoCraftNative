@@ -678,6 +678,10 @@ extension CellRun {
             k.dispatch(enc, try k.pipeline("pcr_fx_shape"), op: o, grid: grid(o), textures: tex)
         }
 
+        // The layer blends with the backdrop before its interior effects are painted (`EffectsCPU.composite`).
+        let mode: BlendMode = spec.blend == .passThrough ? .normal : spec.blend
+        let merges = spec.mergesFirst(seeThrough: fill < 1 || relative, bevelPaint: maps.bevelPaint)
+
         // Exterior effects into W. No map covers the cell when only a distant shadow falls on it (`region` is empty).
         var w: any MTLTexture
         if atop {
@@ -689,65 +693,80 @@ extension CellRun {
             let o = baseOp(clip)
             k.dispatch(enc, try k.pipeline("pcr_copy"), op: o, grid: grid(o), textures: [Slot.a: backdrop, Slot.out: w])
         }
+        // What a layer merged first blends with: the backdrop, and the shadows it doesn't knock out.
+        var beneath: (any MTLTexture)?
+        if merges {
+            let o = baseOp(clip), t = fresh()
+            k.dispatch(enc, try k.pipeline("pcr_copy"), op: o, grid: grid(o), textures: [Slot.a: w, Slot.out: t])
+            beneath = t
+        }
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
                 let m = distant[i] ?? maps
                 guard let map = m.per[distant[i] == nil ? i : 0].first else { continue }
+                if let b = beneath, !s.knocksOut {
+                    beneath = try paint(b, shape: shape, cov: .map(map, outside: 0), src: .color(s.color.rgb), blend: s.common.blend,
+                                        opacity: s.common.opacity, knock: nil, clip: clip, region: m.region)
+                }
                 w = try paint(w, shape: shape, cov: .map(map, outside: 0), src: .color(s.color.rgb), blend: s.common.blend,
-                              opacity: s.common.opacity, knock: s.knocksOut ? 1 - EffectsCPU.shadowKnockoutFill(spec.blend, min(max(fill, 0), 1)) : nil,
+                              opacity: s.common.opacity, knock: s.knocksOut && !merges ? seeThrough : nil,
                               clip: clip, region: m.region)
             }
         }
         for (i, e) in rev {
             if case .outerGlow(let g) = e, !region.isEmpty {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: glowSource(g, sb, anchor), blend: g.common.blend,
-                              opacity: g.common.opacity, knock: seeThrough, clip: clip, region: region)
+                              opacity: g.common.opacity, knock: merges ? nil : seeThrough, clip: clip, region: region)
             }
         }
 
         // The layer and its interior effects into L.
-        let interiorGroup = spec.blendInterior && fill < 1
+        let grouped = spec.blendInterior && (merges || fill < 1)
         // `EffectsCPU.composite`: grouped interior effects drawn atop a shapeless layer's content.
         let clipInterior = spec.shapeless && spec.blendInterior && vsTex == nil
         var l = fresh()
         do {
             var o = baseOp(clip)
-            o.p0.x = interiorGroup ? 1 : fill
+            o.p0.x = grouped || merges ? 1 : fill
             if relative && !clipInterior { o.flags |= PCROp.fxRelative }
             var tex: [Int: any MTLTexture] = [Slot.b: content, Slot.c: shape, Slot.out: l]
             if vsTex != nil { o.flags |= PCROp.fxVStroke; withMask(&o); tex.merge(vsMaskTex) { $1 } }
             k.dispatch(enc, try k.pipeline("pcr_fx_lay"), op: o, grid: grid(o), textures: tex)
         }
-        for (_, e) in rev {
-            if case .patternOverlay(let po) = e {
-                let src: FxPaintSource = source.pattern(id: po.id, name: po.name).flatMap { $0.isPaintable ? $0 : nil }
-                    .map { .pattern($0, PatternPlacement(anchor: anchor, link: po.link, phase: po.phase, scale: po.scale, angle: po.angle)) } ?? .none
-                l = try paint(l, shape: shape, cov: .full, src: src, blend: po.common.blend, opacity: po.common.opacity, knock: nil, clip: clip, region: region)
+        // The effects Blend Interior Effects as Group groups with the layer's pixels.
+        func paintGroup(_ me: inout Self, _ l: inout any MTLTexture) throws {
+            for (_, e) in rev {
+                if case .patternOverlay(let po) = e {
+                    let src: FxPaintSource = me.source.pattern(id: po.id, name: po.name).flatMap { $0.isPaintable ? $0 : nil }
+                        .map { .pattern($0, PatternPlacement(anchor: anchor, link: po.link, phase: po.phase, scale: po.scale, angle: po.angle)) } ?? .none
+                    l = try me.paint(l, shape: shape, cov: .full, src: src, blend: po.common.blend, opacity: po.common.opacity, knock: nil, clip: clip, region: region)
+                }
+            }
+            for (_, e) in rev {
+                if case .gradientOverlay(let go) = e {
+                    l = try me.paint(l, shape: shape, cov: .full, src: .gradient(go.gradient, frame: sb), blend: go.common.blend, opacity: go.common.opacity,
+                                  knock: nil, clip: clip, region: region)
+                }
+            }
+            for (_, e) in rev {
+                if case .colorOverlay(let co) = e {
+                    l = try me.paint(l, shape: shape, cov: .full, src: .color(co.color.rgb), blend: co.common.blend, opacity: co.common.opacity, knock: nil, clip: clip, region: region)
+                }
+            }
+            for (i, e) in rev {
+                if case .satin(let s) = e, !region.isEmpty {
+                    l = try me.paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(s.color.rgb), blend: s.common.blend, opacity: s.common.opacity,
+                                  knock: nil, clip: clip, region: region)
+                }
+            }
+            for (i, e) in rev {
+                if case .innerGlow(let g) = e, !region.isEmpty {
+                    l = try me.paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: me.glowSource(g, sb, anchor), blend: g.common.blend,
+                                  opacity: g.common.opacity, knock: nil, clip: clip, region: region)
+                }
             }
         }
-        for (_, e) in rev {
-            if case .gradientOverlay(let go) = e {
-                l = try paint(l, shape: shape, cov: .full, src: .gradient(go.gradient, frame: sb), blend: go.common.blend, opacity: go.common.opacity,
-                              knock: nil, clip: clip, region: region)
-            }
-        }
-        for (_, e) in rev {
-            if case .colorOverlay(let co) = e {
-                l = try paint(l, shape: shape, cov: .full, src: .color(co.color.rgb), blend: co.common.blend, opacity: co.common.opacity, knock: nil, clip: clip, region: region)
-            }
-        }
-        for (i, e) in rev {
-            if case .satin(let s) = e, !region.isEmpty {
-                l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(s.color.rgb), blend: s.common.blend, opacity: s.common.opacity,
-                              knock: nil, clip: clip, region: region)
-            }
-        }
-        for (i, e) in rev {
-            if case .innerGlow(let g) = e, !region.isEmpty {
-                l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: glowSource(g, sb, anchor), blend: g.common.blend,
-                              opacity: g.common.opacity, knock: nil, clip: clip, region: region)
-            }
-        }
+        if grouped || !merges { try paintGroup(&self, &l) }
         if clipInterior {
             var o = baseOp(clip)
             o.flags |= PCROp.fxRelative
@@ -756,7 +775,20 @@ extension CellRun {
             recycle(l)
             l = out
         }
-        if interiorGroup { l = try scaleAlpha(l, shape: shape, byShape: false, fill: fill, clip: clip) }
+        if let b = beneath {
+            var o = baseOp(clip)
+            o.mode = mode.rawValue
+            o.fill = fill
+            o.gamma = spec.textGamma
+            if spec.shapeless { o.flags |= PCROp.fxShapeless }
+            let out = fresh()
+            k.dispatch(enc, try k.pipeline("pcr_fx_premerge"), op: o, grid: grid(o), textures: [Slot.a: b, Slot.c: shape, Slot.d: l, Slot.out: out])
+            recycle(l)
+            l = out
+            if !grouped { try paintGroup(&self, &l) }
+        } else if grouped {
+            l = try scaleAlpha(l, shape: shape, byShape: false, fill: fill, clip: clip)
+        }
         for (i, e) in rev {
             if case .innerShadow(let s) = e, !region.isEmpty {
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(s.color.rgb), blend: s.common.blend, opacity: s.common.opacity,
@@ -765,10 +797,10 @@ extension CellRun {
         }
         if let vsTex {
             var o = baseOp(clip)
-            o.p0.x = fill
             withMask(&o)
             let out = fresh()
             var tex: [Int: any MTLTexture] = [Slot.a: l, Slot.c: shape, Slot.d: vsTex, Slot.out: out]
+            if let beneath { o.flags |= PCROp.fxMerged; o.mode = mode.rawValue; tex[Slot.b] = beneath }
             tex.merge(vsMaskTex) { $1 }
             k.dispatch(enc, try k.pipeline("pcr_fx_vstroke"), op: o, grid: grid(o), textures: tex)
             recycle(l)
@@ -790,12 +822,12 @@ extension CellRun {
                               opacity: b.shadow.opacity, knock: nil, clip: clip, region: region)
             }
         }
-        l = try scaleAlpha(l, shape: shape, byShape: true, fill: 1, clip: clip)
+        if let beneath { recycle(beneath) } else { l = try scaleAlpha(l, shape: shape, byShape: true, fill: 1, clip: clip) }
 
         // Outside strokes: the rest of each pixel's area (`EffectsCPU.composite`).
         let outs = strokes.filter { EffectMath.strokeWidths($0).outer > 0 }
         var pre: (any MTLTexture)?
-        let split = !outs.isEmpty && !maps.outline && !maps.bevelPaint.contains(.outer) && spec.textGamma == 1
+        let split = !merges && !outs.isEmpty && !maps.outline && !maps.bevelPaint.contains(.outer) && spec.textGamma == 1
         if !outs.isEmpty, let dout = (spec.vectorShape ? maps.vdout : nil) ?? maps.dout {
             var acc: (any MTLTexture)?, cover: (any MTLTexture)?
             for (n, st) in outs.enumerated() {
@@ -807,6 +839,7 @@ extension CellRun {
                 if maps.outline { o.flags |= PCROp.fxOutline }
                 if spec.vectorShape { o.flags |= PCROp.fxVector }
                 if split { o.flags |= PCROp.fxSplit }
+                if merges { o.flags |= PCROp.fxMerged }
                 if n == 0 { o.flags |= PCROp.fxFirst }
                 let src = strokeSource(st, frame: frame(st), anchor: anchor)
                 if case .none = src { o.flags |= PCROp.fxNoPaint }
@@ -844,10 +877,12 @@ extension CellRun {
         // The layer merged in its mode.
         do {
             var o = baseOp(clip)
-            o.mode = (spec.blend == .passThrough ? BlendMode.normal : spec.blend).rawValue
+            o.mode = mode.rawValue
             o.gamma = spec.textGamma
             let out = fresh()
-            if let pre {
+            if merges {
+                k.dispatch(enc, try k.pipeline("pcr_fx_mix"), op: o, grid: grid(o), textures: [Slot.a: w, Slot.c: shape, Slot.d: l, Slot.out: out])
+            } else if let pre {
                 k.dispatch(enc, try k.pipeline("pcr_fx_merge_split"), op: o, grid: grid(o),
                            textures: [Slot.a: w, Slot.b: pre, Slot.c: shape, Slot.d: l, Slot.out: out])
                 recycle(pre)

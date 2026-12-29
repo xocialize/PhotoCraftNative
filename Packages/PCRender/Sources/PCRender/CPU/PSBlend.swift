@@ -451,6 +451,16 @@ public enum PSBlend {
         return out
     }
 
+    /// `mixPremul` with the colours mixed in the text blending space (`psblend::mix_premul_gamma`).
+    @inline(__always) public static func mixPremulGamma(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ k: Float, _ gamma: Float) -> SIMD4<Float> {
+        if gamma == 1 { return mixPremul(a, b, k) }
+        let alpha = a.w + (b.w - a.w) * k
+        if alpha <= 0 { return .zero }
+        var out = SIMD4<Float>(0, 0, 0, alpha)
+        for c in 0..<3 { out[c] = textDecode((textEncode(a[c], gamma) * a.w * (1 - k) + textEncode(b[c], gamma) * b.w * k) / alpha, gamma) }
+        return out
+    }
+
     /// `advanced::mix`: premultiplied mix with colours clamped to 0…1 and alpha to ≤ 1.
     @inline(__always) public static func mixClamped(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ k: Float) -> SIMD4<Float> {
         let alpha = a.w + (b.w - a.w) * k
