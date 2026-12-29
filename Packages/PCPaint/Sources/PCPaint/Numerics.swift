@@ -18,6 +18,11 @@ public struct PaintPoint: Hashable, Sendable, Codable, CustomStringConvertible {
     public var description: String { "(\(x), \(y))" }
 }
 
+/// The sine and cosine of a dab's angle, for every renderer of it. Never inlined: an optimiser may turn a `sinf` and
+/// `cosf` pair into one `sincosf`, which rounds about one angle in forty differently, and where it did so in only one of
+/// the CPU and GPU paths their dabs differed in the last bits.
+@inline(never) func sinCos(_ a: Float) -> (sin: Float, cos: Float) { (sinf(a), cosf(a)) }
+
 // MARK: Float semantics
 
 /// Rust `f32::clamp`: NaN stays NaN.

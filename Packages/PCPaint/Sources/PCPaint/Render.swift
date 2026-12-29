@@ -202,12 +202,13 @@ public struct BrushContext: Sendable {
         let noise = b.noise && !dual
         let texTip = !dual && b.texture.enabled && b.texture.eachTip && texture != nil
         let (cx, cy) = aliased ? gridCenter(d.center.x, d.center.y, 2 * d.radius) : (Float(d.center.x), Float(d.center.y))
-        let sn = sinf(d.angle), cs = cosf(d.angle)
+        let (sn, cs) = sinCos(d.angle)
         let fx: Float = d.flipX ? -1 : 1, fy: Float = d.flipY ? -1 : 1
         // Brush Projection: stretch the sampling coordinates along the tilt direction, which
         // foreshortens the tip there by `projScale`.
+        let projDir = sinCos(d.projAngle)
         let proj: (Float, Float, Float)? = (!dual && d.projScale < 0.999)
-            ? (cosf(d.projAngle), sinf(d.projAngle), 1 / maxR(d.projScale, 0.05) - 1) : nil
+            ? (projDir.cos, projDir.sin, 1 / maxR(d.projScale, 0.05) - 1) : nil
         let r = d.radius
         let ro = minR(maxR(d.roundness, 0.5 / r), 1)
         let rm = maxR(r * ro, 0.5)

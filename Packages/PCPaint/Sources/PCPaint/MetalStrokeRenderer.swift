@@ -378,10 +378,10 @@ public final class MetalStrokeRenderer {
         let mips = dual ? ctx.dualTip : ctx.tip
         var g = PcpDab()
         (g.cx, g.cy) = aliased ? gridCenter(d.center.x, d.center.y, 2 * d.radius) : (Float(d.center.x), Float(d.center.y))
-        g.sn = sinf(d.angle); g.cs = cosf(d.angle)
+        (g.sn, g.cs) = sinCos(d.angle)
         g.fx = d.flipX ? -1 : 1; g.fy = d.flipY ? -1 : 1
         if !dual && d.projScale < 0.999 {
-            g.pax = cosf(d.projAngle); g.pay = sinf(d.projAngle); g.pk = 1 / maxR(d.projScale, 0.05) - 1
+            (g.pay, g.pax) = sinCos(d.projAngle); g.pk = 1 / maxR(d.projScale, 0.05) - 1
             g.flags |= 1
         }
         let r = d.radius

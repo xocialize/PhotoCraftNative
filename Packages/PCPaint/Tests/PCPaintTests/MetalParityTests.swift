@@ -165,6 +165,16 @@ func parityBrushes() -> [(String, BrushSettings)] {
         }
     }
 
+    /// The tilted tip at other spacings, whose dabs take other angles (one in forty of them rounded differently).
+    @Test func tiltedDabsMatchAtEverySpacing() throws {
+        guard MetalContext.shared != nil else { return }
+        let b = try #require(parityBrushes().first { $0.0 == "projection + tilt" }?.1)
+        for scale: Float in [0.71, 0.81, 0.93, 1.07, 1.19, 1.31, 1.43] {
+            let r = try parity(with(b) { $0.spacing *= scale }, parityPoints, format: .rgba8)
+            #expect(r.maxCoverage == 0 && r.mismatchedPixels == 0, "spacing x\(scale): coverage differs by \(r.maxCoverage)")
+        }
+    }
+
     @Test func everyDepthAndModelMatches() throws {
         guard MetalContext.shared != nil else { return }
         let formats: [PixelFormat] = [.rgba8, .rgba16, .rgba32f, .graya8, .gray8, .gray32f, .cmyka8,
