@@ -86,13 +86,14 @@ import PCFoundation
         #expect(try JSONDecoder().decode(VanishingPoint.Edge.self, from: Data(#""bottom""#.utf8)) == .bottom)
     }
 
-    /// Pasting onto a plane on the GPU vs the CPU over the channel variants.
+    /// Pasting onto a plane on the GPU vs the CPU over the channel variants. A placement that reduces
+    /// the image is filtered per pixel on the CPU, which only `.auto` falls back to.
     @Test func pasteParity() throws {
         let sc = VanishingPoint.Scene(first: Self.floorQuad(500, Self.c), center: Self.c, fallback: 800)
         let rect = PixelRect(x: 3, y: -2, width: 61, height: 47)
         var worst: Float = 0
         for (at, width) in [(SIMD2(0.25, 0.25), 0.5), (SIMD2(0.05, 0.4), 0.9), (SIMD2(0.6, 0.1), 0.08)] {
-            let e = try GEO.variants(rect) { img, ctx, b in try VanishingPoint.paste(sc, plane: 0, img, at: at, width: width, context: ctx, on: b)! }
+            let e = try GEO.variants(rect) { img, ctx, b in try VanishingPoint.paste(sc, plane: 0, img, at: at, width: width, context: ctx, on: b == .gpu ? .auto : b)! }
             guard let e else { return }
             #expect(e <= 1.0 / 255.0, "\(at) \(width): \(e)")
             worst = max(worst, e)

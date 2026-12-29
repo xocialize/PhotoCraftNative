@@ -5,9 +5,9 @@
 // camera's focal length for a centred principal point, f² = −(v₁ − c)·(v₂ − c) (Hartley &
 // Zisserman, Multiple View Geometry, 2nd ed., §8.8), which lifts the quad to 3-D: the plane's
 // metric aspect (pasted images keep their proportions) and perpendicular planes torn off an edge.
-// Pasting warps through the composed homography (`Transform.warp`, GPU-capable), clipped to the
-// plane; clone stamping copies, per destination pixel, the pixel at the same metric offset from
-// the source point (CPU, per dab).
+// Pasting warps through the composed homography (`Transform.warp`, on the GPU where it reduces
+// nothing), clipped to the plane; clone stamping copies, per destination pixel, the pixel at the
+// same metric offset from the source point (CPU, per dab).
 
 import Foundation
 import PCFoundation

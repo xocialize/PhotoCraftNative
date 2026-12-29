@@ -80,6 +80,8 @@ import PCFoundation
             Homography([1, 0, 2, 0, 0.25, -1, 0, 0, 1]),
             Homography([0.37, 0, 0.6, 0, 0.81, 3, 0, 0, 1]),
             Homography([0.7, -0.7, 5, 0.17, 0.17, 2, 0, 0, 1]),
+            // A perspective map that only enlarges.
+            Homography.rectToQuad([x0, y0, x1, y1], q([(x0 - 30, y0 - 20), (x1 + 60, y0 - 31), (x1 + 84, y1 + 75), (x0 - 41, y1 + 58)]))!,
         ]
     }
 
@@ -87,6 +89,8 @@ import PCFoundation
     func warpParity(_ interp: Interp) throws {
         var worst: Float = 0
         for (i, h) in Self.homographies.enumerated() {
+            // A Distort that reduces is filtered per pixel, on the CPU only (`ResampleTransformPerspectiveTests`).
+            if interp == .bicubic && i == 1 { continue }
             let e = try RS.variants(Self.rect) { img, ctx, b in
                 try Transform.warp(img, h: h, interp: interp, context: ctx, on: b)
             }
@@ -162,16 +166,17 @@ struct ResamplePerfTests {
         let rot = Homography([cos(a), -sin(a), c - cos(a) * c + sin(a) * c, sin(a), cos(a), c - sin(a) * c - cos(a) * c, 0, 0, 1])
         try Self.time("Transform bicubic rotate") { try Transform.warp(img, h: rot, interp: .bicubic, context: ctx, on: $0) }
         // Free Transform's reductions: one axis alone, both a little, and a Distort whose bottom edge
-        // is half as wide as its top.
+        // is half as wide as its top (filtered per pixel on the CPU, whose cells `.auto` reduces on the GPU).
         let side = Double(n)
         try Self.time("Transform bicubic 100 % × 25 %") { try Transform.warp(img, h: Homography([1, 0, 0, 0, 0.25, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
         try Self.time("Transform bicubic 90 %") { try Transform.warp(img, h: Homography([0.9, 0, 0, 0, 0.9, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
         try Self.time("Transform bicubic 30 %") { try Transform.warp(img, h: Homography([0.3, 0, 0, 0, 0.3, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
         let distort = Homography.rectToQuad([0, 0, side, side], [SIMD2(0, 0), SIMD2(side, 0), SIMD2(0.75 * side, 0.375 * side), SIMD2(0.25 * side, 0.375 * side)])!
-        try Self.time("Transform bicubic Distort") { try Transform.warp(img, h: distort, interp: .bicubic, context: ctx, on: $0) }
+        try Self.time("Transform bicubic Distort") { try Transform.warp(img, h: distort, interp: .bicubic, context: ctx, on: $0 == .gpu ? .auto : .cpu) }
+        let enlarging = Homography.rectToQuad([0, 0, side, side], [SIMD2(0, 0), SIMD2(1.4 * side, 0.05 * side), SIMD2(1.5 * side, 1.5 * side), SIMD2(-0.05 * side, 1.3 * side)])!
         // What Free Transform itself runs: an 8-bit layer, tiled on the CPU.
         let layer = RS.surface(img, .rgba8)
-        for (name, h) in [("100 % × 25 %", Homography([1, 0, 0, 0, 0.25, 0, 0, 0, 1])), ("90 %", Homography([0.9, 0, 0, 0, 0.9, 0, 0, 0, 1])), ("rotate", rot), ("Distort", distort)] {
+        for (name, h) in [("100 % × 25 %", Homography([1, 0, 0, 0, 0.25, 0, 0, 0, 1])), ("90 %", Homography([0.9, 0, 0, 0, 0.9, 0, 0, 0, 1])), ("rotate", rot), ("Distort", distort), ("Distort enlarging", enlarging)] {
             for backend in [Backend.auto, .cpu] {
                 var best = Double.infinity
                 for _ in 0..<3 {

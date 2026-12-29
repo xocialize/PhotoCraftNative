@@ -5,9 +5,10 @@
 // the full homography. Warping is an inverse mapping with premultiplied sampling (nearest,
 // bilinear or Catmull-Rom bicubic) per 256-px destination tile. Bicubic reductions are first
 // pre-filtered with a Bicubic Image Size, each source axis by its own scale, so shrinking neither
-// aliases nor blurs the axis that keeps its size; Bilinear samples the source directly. The CPU
-// maps in f64 as photocraft does; the Metal kernel maps each pixel in emulated IEEE binary64
-// (integer maths), so even exact ties floor to the same pixel.
+// aliases nor blurs the axis that keeps its size; under a perspective map that reduces, Bicubic
+// filters each pixel for its own scale (TransformPerPixel.swift, on the CPU). Bilinear samples the
+// source directly. The CPU maps in f64 as photocraft does; the Metal kernel maps each pixel in
+// emulated IEEE binary64 (integer maths), so even exact ties floor to the same pixel.
 
 import Foundation
 import Metal
@@ -241,17 +242,18 @@ enum TransformKit {
     /// The Image Size steps (scale along x, along y) that reduce the source before `h` samples it.
     /// Each axis that Bicubic shrinks comes down by its own scale, so the warp then reads it at about
     /// 1:1 and an axis that keeps its size stays sharp (photocraft #4864, #27069). Bilinear and
-    /// Nearest sample the source directly. Perspective Crop and perspective maps have one factor.
+    /// Nearest sample the source directly, and a perspective map has no factor of its own: `PerPixel`
+    /// filters it. Perspective Crop has one factor.
     static func reductions(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool) -> [(sx: Double, sy: Double)] {
-        if !crop {
-            if interp != .bicubic { return [] }
-            if let k = axisScales(h, srcRect) ?? affineScales(h, srcRect, one: h.localScale((Double(srcRect.x0) + Double(srcRect.x1)) / 2,
-                                                                                            (Double(srcRect.y0) + Double(srcRect.y1)) / 2)) {
-                func factor(_ k: Double) -> Double { k < 0.999 && k > 0 ? max(k, 1.0 / 64) : 1 }
-                return [(factor(k.x), 1), (1, factor(k.y))].filter { $0.0 < 1 || $0.1 < 1 }
-            }
-        }
-        return prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip).map { [($0, $0)] } ?? []
+        if crop { return prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip).map { [($0, $0)] } ?? [] }
+        guard interp == .bicubic, let k = scales(h, srcRect) else { return [] }
+        func factor(_ k: Double) -> Double { k < 0.999 && k > 0 ? max(k, 1.0 / 64) : 1 }
+        return [(factor(k.x), 1), (1, factor(k.y))].filter { $0.0 < 1 || $0.1 < 1 }
+    }
+
+    /// The scale of each source axis under `h`, nil for a perspective map.
+    static func scales(_ h: Homography, _ r: PixelRect) -> (x: Double, y: Double)? {
+        axisScales(h, r) ?? affineScales(h, r, one: h.localScale((Double(r.x0) + Double(r.x1)) / 2, (Double(r.y0) + Double(r.y1)) / 2))
     }
 
     /// The scale per axis of an affine `h` that keeps the axes of `r` (no rotation or skew, maybe a
@@ -312,9 +314,9 @@ enum TransformKit {
         return (most * m, det / most * m)
     }
 
-    /// The one pre-reduction factor of a Perspective Crop or a perspective map for a large downscale
-    /// (bicubic alone aliases below ~50 %), if any. With a clip, the scale that matters is the one at
-    /// the source point landing in the clip's centre.
+    /// The one pre-reduction factor of a Perspective Crop for a large downscale (bicubic alone aliases
+    /// below ~50 %), if any. With a clip, the scale that matters is the one at the source point landing
+    /// in the clip's centre.
     static func prefilter(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?) -> Double? {
         let cx: Double, cy: Double
         if let c = clip, let inv = h.inverse() {
@@ -366,9 +368,9 @@ enum TransformKit {
         return Setup(inv: inv, srcRect: srcRect, dst: dst, side: side, wLo: wLo)
     }
 
-    /// The source footprint of destination tile `t` (photocraft's per-tile set-up): nil when no
-    /// sampled pixel of the tile can land in the source.
-    static func footprint(_ s: Setup, _ t: PixelRect) -> PixelRect? {
+    /// The source footprint of destination tile `t` (photocraft's per-tile set-up), grown by the
+    /// `margin` its sampler reads: nil when no sampled pixel of the tile can land in the source.
+    static func footprint(_ s: Setup, _ t: PixelRect, margin: Int32 = 3) -> PixelRect? {
         let inv = s.inv
         let tc = [(t.x0, t.y0), (t.x1, t.y0), (t.x1, t.y1), (t.x0, t.y1)].map { (Double($0.0), Double($0.1)) }
         let wc = tc.map { inv.m[6] * $0.0 + inv.m[7] * $0.1 + inv.m[8] }
@@ -389,12 +391,12 @@ enum TransformKit {
         }
         if poly.isEmpty { return nil }
         let fp = poly.map { inv.apply($0.0, $0.1) }
-        // Saturating: the casts saturate for a strongly skewed affine, and a wrapping ∓3 would turn
+        // Saturating: the casts saturate for a strongly skewed affine, and a wrapping margin would turn
         // that into a footprint on the far side (photocraft #5451).
-        let fx0 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.0).reduce(Double.greatestFiniteMagnitude, min).rounded(.down))) - 3)
-        let fy0 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.1).reduce(Double.greatestFiniteMagnitude, min).rounded(.down))) - 3)
-        let fx1 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.0).reduce(-Double.greatestFiniteMagnitude, max).rounded(.up))) + 3)
-        let fy1 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.1).reduce(-Double.greatestFiniteMagnitude, max).rounded(.up))) + 3)
+        let fx0 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.0).reduce(Double.greatestFiniteMagnitude, min).rounded(.down))) - Int64(margin))
+        let fy0 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.1).reduce(Double.greatestFiniteMagnitude, min).rounded(.down))) - Int64(margin))
+        let fx1 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.0).reduce(-Double.greatestFiniteMagnitude, max).rounded(.up))) + Int64(margin))
+        let fy1 = Int32(clamping: Int64(ResampleKit.i32(fp.map(\.1).reduce(-Double.greatestFiniteMagnitude, max).rounded(.up))) + Int64(margin))
         // Without a one-signed forward w, a tile straddling the inverse horizon has no bounded footprint.
         let straddles = s.side == nil && wc.contains { $0 <= 0 } && wc.contains { $0 >= 0 }
         let foot = straddles ? s.srcRect : PixelRect(x0: fx0, y0: fy0, x1: fx1, y1: fy1).intersect(s.srcRect)
@@ -506,9 +508,28 @@ enum TransformKit {
         return (src, s)
     }
 
+    /// Writes the rows `px` of `r`, which lies inside `out`.
+    static func paste(_ px: [Float], _ r: PixelRect, into out: inout FloatImage) {
+        let span = r.width * out.channels
+        for (i, y) in (r.y0..<r.y1).enumerated() {
+            let o = out.index(x: r.x0, y: y)
+            out.data.replaceSubrange(o..<o + span, with: px[i * span..<(i + 1) * span])
+        }
+    }
+
     /// `Transform.warp` on an image with alpha.
     static func warpImage(_ img: FloatImage, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, ctx: FilterContext,
                           backend: Backend) throws -> FloatImage? {
+        if !srcRect.isEmpty, clip?.isEmpty != true, interp == .bicubic, scales(h, srcRect) == nil {
+            guard let map = PerPixel(srcRect: srcRect, h: h, clip: clip) else { return nil }
+            let src = ImageCell(image: img.crop(srcRect.intersect(img.rect)), context: ctx, backend: backend)
+            if let plans = map.plans(src) {
+                if backend == .gpu { throw FilterError.gpuUnsupported("Free Transform by a perspective map that reduces") }
+                var out = FloatImage(rect: map.setup.dst, channels: img.channels)
+                for (r, px) in try map.draw(plans, src, n: img.channels) { paste(px, r, into: &out) }
+                return out
+            }
+        }
         guard let (src, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, ctx: ctx, backend: backend) else { return nil }
         let f = WarpFilter(setup: s, interp: interp)
         let useGPU: Bool
@@ -533,6 +554,16 @@ enum TransformKit {
         let fmt = fmt0.with(alpha: true)
         var out = Surface(format: fmt)
         if srcRect.isEmpty || (clip?.isEmpty ?? false) { return out }
+        if !crop, interp == .bicubic, scales(h, srcRect) == nil {
+            guard let map = PerPixel(srcRect: srcRect, h: h, clip: clip) else { return out }
+            let src = SurfaceCell(surface: (fmt0.alpha ? src0 : src0.converted(to: fmt)).withTransparentDefault(within: srcRect))
+            // Drawing only throws where reducing a cell does, and a surface's never does.
+            if let plans = map.plans(src), let drawn = try? map.draw(plans, src, n: fmt.channels) {
+                for (r, px) in drawn { ResampleKit.write(&out, r, px) }
+                ResampleKit.prune(&out)
+                return out
+            }
+        }
         let ctx = FilterContext(bounds: srcRect, format: fmt)
         if backend != .cpu, AlgoGPU.isAvailable {
             do {
