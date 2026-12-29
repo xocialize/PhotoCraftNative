@@ -983,6 +983,26 @@ enum SmartFixture {
         #expect(shown.indices.allSatisfy { alpha[$0 * 4 + 3] * shown[$0] > 1 - 1e-6 }, "a fainter pixel")
     }
 
+    /// Off the pixel grid the mask ends in part of a pixel, where the smart object did; rounded to whole
+    /// pixels, as a Free Transform of the layer is, it would show or hide a column of them.
+    @Test func convertedMasksEndWhereTheSmartObjectDid() throws {
+        let s = try F.session(16), left = PixelRect(x0: 0, y0: 0, x1: 32, y1: F.H)
+        try s.edit("setup") { doc, active in
+            let id = try #require(active), fmt = doc.pixelFormat
+            doc.withRaster(of: id) { $0.fill(PixelRect(x0: 0, y0: 0, x1: F.W, y1: F.H), with: fmt.components(fromRGBA: SIMD4(0.8, 0.35, 0.15, 1))) }
+            var mask = LayerMask.hideAll()
+            mask.surface.fill(left, with: [1])
+            doc.updateLayer(id) { $0.mask = mask }
+        }
+        let id = try F.convert(s)
+        try s.execute("edit.transform", ["layer": .id(id), "matrix": [0.4, 0, 0, 0.7, 10.25, 3.6]])
+        try convertToLayers(s)
+        // The mask's sides, x 0 and 32, land on 10.25 and 23.05.
+        let mask = try #require(try F.activeLayer(s).mask).surface
+        let row = mask.readRegion(PixelRect(x0: 9, y0: 20, x1: 25, y1: 21))
+        #expect(row[0] < 0.02 && (0.6...0.9).contains(row[1]) && row[2..<13].allSatisfy { $0 > 0.95 } && row[15] < 0.02, "\(row)")
+    }
+
     @Test func convertToLayersRejectsWhatItCannotUnpack() throws {
         let s = try F.session(8)
         #expect(!s.isEnabled("layer.smartObjects.convertToLayers"))
