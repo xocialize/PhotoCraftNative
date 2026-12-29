@@ -3,10 +3,11 @@
 // Free Transform: projective warps. A transform is where the four corners of a source rectangle
 // land (a quad); scale, rotate, skew and flips are affine special cases, Distort and Perspective
 // the full homography. Warping is an inverse mapping with premultiplied sampling (nearest,
-// bilinear or Catmull-Rom bicubic) per 256-px destination tile; reductions below ½ are first
-// pre-filtered with a Bicubic Image Size so shrinking doesn't alias. The CPU maps in f64 as
-// photocraft does; the Metal kernel maps each pixel in emulated IEEE binary64 (integer maths), so
-// even exact ties floor to the same pixel.
+// bilinear or Catmull-Rom bicubic) per 256-px destination tile. Bicubic reductions are first
+// pre-filtered with a Bicubic Image Size, each source axis by its own scale, so shrinking neither
+// aliases nor blurs the axis that keeps its size; Bilinear samples the source directly. The CPU
+// maps in f64 as photocraft does; the Metal kernel maps each pixel in emulated IEEE binary64
+// (integer maths), so even exact ties floor to the same pixel.
 
 import Foundation
 import Metal
@@ -35,6 +36,18 @@ public struct Homography: Hashable, Sendable, Codable {
     public func apply(_ x: Double, _ y: Double) -> (Double, Double) {
         let w = m[6] * x + m[7] * y + m[8]
         return ((m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w)
+    }
+
+    /// The homogeneous w of `(x, y)` (photocraft `Homography::w`).
+    @inline(__always)
+    func w(_ x: Double, _ y: Double) -> Double { m[6] * x + m[7] * y + m[8] }
+
+    /// The Jacobian at `(x, y)`, row-major: how far the image moves per step along x and y
+    /// (photocraft `Homography::jacobian`).
+    @inline(__always)
+    func jacobian(_ x: Double, _ y: Double) -> SIMD4<Double> {
+        let w = w(x, y), (u, v) = apply(x, y)
+        return SIMD4((m[0] - m[6] * u) / w, (m[1] - m[7] * u) / w, (m[3] - m[6] * v) / w, (m[4] - m[7] * v) / w)
     }
 
     /// `self · o`.
@@ -137,12 +150,13 @@ public enum Transform {
         TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: nil, backend: backend)
     }
 
-    /// `warpSurface` keeping only the destination pixels inside `clip`: the work is bounded by
-    /// `clip` even when part of the source lies at or beyond the map's horizon (photocraft
-    /// `warp_surface_clipped`).
+    /// Perspective Crop's warp: `warpSurface` keeping only the destination pixels inside `clip`, so
+    /// the work is bounded by `clip` even when part of the source lies at or beyond the map's
+    /// horizon. A reduction takes one factor for both axes, the scale at the clip's centre
+    /// (photocraft `warp_surface_clipped_for_crop`).
     public static func warpSurfaceClipped(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp = .bicubic, clip: PixelRect,
                                           on backend: Backend = .auto) -> Surface {
-        TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, backend: backend)
+        TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: true, backend: backend)
     }
 
     /// Warps a dense image (0 outside it) by `h`, sampling only inside `srcRect` (default: the
@@ -224,9 +238,83 @@ enum TransformKit {
         var wLo: Double
     }
 
-    /// The pre-reduction factor for a large downscale (bicubic alone aliases below ~50 %), if any.
-    /// With a clip, the scale that matters is the one at the source point landing in the clip's
-    /// centre.
+    /// The Image Size steps (scale along x, along y) that reduce the source before `h` samples it.
+    /// Each axis that Bicubic shrinks comes down by its own scale, so the warp then reads it at about
+    /// 1:1 and an axis that keeps its size stays sharp (photocraft #4864, #27069). Bilinear and
+    /// Nearest sample the source directly. Perspective Crop and perspective maps have one factor.
+    static func reductions(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool) -> [(sx: Double, sy: Double)] {
+        if !crop {
+            if interp != .bicubic { return [] }
+            if let k = axisScales(h, srcRect) ?? affineScales(h, srcRect, one: h.localScale((Double(srcRect.x0) + Double(srcRect.x1)) / 2,
+                                                                                            (Double(srcRect.y0) + Double(srcRect.y1)) / 2)) {
+                func factor(_ k: Double) -> Double { k < 0.999 && k > 0 ? max(k, 1.0 / 64) : 1 }
+                return [(factor(k.x), 1), (1, factor(k.y))].filter { $0.0 < 1 || $0.1 < 1 }
+            }
+        }
+        return prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip).map { [($0, $0)] } ?? []
+    }
+
+    /// The scale per axis of an affine `h` that keeps the axes of `r` (no rotation or skew, maybe a
+    /// flip), or nil for any other, including one with any projective term (photocraft `axis_scales`).
+    static func axisScales(_ h: Homography, _ r: PixelRect) -> (x: Double, y: Double)? {
+        let w = h.m[8]
+        guard w.isFinite, abs(w) > 1e-12 else { return nil }
+        let m = h.m.map { $0 / w }
+        // Rounding leaves a trace of skew in a half turn. It counts by how far it moves the pixels
+        // of `r`, which may lie far from the origin.
+        func still(_ v: Double, _ a: Int32, _ b: Int32) -> Bool { abs(v) * max(abs(Double(a)), abs(Double(b))) < 1e-4 }
+        // A box moved as a rectangle and a quad has a scale a rounding error off 1: it keeps its size.
+        func whole(_ k: Double) -> Double { abs(k - 1) < 1e-9 ? 1 : k }
+        guard still(m[1], r.y0, r.y1), still(m[3], r.x0, r.x1), m[6] == 0, m[7] == 0 else { return nil }
+        return (whole(abs(m[0])), whole(abs(m[4])))
+    }
+
+    /// The scale to reduce the source's x and y axes by before an affine `h` samples it, 1 for one
+    /// that doesn't shrink; nil for a perspective map, whose scale changes over `r`. `one` is `h`'s
+    /// single scale √|det J|, which a uniform scale, turned or not, keeps for both axes (photocraft
+    /// `affine_scales`).
+    static func affineScales(_ h: Homography, _ r: PixelRect, one: Double) -> (x: Double, y: Double)? {
+        // A quad can leave the projective terms at rounding level: compare what they do to w over `r`.
+        let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map { (Double($0.0), Double($0.1)) }
+        let w = h.w(corners[0].0, corners[0].1)
+        if !w.isFinite || w == 0 || corners.contains(where: { abs(h.w($0.0, $0.1) - w) > 1e-9 * abs(w) }) { return nil }
+        let j = h.jacobian(corners[0].0, corners[0].1)
+        func off(_ a: Double, _ b: Double) -> Bool { abs(hypot(a, b) - one) > 1e-6 * one }
+        if !off(j[0], j[2]) && !off(j[1], j[3]) { return (one, one) }
+        return axisFactors(j) { $0 > 0 && $0 < 0.999 ? max($0, 1.0 / 64) : 1 }
+    }
+
+    /// The reduction of each source axis under a map with the Jacobian `j`, kept in range by `keep`:
+    /// the length of the axis's image. A map that squashes along a slant (a turned squash, a skew
+    /// that also flattens) shrinks a direction between the axes more than either; there both axes
+    /// come down together until no direction is left to shrink below √(σmin / σmax), what a single
+    /// factor √|det J| leaves, or below 50 %, where a plain cubic starts to alias, whichever is lower
+    /// (photocraft `axis_factors`).
+    @inline(__always)
+    static func axisFactors(_ j: SIMD4<Double>, keep: (Double) -> Double) -> (x: Double, y: Double) {
+        let fx = keep(hypot(j[0], j[2])), fy = keep(hypot(j[1], j[3]))
+        let (most, least) = stretches(j)
+        let left = stretches(SIMD4(j[0] / fx, j[1] / fy, j[2] / fx, j[3] / fy)).least
+        let target = most > 0 ? min((least / most).squareRoot(), 0.5) : 0
+        return left < target ? (keep(fx * left / target), keep(fy * left / target)) : (fx, fy)
+    }
+
+    /// How far the 2×2 matrix `j` stretches a unit step at most and at least (its singular values);
+    /// zeros for one that isn't finite (photocraft `stretches`).
+    @inline(__always)
+    static func stretches(_ j: SIMD4<Double>) -> (most: Double, least: Double) {
+        // Scaled by the largest entry, so the squares can't overflow.
+        let m = max(abs(j[0]), abs(j[1]), abs(j[2]), abs(j[3]))
+        guard m > 0, j[0].isFinite, j[1].isFinite, j[2].isFinite, j[3].isFinite else { return (0, 0) }
+        let v = j / m
+        let f = (v * v).sum(), det = abs(v[0] * v[3] - v[1] * v[2])
+        let most = ((f + max(f * f - 4 * det * det, 0).squareRoot()) / 2).squareRoot()
+        return (most * m, det / most * m)
+    }
+
+    /// The one pre-reduction factor of a Perspective Crop or a perspective map for a large downscale
+    /// (bicubic alone aliases below ~50 %), if any. With a clip, the scale that matters is the one at
+    /// the source point landing in the clip's centre.
     static func prefilter(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?) -> Double? {
         let cx: Double, cy: Double
         if let c = clip, let inv = h.inverse() {
@@ -405,14 +493,14 @@ enum TransformKit {
 
     /// Pre-reduction and set-up shared by every path; returns the (possibly reduced) source, the
     /// set-up, or nil when nothing is drawn.
-    static func prepare(_ img: FloatImage, srcRect: PixelRect, h h0: Homography, interp: Interp, clip: PixelRect?, ctx: FilterContext,
-                        backend: Backend) throws -> (FloatImage, Setup)? {
+    static func prepare(_ img: FloatImage, srcRect: PixelRect, h h0: Homography, interp: Interp, clip: PixelRect?, crop: Bool = false,
+                        ctx: FilterContext, backend: Backend) throws -> (FloatImage, Setup)? {
         if srcRect.isEmpty || (clip?.isEmpty ?? false) { return nil }
         var src = img, h = h0, sr = srcRect
-        if let f = prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip) {
-            src = try Resample.resize(img, sx: f, sy: f, filter: .bicubic, context: ctx, on: backend)
-            h = h.mul(Homography([1 / f, 0, 0, 0, 1 / f, 0, 0, 0, 1]))
-            sr = Resample.scaledRect(srcRect, sx: f, sy: f)
+        for (sx, sy) in reductions(srcRect: srcRect, h: h0, interp: interp, clip: clip, crop: crop) {
+            src = try Resample.resize(src, sx: sx, sy: sy, filter: .bicubic, context: ctx, on: backend)
+            h = h.mul(Homography([1 / sx, 0, 0, 0, 1 / sy, 0, 0, 0, 1]))
+            sr = Resample.scaledRect(sr, sx: sx, sy: sy)
         }
         guard let s = setup(srcRect: sr, h: h, clip: clip) else { return nil }
         return (src, s)
@@ -439,7 +527,8 @@ enum TransformKit {
 
     /// The surface-level warp (photocraft `warp`): per destination tile, reading only each tile's
     /// footprint, so memory stays bounded by the tile working set.
-    static func warpSurface(_ src0: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, backend: Backend) -> Surface {
+    static func warpSurface(_ src0: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool = false,
+                            backend: Backend) -> Surface {
         let fmt0 = src0.format
         let fmt = fmt0.with(alpha: true)
         var out = Surface(format: fmt)
@@ -447,7 +536,7 @@ enum TransformKit {
         let ctx = FilterContext(bounds: srcRect, format: fmt)
         if backend != .cpu, AlgoGPU.isAvailable {
             do {
-                if let r = try warpSurfaceDense(src0, srcRect: srcRect, h: h, interp: interp, clip: clip, ctx: ctx), !r.rect.isEmpty {
+                if let r = try warpSurfaceDense(src0, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop, ctx: ctx), !r.rect.isEmpty {
                     ResampleKit.write(&out, r.rect, r.data)
                 }
                 ResampleKit.prune(&out)
@@ -459,10 +548,10 @@ enum TransformKit {
         // Pre-reduce on the CPU (Image Size of the whole surface).
         var src = src0
         var hh = h, sr = srcRect
-        if let f = prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip) {
-            src = Resample.resizeSurface(src0, sx: f, sy: f, filter: .bicubic, on: .cpu)
-            hh = h.mul(Homography([1 / f, 0, 0, 0, 1 / f, 0, 0, 0, 1]))
-            sr = Resample.scaledRect(srcRect, sx: f, sy: f)
+        for (sx, sy) in reductions(srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop) {
+            src = Resample.resizeSurface(src, sx: sx, sy: sy, filter: .bicubic, on: .cpu)
+            hh = hh.mul(Homography([1 / sx, 0, 0, 0, 1 / sy, 0, 0, 0, 1]))
+            sr = Resample.scaledRect(sr, sx: sx, sy: sy)
         }
         guard let s = setup(srcRect: sr, h: hh, clip: clip) else { return out }
         let n = fmt.channels
@@ -503,7 +592,7 @@ enum TransformKit {
     /// The surface warp through the dense image path (GPU), when the source and result are small
     /// enough to hold and the surface's default pixel is transparent; nil when nothing is drawn,
     /// throws to fall back to the tiled CPU path.
-    static func warpSurfaceDense(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?,
+    static func warpSurfaceDense(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool,
                                  ctx: FilterContext) throws -> FloatImage? {
         // Without alpha, photocraft's conversion makes the default pixel opaque; the dense image
         // reads transparency outside the content, so those surfaces stay on the CPU path.
@@ -514,7 +603,7 @@ enum TransformKit {
         if content.width > m || content.height > m || content.area > 1 << 26 { throw FilterError.gpuUnsupported("large source") }
         let n = src.format.with(alpha: true).channels
         let img = FloatImage(rect: content, channels: n, data: readWithAlpha(src, content, addAlpha: !src.format.alpha))
-        guard let (s0, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, ctx: ctx, backend: .auto) else { return nil }
+        guard let (s0, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop, ctx: ctx, backend: .auto) else { return nil }
         if max(s0.width, s0.height, s.dst.width, s.dst.height) > m || s.dst.area > 1 << 26 { throw FilterError.gpuUnsupported("large result") }
         var c = ctx
         c.bounds = s.dst

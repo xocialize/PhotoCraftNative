@@ -76,6 +76,10 @@ import PCFoundation
             Homography([0.31, 0.02, 4, -0.03, 0.29, 1, 0, 0, 1]),
             Homography([1, 0, 0.37, 0, 1, -2.61, 0, 0, 1]),
             Homography([0, -1, 0, 1, 0, 0, 0, 0, 1]),
+            // One axis reduced, both by different amounts, and a squash along a slant.
+            Homography([1, 0, 2, 0, 0.25, -1, 0, 0, 1]),
+            Homography([0.37, 0, 0.6, 0, 0.81, 3, 0, 0, 1]),
+            Homography([0.7, -0.7, 5, 0.17, 0.17, 2, 0, 0, 1]),
         ]
     }
 
@@ -157,6 +161,27 @@ struct ResamplePerfTests {
         let a = 0.3, c = Double(n) / 2
         let rot = Homography([cos(a), -sin(a), c - cos(a) * c + sin(a) * c, sin(a), cos(a), c - sin(a) * c - cos(a) * c, 0, 0, 1])
         try Self.time("Transform bicubic rotate") { try Transform.warp(img, h: rot, interp: .bicubic, context: ctx, on: $0) }
+        // Free Transform's reductions: one axis alone, both a little, and a Distort whose bottom edge
+        // is half as wide as its top.
+        let side = Double(n)
+        try Self.time("Transform bicubic 100 % × 25 %") { try Transform.warp(img, h: Homography([1, 0, 0, 0, 0.25, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
+        try Self.time("Transform bicubic 90 %") { try Transform.warp(img, h: Homography([0.9, 0, 0, 0, 0.9, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
+        try Self.time("Transform bicubic 30 %") { try Transform.warp(img, h: Homography([0.3, 0, 0, 0, 0.3, 0, 0, 0, 1]), interp: .bicubic, context: ctx, on: $0) }
+        let distort = Homography.rectToQuad([0, 0, side, side], [SIMD2(0, 0), SIMD2(side, 0), SIMD2(0.75 * side, 0.375 * side), SIMD2(0.25 * side, 0.375 * side)])!
+        try Self.time("Transform bicubic Distort") { try Transform.warp(img, h: distort, interp: .bicubic, context: ctx, on: $0) }
+        // What Free Transform itself runs: an 8-bit layer, tiled on the CPU.
+        let layer = RS.surface(img, .rgba8)
+        for (name, h) in [("100 % × 25 %", Homography([1, 0, 0, 0, 0.25, 0, 0, 0, 1])), ("90 %", Homography([0.9, 0, 0, 0, 0.9, 0, 0, 0, 1])), ("rotate", rot), ("Distort", distort)] {
+            for backend in [Backend.auto, .cpu] {
+                var best = Double.infinity
+                for _ in 0..<3 {
+                    let t0 = Date()
+                    _ = Transform.warpSurface(layer, srcRect: rect, h: h, interp: .bicubic, on: backend)
+                    best = min(best, Date().timeIntervalSince(t0))
+                }
+                print(String(format: "PERF\tFree Transform layer %@ %@\t%.1f ms", name, "\(backend)", best * 1000))
+            }
+        }
         try Self.time("MeshWarp bilinear wave") {
             try MeshWarp.warpMesh(img, map: { x, y in (x + 6 * sin(y * 0.01), y + 6 * cos(x * 0.01)) }, interp: .bilinear, context: ctx, on: $0)
         }
