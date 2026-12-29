@@ -49,7 +49,7 @@ kernel void pca_rs_resample_h(constant pca_frame& f [[buffer(0)]], constant pca_
     tmp.write(acc, gid);
 }
 
-/// Vertical taps over the intermediate rows, the default row's share, alpha clipped, unpremultiplied.
+/// Vertical taps over the intermediate rows, the default row's share, unpremultiplied, alpha clipped.
 kernel void pca_rs_resample_v(constant pca_frame& f [[buffer(0)]], constant pca_rs_pass_params& p [[buffer(1)]],
                               device const pca_rs_tap* htaps [[buffer(2)]], device const float* hw [[buffer(3)]],
                               device const pca_rs_tap* vtaps [[buffer(4)]], device const float* vw [[buffer(5)]],
@@ -71,8 +71,10 @@ kernel void pca_rs_resample_v(constant pca_frame& f [[buffer(0)]], constant pca_
     for (int k = 0; k < h.count; k++) dr += dp * hw[h.offset + k];
     dr += dp * h.outside;
     acc += dr * t.outside;
-    if (alpha) acc.w = clamp(acc.w, 0.0f, 1.0f);
-    dst.write(pca_unpremul(acc, alpha), gid);
+    // Divided by the alpha the filter gave, then the alpha clipped (photocraft #10639).
+    float4 px = pca_unpremul(acc, alpha);
+    if (alpha) px.w = clamp(px.w, 0.0f, 1.0f);
+    dst.write(px, gid);
 }
 
 // MARK: IEEE binary64 emulation

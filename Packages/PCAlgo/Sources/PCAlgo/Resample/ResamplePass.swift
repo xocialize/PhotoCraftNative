@@ -297,12 +297,15 @@ extension ResampleKit {
                         }
                     }
                 }
-                if alpha {
-                    var p = n - 1
-                    while p < rbp.count { rb[p] = min(max(rb[p], 0), 1); p += n }
-                }
             }
+            // The colour is divided by the alpha the filter gave, then the alpha is clipped: clipped
+            // first, an overshoot stayed in the colour, and the next pass weighed it against the
+            // smaller alpha and darkened a light shape's edge (photocraft #10639).
             unpremultiply(&res, n, alpha)
+            if alpha {
+                var p = n - 1
+                while p < res.count { res[p] = min(max(res[p], 0), 1); p += n }
+            }
             return res
         }
         // Bands go into the output a group at a time, so the rows held at once are bounded by the

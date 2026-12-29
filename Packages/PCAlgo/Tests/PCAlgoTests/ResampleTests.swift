@@ -216,6 +216,66 @@ enum RS {
         }
     }
 
+    /// A 512 px antialiased ring of grey `v` on transparency (stored without colour), for the edge
+    /// colour test below.
+    static func ring(_ v: Float, _ sample: SampleType) -> Surface {
+        var s = Surface(format: PixelFormat(mode: .rgb, sample: sample, alpha: true))
+        var px: [Float] = []
+        px.reserveCapacity(512 * 512 * 4)
+        for y in 0..<512 {
+            for x in 0..<512 {
+                let r = hypotf(Float(x) - 255.5, Float(y) - 255.5)
+                let a = 0.5 - min(max(r - 180, -0.5), 0.5)
+                // A ring inside too, so there are sharp inner edges.
+                let hole = min(max(min(max(r - 80, -0.5), 0.5) + 0.5, 0), 1)
+                let c = a * hole > 0 ? v : 0
+                px += [c, c, c, a * hole]
+            }
+        }
+        s.writeRegion(PixelRect(x: 0, y: 0, width: 512, height: 512), px)
+        return s
+    }
+
+    /// Where a pass overshoots alpha, the colour is divided by the alpha the filter gave, not the
+    /// clipped one: a white shape on transparency kept a dark edge a black one never showed
+    /// (photocraft `white_on_transparent_shrinks_like_black`, #10639).
+    @Test(arguments: [Backend.cpu, .gpu])
+    func whiteOnTransparentShrinksLikeBlack(_ backend: Backend) {
+        if backend == .gpu && !AlgoGPU.isAvailable { return }
+        let k = 56.0 / 512.0
+        for sample in [SampleType.f32, .u8] {
+            let (light, dark) = (Self.ring(1, sample), Self.ring(0, sample))
+            for filter in [Resample.bicubic, .bicubicSharper, .lanczos, .preserveDetails] {
+                let r = PixelRect(x: 0, y: 0, width: 56, height: 56)
+                let white = Resample.resizeSurface(light, sx: k, sy: k, filter: filter, on: backend).readRegion(r)
+                let black = Resample.resizeSurface(dark, sx: k, sy: k, filter: filter, on: backend).readRegion(r)
+                var opaque = 0
+                var alphaOff: Float = 0, darkest: Float = 1, brightest: Float = 0, fringe: Float = 0, dullest: Float = 1
+                for i in stride(from: 0, to: white.count, by: 4) {
+                    let a = white[i + 3]
+                    // Same coverage everywhere, outside the shape too: alpha never depends on colour.
+                    alphaOff = max(alphaOff, abs(a - black[i + 3]))
+                    if a > 1e-3 {
+                        darkest = min(darkest, white[i...(i + 2)].min()!)
+                        brightest = max(brightest, white[i...(i + 2)].max()!)
+                        fringe = max(fringe, black[i])
+                    }
+                    if a > 0.99 {
+                        opaque += 1
+                        dullest = min(dullest, white[i...(i + 2)].min()!)
+                    }
+                }
+                #expect(alphaOff < 1e-4, "\(filter) \(sample): alpha differs by \(alphaOff)")
+                #expect(darkest > 0.9, "\(filter) \(sample): dark fringe \(darkest)")
+                #expect(brightest < 1 + 1e-3, "\(filter) \(sample): over-bright \(brightest)")
+                #expect(fringe < 0.1, "\(filter) \(sample): black fringe \(fringe)")
+                // Fully covered pixels are opaque, pure white.
+                #expect(dullest > 0.99, "\(filter) \(sample): opaque pixel not white \(dullest)")
+                #expect(opaque > 100, "\(filter) \(sample): no opaque white coverage: \(opaque)")
+            }
+        }
+    }
+
     /// Image Size of a layer that fills the canvas: its edges stay opaque and keep their colour,
     /// up or down, at every depth; a layer away from the edges keeps its soft border.
     @Test func canvasEdgesRepeatInsteadOfFading() {
