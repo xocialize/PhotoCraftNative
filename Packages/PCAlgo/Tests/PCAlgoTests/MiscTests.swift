@@ -141,9 +141,8 @@ import PCFoundation
         return SIMD4(0.38, 0.28, 0.16, 1)
     }
 
-    @Test func haloCoversErodeAndBlur() {
-        #expect(RedEye.haloRadius() == 5)
-        #expect(RedEye.searchRadius(50) == 64 && RedEye.searchRadius(0) == 8 && RedEye.searchRadius(101) == RedEye.searchRadius(100))
+    @Test func haloAndSearchRadius() {
+        #expect(RedEye.haloRadius() == 1 && RedEye.searchRadius == 64)
         #expect(RedEye.unclampedWindowSide(50).map { $0 < RedEye.maxWindow } == true)
         #expect(RedEye.unclampedWindowSide(10_000) == nil && RedEye.unclampedWindowSide(.nan) == nil)
     }
@@ -155,8 +154,8 @@ import PCFoundation
         let n = RedEye.apply(&px, width: w, height: w, click: (16, 16), origin: (0, 0), pupilSize: 50, darken: 100)
         #expect(n > 0)
         let after = px[11 * w + 16]
-        #expect(abs(after.x - after.y) < 0.08 && abs(after.x - after.z) < 0.08)
-        #expect(abs(after.x - 0.1 * 0.55) < 0.08)
+        #expect(abs(after.x - after.y) < 1e-5 && abs(after.x - after.z) < 1e-5, "neutral grey: \(after)")
+        #expect(after.x < 0.2126 * 0.95 + 0.7874 * 0.10, "darker than the pupil's own grey: \(after)")
         #expect(px[2 * w + 2] == irisBefore)
         let c = px[16 * w + 16]
         #expect(c.x >= 0.9 && c.y >= 0.9 && c.z >= 0.9)
@@ -165,6 +164,53 @@ import PCFoundation
     @Test func grayPixelsAreNotRedEye() {
         var px = [SIMD4<Float>](repeating: SIMD4(0.4, 0.4, 0.4, 1), count: 256)
         #expect(RedEye.apply(&px, width: 16, height: 16, click: (8, 8), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
+    }
+
+    /// The engine's read rect (search plus halo) gives what the whole image does.
+    @Test func theReadRectWithItsHaloMatchesTheWholeImage() {
+        let w = 256, click: (Int32, Int32) = (128, 128)
+        let ext = Int(RedEye.searchRadius) + Int(RedEye.haloRadius()), x0 = 128 - ext, bw = 2 * ext + 1
+        // A red pupil nearly as wide as the search box, and a red region wider than it, which is no pupil.
+        for (r, found) in [(60, true), (90, false)] as [(Float, Bool)] {
+            let src = (0..<w * w).map { disc($0 % w, $0 / w, 128, 128, r) ? SIMD4<Float>(0.95, 0.10, 0.10, 1) : SIMD4(0.38, 0.28, 0.16, 1) }
+            var reference = src
+            #expect((RedEye.apply(&reference, width: w, height: w, click: click, origin: (0, 0), pupilSize: 50, darken: 50) > 0) == found)
+            var buf = (0..<bw * bw).map { src[(x0 + $0 / bw) * w + x0 + $0 % bw] }
+            RedEye.apply(&buf, width: bw, height: bw, click: click, origin: (Int32(x0), Int32(x0)), pupilSize: 50, darken: 50)
+            var windowed = src
+            for i in buf.indices { windowed[(x0 + i / bw) * w + x0 + i % bw] = buf[i] }
+            let err = zip(reference, windowed).reduce(Float(0)) { m, p in max(m, abs(p.0.x - p.1.x), abs(p.0.y - p.1.y), abs(p.0.z - p.1.z)) }
+            #expect(err < 1e-4, "radius \(r): max err \(err)")
+            #expect(found || reference == src)
+        }
+    }
+
+    @Test func aClickOnATransparentPixelChangesNothing() {
+        let w = 32
+        let src = (0..<w * w).map { disc($0 % w, $0 / w, 16, 16, 6) ? SIMD4<Float>(0.95, 0.10, 0.10, 1) : .zero }
+        var px = src
+        #expect(RedEye.apply(&px, width: w, height: w, click: (2, 2), origin: (0, 0), pupilSize: 50, darken: 50) == 0 && px == src)
+        #expect(RedEye.apply(&px, width: w, height: w, click: (16, 16), origin: (0, 0), pupilSize: 50, darken: 50) > 0, "a click on the pupil still corrects it")
+        // Darken 0 changes no pixel.
+        px = src
+        #expect(RedEye.apply(&px, width: w, height: w, click: (16, 16), origin: (0, 0), pupilSize: 50, darken: 0) == 0 && px == src)
+    }
+
+    /// Erased pixels still hold red under zero alpha and run out to the edge of a window clipped to a
+    /// small canvas. Only visible pixels are candidates.
+    @Test func transparentRedAroundAPupilDoesNotJoinIt() {
+        let w = 40, erased = SIMD4<Float>(0.95, 0.10, 0.10, 0)
+        var px = (0..<w * w).map { disc($0 % w, $0 / w, 20, 20, 6) ? SIMD4<Float>(0.95, 0.10, 0.10, 1) : erased }
+        #expect(RedEye.apply(&px, width: w, height: w, click: (20, 20), origin: (0, 0), pupilSize: 50, darken: 50) > 0)
+        let p = px[20 * w + 20]
+        #expect(abs(p.x - p.y) < 1e-5 && p.w == 1, "pupil \(p)")
+        #expect(px[0] == erased && px[20 * w + 30] == erased)
+    }
+
+    @Test func emptyOrMismatchedBufferChangesNothing() {
+        var none: [SIMD4<Float>] = [], tiny = [SIMD4<Float>](repeating: SIMD4(0.95, 0.1, 0.1, 1), count: 4)
+        #expect(RedEye.apply(&none, width: 0, height: 0, click: (0, 0), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
+        #expect(RedEye.apply(&tiny, width: 8, height: 8, click: (1, 1), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
     }
 }
 

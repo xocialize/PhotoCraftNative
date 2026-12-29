@@ -1,4 +1,4 @@
-// Port of photocraft-engine (crates/engine/src/redeye_cmds.rs `mod tests`) and photocraft-algo (crates/algo/src/redeye.rs `mod tests`), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
+// Port of photocraft-engine -paint (crates/engine-paint/src/cmd/redeye_cmds.rs `mod tests`, redeye_neutral_result_tests.rs), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 
 import Foundation
 import PCDocument
@@ -8,8 +8,6 @@ import PCPaint
 import Testing
 
 @Suite struct RedEyeTests {
-    typealias K = RedEyeCommands.Kernel
-
     func session(_ w: Int, _ h: Int, _ depth: Int, _ mode: String) throws -> Session {
         let s = Session()
         try s.execute("file.new", ["width": .int(w), "height": .int(h), "depth": .int(depth), "mode": .string(mode)])
@@ -156,102 +154,172 @@ import Testing
         #expect(s.active!.doc.pixelFormat.mode == .grayscale)
         #expect(throws: EngineError.self) { try s.execute("paint.redEye", ["x": 12, "y": 12]) }
     }
+}
 
-    // MARK: Kernel (photocraft-algo redeye.rs)
+/// photocraft #12567: a click turns the pupil dark and neutral, darkest in the middle, on the issue's
+/// test document, at 8, 16 and 32 bit and in Lab (read back in RGB).
+@Suite struct RedEyeResultTests {
+    /// Eye A row y = 200 at Pupil 50 / Darken 50 in the reference (`x`, R, G, B).
+    static let row5050: [(Int32, SIMD3<Int>)] = [
+        (182, [70, 64, 64]), (186, [55, 49, 49]), (190, [37, 34, 35]), (194, [25, 24, 24]), (198, [20, 20, 20]),
+        (202, [22, 21, 21]), (206, [30, 29, 29]), (210, [45, 42, 42]), (214, [64, 54, 54]),
+    ]
 
-    func sample(_ w: Int, _ h: Int, _ f: (Int, Int) -> SIMD4<Float>) -> [SIMD4<Float>] {
-        var px = [SIMD4<Float>](repeating: .zero, count: w * h)
-        for y in 0..<h { for x in 0..<w { px[y * w + x] = f(x, y) } }
-        return px
-    }
+    /// Every mode and depth the reference gives the same values in.
+    static let cases: [(ColorMode, SampleType)] = [(.rgb, .u8), (.rgb, .u16), (.rgb, .f32), (.lab, .u8), (.lab, .u16)]
 
-    func disc(_ x: Int, _ y: Int, _ cx: Float, _ cy: Float, _ r: Float) -> Bool { hypot(Float(x) - cx, Float(y) - cy) <= r }
+    static func inDisc(_ x: Int32, _ y: Int32, _ cx: Float, _ cy: Float, _ r: Float) -> Bool { hypotf(Float(x) + 0.5 - cx, Float(y) + 0.5 - cy) <= r }
 
-    func portraitPixel(_ x: Int, _ y: Int) -> SIMD4<Float> {
-        // Brown that fails R > G+0.15 so the iris is never in the red-eye mask.
-        if disc(x, y, 16, 16, 1.2) { return SIMD4(1, 1, 1, 1) }
-        if disc(x, y, 16, 16, 10) { return SIMD4(0.95, 0.10, 0.10, 1) }
-        return SIMD4(0.38, 0.28, 0.16, 1)
-    }
-
-    @Test func haloCoversErodeAndBlurReach() {
-        #expect(K.haloRadius() == 1 + Int32((K.sigma * 3).rounded(.up)) + 1)
-        #expect(K.haloRadius() == 5)
-        #expect(K.searchRadius(50) == 64)
-        #expect(K.searchRadius(0) == 8)
-        #expect(K.searchRadius(101) == K.searchRadius(100))
-        #expect(K.unclampedWindowSide(50).map { $0 < K.maxWindow } == true)
-        #expect(K.unclampedWindowSide(10_000) == nil)
-        #expect(K.unclampedWindowSide(.nan) == nil)
-    }
-
-    @Test func redDiscIsNeutralizedAndIrisIsLeftAlone() {
-        let w = 32
-        var px = sample(w, w, portraitPixel)
-        let irisBefore = px[2 * w + 2]
-        let n = K.apply(&px, w, w, click: (16, 16), origin: (0, 0), pupilSize: 50, darken: 100)
-        #expect(n > 0)
-        // 5 px from the centre: in the red ring, outside the catchlight, inside the eroded mask.
-        let after = px[11 * w + 16]
-        let neut: Float = (0.10 + 0.10) / 2
-        #expect(abs(after.x - after.y) < 0.08 && abs(after.x - after.z) < 0.08, "red no longer dominates: \(after)")
-        #expect(abs(after.x - neut * 0.55) < 0.08, "R ≈ (G+B)/2 then darkened: \(after)")
-        #expect(K.luma(after) < K.luma(SIMD4(0.95, 0.10, 0.10, 1)) - 0.05, "pupil darkened")
-        let irisAfter = px[2 * w + 2]
-        for c in 0..<4 { #expect(abs(irisAfter[c] - irisBefore[c]) < 1e-5) }
-        let catchlight = px[16 * w + 16]
-        #expect(catchlight.x >= 0.9 && catchlight.y >= 0.9 && catchlight.z >= 0.9)
-    }
-
-    @Test func grayPixelsAreNotTreatedAsRedEye() {
-        let w = 16
-        var px = sample(w, w) { _, _ in SIMD4(0.4, 0.4, 0.4, 1) }
-        #expect(K.apply(&px, w, w, click: (8, 8), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
-        #expect(px[8 * w + 8] == SIMD4(0.4, 0.4, 0.4, 1))
-    }
-
-    func applyTiled(_ src: [SIMD4<Float>], _ w: Int, _ h: Int, _ click: (Int32, Int32), _ tile: Int, _ halo: Int) -> [SIMD4<Float>] {
-        var out = src
-        var y0 = 0
-        while y0 < h {
-            var x0 = 0
-            while x0 < w {
-                let (x1, y1) = (min(x0 + tile, w), min(y0 + tile, h))
-                let (rx0, ry0) = (max(x0 - halo, 0), max(y0 - halo, 0))
-                let (rx1, ry1) = (min(x1 + halo, w), min(y1 + halo, h))
-                let (bw, bh) = (rx1 - rx0, ry1 - ry0)
-                var buf = [SIMD4<Float>](repeating: .zero, count: bw * bh)
-                for yy in 0..<bh { for xx in 0..<bw { buf[yy * bw + xx] = src[(ry0 + yy) * w + rx0 + xx] } }
-                _ = K.apply(&buf, bw, bh, click: click, origin: (Int32(rx0), Int32(ry0)), pupilSize: 50, darken: 50)
-                for yy in y0..<y1 { for xx in x0..<x1 { out[yy * w + xx] = buf[(yy - ry0) * bw + (xx - rx0)] } }
-                x0 += tile
+    /// A `w` × `h` document whose only layer shows `px` (8-bit RGB) over `area`, `fill` elsewhere.
+    static func session(_ w: Int, _ h: Int, _ mode: ColorMode, _ depth: SampleType, fill: SIMD3<Float>, _ area: PixelRect = .empty,
+                        _ px: (Int32, Int32) -> SIMD3<Float> = { _, _ in .zero }) throws -> Session {
+        let f = fill / 255
+        var doc = Document.withBackground(name: "t", size: PixelSize(width: w, height: h), mode: mode, depth: depth, fill: .rgb(f.x, f.y, f.z))
+        let id = try #require(doc.layers.first?.id)
+        if !area.isEmpty {
+            doc.withRaster(of: id) { surf in
+                let fmt = surf.format
+                var data: [Float] = []
+                for y in area.y0..<area.y1 { for x in area.x0..<area.x1 { data += fromRGBA(fmt, SIMD4(px(x, y) / 255, 1)) } }
+                surf.writeRegion(area, data)
             }
-            y0 += tile
         }
-        return out
+        let s = Session()
+        _ = s.addDocument(doc)
+        return s
     }
 
-    @Test func tileSeamMatchesAnUntiledReference() {
-        let w = 128
-        // A red half-plane ending on the 64 px tile boundary: the mask edge is where a short halo fails.
-        let src = sample(w, w) { x, _ in x < 64 ? SIMD4(0.95, 0.10, 0.10, 1) : SIMD4(0.38, 0.28, 0.16, 1) }
-        var reference = src
-        _ = K.apply(&reference, w, w, click: (60, 64), origin: (0, 0), pupilSize: 50, darken: 50)
-        func maxErr(_ a: [SIMD4<Float>], _ b: [SIMD4<Float>]) -> Float {
-            zip(a, b).reduce(0) { m, p in max(m, abs(p.0.x - p.1.x), abs(p.0.y - p.1.y), abs(p.0.z - p.1.z)) }
+    /// An eye centred on `c`: white r = 40, `pupil` r = 18, on skin 200, 150, 120, and a 4 × 4
+    /// highlight up and right of the centre.
+    static func eye(_ c: Int32, _ pupil: SIMD3<Float>) -> (Int32, Int32) -> SIMD3<Float> {
+        { x, y in
+            if (c + 4..<c + 8).contains(x) && (c - 8..<c - 4).contains(y) { return SIMD3(255, 255, 255) }
+            return inDisc(x, y, Float(c), Float(c), 18) ? pupil : inDisc(x, y, Float(c), Float(c), 40) ? SIMD3(255, 255, 255) : skin
         }
-        let tiled = applyTiled(src, w, w, (60, 64), 64, Int(K.haloRadius()))
-        let err = maxErr(reference, tiled)
-        #expect(err < 1e-4, "tiled vs reference max err \(err)")
-        // Reach is erode (1) + ceil(σ×3) (3). A 1 px halo cannot cover that; the documented halo can.
-        let short = applyTiled(src, w, w, (60, 64), 64, 1)
-        #expect(maxErr(reference, short) > err + 1e-4)
     }
 
-    @Test func emptyOrMismatchedBufferChangesNothing() {
-        var px: [SIMD4<Float>] = []
-        #expect(K.apply(&px, 0, 0, click: (0, 0), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
-        var tiny = [SIMD4<Float>](repeating: SIMD4(0.95, 0.1, 0.1, 1), count: 4)
-        #expect(K.apply(&tiny, 8, 8, click: (1, 1), origin: (0, 0), pupilSize: 50, darken: 50) == 0)
+    static let skin = SIMD3<Float>(200, 150, 120), red = SIMD3<Float>(210, 40, 40)
+
+    /// The issue's 800 × 600 document with Eye A at (200, 200).
+    static func eyeA(_ mode: ColorMode, _ depth: SampleType, pupil: SIMD3<Float> = red) throws -> Session {
+        try session(800, 600, mode, depth, fill: skin, PixelRect(x: 160, y: 160, width: 80, height: 80), eye(200, pupil))
+    }
+
+    /// Layer pixels read back as 8-bit RGB.
+    static func rgb8(_ s: Session, _ r: PixelRect) throws -> [SIMD3<Int>] {
+        let d = try #require(s.active)
+        let surf = try #require(d.activeLayer.flatMap { d.doc.layer($0) }?.surface)
+        return surf.readRGBA(r).map { p in SIMD3((0..<3).map { Int((min(max(p[$0], 0), 1) * 255).rounded()) }) }
+    }
+
+    static func rgb8(_ s: Session, _ x: Int32, _ y: Int32) throws -> SIMD3<Int> {
+        try #require(rgb8(s, PixelRect(x0: x, y0: y, x1: x + 1, y1: y + 1)).first)
+    }
+
+    static let area = PixelRect(x: 160, y: 160, width: 80, height: 80)
+
+    static func near(_ a: SIMD3<Int>, _ b: SIMD3<Int>, _ tol: Int) -> Bool { (0..<3).allSatisfy { abs(a[$0] - b[$0]) <= tol } }
+    static func neutral(_ p: SIMD3<Int>) -> Bool { abs(p.x - p.y) <= 10 && abs(p.x - p.z) <= 10 }
+
+    @Test(arguments: cases) func eyeATurnsDarkAndNeutral(_ mode: ColorMode, _ depth: SampleType) throws {
+        let s = try Self.eyeA(mode, depth)
+        let before = try Self.rgb8(s, Self.area)
+        let r = try s.execute("paint.redEye", ["x": 200, "y": 200, "pupilSize": 50, "darken": 50])
+        #expect((r["pixels"]?.intValue ?? 0) > 900, "\(r)")
+        for (x, want) in Self.row5050 {
+            let got = try Self.rgb8(s, x, 200)
+            #expect(Self.near(got, want, 15), "x \(x) \(got) vs reference \(want)")
+        }
+        let centre = try Self.rgb8(s, 199, 200)
+        #expect(centre.max() <= 30, "centre \(centre)")
+        let changed = zip(before, try Self.rgb8(s, Self.area)).filter { !Self.near($0, $1, 1) }
+        #expect(changed.allSatisfy { Self.neutral($0.1) }, "a changed pixel is not neutral")
+        #expect(!changed.contains { $0.0.min() >= 240 }, "the white sclera or the highlight changed")
+        #expect(!changed.contains { Self.near($0.0, [200, 150, 120], 2) }, "the skin changed")
+        // A second click moves nothing by more than 5.
+        let once = try Self.rgb8(s, Self.area)
+        _ = try? s.execute("paint.redEye", ["x": 200, "y": 200])
+        #expect(zip(once, try Self.rgb8(s, Self.area)).allSatisfy { Self.near($0, $1, 5) }, "second click")
+    }
+
+    @Test func anOrangePupilTurnsNeutralGrey() throws {
+        for (mode, depth) in Self.cases {
+            let s = try Self.eyeA(mode, depth, pupil: SIMD3(230, 120, 60))
+            try s.execute("paint.redEye", ["x": 200, "y": 200])
+            let c = try Self.rgb8(s, 200, 200)
+            #expect(Self.neutral(c) && Self.near(c, [70, 69, 69], 15), "\(mode) \(depth): centre \(c)")
+        }
+    }
+
+    @Test func pupilSizeAndDarkenChangeTheWholePupilAndKeepTheReferenceOrder() throws {
+        func centre(_ pupil: Int, _ darken: Int) throws -> Int {
+            let s = try Self.eyeA(.rgb, .u8)
+            try s.execute("paint.redEye", ["x": 200, "y": 200, "pupilSize": .int(pupil), "darken": .int(darken)])
+            let px = try Self.rgb8(s, Self.area)
+            let tinted = px.indices.filter { i in Self.inDisc(Int32(160 + i % 80), Int32(160 + i / 80), 200, 200, 17) && !Self.neutral(px[i]) }
+            #expect(tinted.isEmpty, "\(pupil)/\(darken): \(tinted.count) pupil pixels keep their red")
+            return px[40 * 80 + 39].x
+        }
+        let p1 = try centre(1, 50), p50 = try centre(50, 50), p100 = try centre(100, 50)
+        #expect(p100 < p50 && p50 < p1, "Pupil 1 → \(p1), 50 → \(p50), 100 → \(p100)")
+        let d1 = try centre(50, 1), d100 = try centre(50, 100)
+        #expect(abs(d1 - 68) <= 15 && d100 <= 15, "Darken 1 centre \(d1), 100 centre \(d100)")
+    }
+
+    /// The search reaches ⅛ of the document's shorter side whatever the Pupil Size (photocraft #12568):
+    /// from beside the eye (30 px from the pupil's centre) in a document of 800 × 600.
+    @Test func aClickBesideTheEyeFindsThePupilAtEveryPupilSize() throws {
+        for pupil in [1, 50, 100] {
+            let s = try Self.eyeA(.rgb, .u8)
+            try s.execute("paint.redEye", ["x": 230, "y": 200, "pupilSize": .int(pupil)])
+            let c = try Self.rgb8(s, 199, 200)
+            #expect(Self.neutral(c) && c.x < 100, "Pupil \(pupil): \(c)")
+        }
+    }
+
+    /// The read window is clipped to the 64 × 64 canvas, so the click is a miss, not a pupil.
+    @Test func aClickOnSkinFillingASmallCanvasLeavesItAlone() throws {
+        let s = try Self.session(64, 64, .rgb, .u8, fill: Self.skin)
+        #expect(throws: EngineError.other(RedEyeCommands.miss)) { try s.execute("paint.redEye", ["x": 32, "y": 32]) }
+        #expect(try Self.rgb8(s, PixelRect(x: 0, y: 0, width: 64, height: 64)).allSatisfy { $0 == [200, 150, 120] })
+    }
+
+    /// Plain skin only loses some of its colour around the click, fading out to the search's edge; it
+    /// used to turn grey.
+    @Test func aClickOnPlainSkinOnlySoftensIt() throws {
+        let s = try Self.session(800, 600, .rgb, .u8, fill: Self.skin)
+        try s.execute("paint.redEye", ["x": 400, "y": 300])
+        let row = try Self.rgb8(s, PixelRect(x: 300, y: 300, width: 200, height: 1))
+        #expect(Self.near(row[100], [170, 159, 152], 3), "the click \(row[100])")
+        #expect(row[24] == [200, 150, 120] && row[176] == [200, 150, 120], "past the search")
+        #expect((1..<200).allSatisfy { Self.near(row[$0], row[$0 - 1], 6) }, "no step")
+    }
+
+    /// Darken 0 changes nothing, and neither does a click on a clear pixel beside a pupil.
+    @Test func darkenZeroAndAClickOnNothingChangeNothing() throws {
+        let s = try Self.eyeA(.rgb, .u8)
+        #expect(throws: EngineError.other(RedEyeCommands.miss)) { try s.execute("paint.redEye", ["x": 200, "y": 200, "darken": 0]) }
+        for depth in [SampleType.u8, .u16, .f32] {
+            // Pixels erased to zero alpha keep their red and reach the edge of the canvas. They are not
+            // visible, so they do not join the pupil's region, and the opaque pupil is corrected.
+            var doc = Document(name: "t", size: PixelSize(width: 64, height: 64), mode: .rgb, depth: depth)
+            var l = Layer.raster("Eye", format: doc.pixelFormat)
+            let b = doc.bounds
+            l.withRaster { surf in
+                var data: [Float] = []
+                for y in b.y0..<b.y1 { for x in b.x0..<b.x1 { data += [0.95, 0.10, 0.10, hypotf(Float(x - 32), Float(y - 32)) <= 8 ? 1 : 0] } }
+                surf.writeRegion(b, data)
+            }
+            doc.layers = [l]
+            let s = Session()
+            _ = s.addDocument(doc)
+            #expect(throws: EngineError.other(RedEyeCommands.miss), "\(depth): a clear pixel") { try s.execute("paint.redEye", ["x": 41, "y": 32]) }
+            let r = try s.execute("paint.redEye", ["x": 32, "y": 32])
+            #expect((r["pixels"]?.intValue ?? 0) > 0, "\(depth): \(r)")
+            let p = try Self.rgb8(s, 32, 32)
+            #expect(Self.neutral(p) && p.x < 120, "\(depth): pupil \(p)")
+            let edge = try #require(s.active?.doc.layers.first?.surface).rgba(x: 0, y: 0)
+            #expect(edge.w == 0 && edge.x > 0.9, "\(depth): erased pixel \(edge)")
+        }
     }
 }
