@@ -480,6 +480,15 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
     active layer whatever `"layer"` named; it reads `"layer"`, else the active layer.
   - Tests: `MaskAndClipTests`. Tests that deselected after Reveal Selection no longer do (`select.deselect` needs a
     selection); `LitmusTests` lost that step.
+* **Copies, groups and clipping** (photocraft #11915, #14713, #32898, #9684). Duplicating several layers puts the copies
+  together above the topmost original; a copy inside a clip group releases the layers above it. Group Layers takes along
+  what is clipped to a base it takes, and releases a clipped layer that goes in without its base. A pasted layer joins
+  the clip group it lands in. Tests: `ClipGroupCopyTests`.
+* **Retouching strokes vary** (photocraft #23964, #23527). A `retouch.*` stroke's jitter is seeded from its first point, or
+  from `"seed"`, so a script that needs one result passes the seed. A point's seventh value is its time in ms, which paces
+  Smudge with Spacing off.
+* **`path.deleteAnchor` fits the join** (photocraft #33144): the neighbours' facing handles are fitted to the two segments
+  the new one replaces. Setting a path without the anchor (`path.set`) doesn't.
 * **Deep nesting.** Debug builds recurse through `Equatable` on 100 nested groups (photocraft's cap);
   the tests that build them run on an 8 MB thread. Release frames are far smaller.
 

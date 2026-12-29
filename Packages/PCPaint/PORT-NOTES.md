@@ -182,6 +182,12 @@ Lower-level entry points:
   result, so a GPU version needs one dispatch per dab.
 - **The Healing Brush needs a solver.** It takes the seamless-clone solve as a closure, because
   photocraft-algo's `poisson::seamless_clone` belongs to PCAlgo.
+- **Healing at edges** (photocraft #33229, #33232). The solve covers only pixels on the canvas that have a source
+  (`Retouch.clipCoverage`); the others stay as they are.
+- **Dab spacing follows the tip as drawn** (photocraft #17310–17312): its short axis, and its size after Size Fade.
+  A fade that reaches zero ends the stroke.
+- **`sinCos` in `Numerics.swift` stays out of line.** Both renderers must round a dab's angle alike, and the compiler
+  merges some `sinf`/`cosf` pairs into a `sincosf` that rounds differently.
 - **Clone sources.** Clone Source W/H/rotation is supported via `CloneMapping.transformMatrix`; the
   multi-slot Clone Source panel state is engine/tool state.
 - **Staging copies.** The GPU composite stages pre-stroke tiles through CPU `memcpy`. A

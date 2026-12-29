@@ -175,6 +175,9 @@ equals media-bridge's ImageBridge raw decode exactly (mean |Δ| 0/255).
   disables subpixel positioning; Strong adds a 1 % stroke; Smooth/Crisp differ only in subpixel
   quantisation (CoreText has no Photoshop-equivalent hinting modes). Optical kerning falls back to
   metrics. Text warp is not ported (PCRender/PCAlgo can bend `TextEngine.outlines`).
+  U+0003 (Photoshop's Shift+Return) breaks the line inside its paragraph; it stays in the text and is laid out as
+  U+2028, never drawn. A justified line widens its word spaces only: `CTLineCreateJustifiedLine` spreads the letters
+  too and leaves lines with tabs alone, so it is used only for Justify All's last line without a space.
 * **Vector (CoreGraphics).** Input is PCDocument's model: `VectorPath.cgPath`, `LiveShape.path`,
   `StrokeStyle(ShapeStroke)`, `VectorRasterizer.coverage(of: VectorMask, rect:)`,
   `rasterize(ShapeLayer, format:, clip:)` / `renderCache(&shape, …)` with solid and gradient paints
