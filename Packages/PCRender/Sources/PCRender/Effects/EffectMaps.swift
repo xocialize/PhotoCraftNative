@@ -15,18 +15,27 @@ let piF: Float = 3.14159265358979323846
 @inline(__always) func radians(_ deg: Float) -> Float { deg * (piF / 180) }
 
 public enum EffectMath {
-    /// Maximum distance (px) an effect is rendered from the layer's shape.
+    /// Maximum distance (px) an effect map reaches from the layer's shape. Drop shadows cast further have maps of
+    /// their own where they land (`isDistant`).
     public static let maxReach: Float = 512
 
     /// Height below which an outer bevel pixel counts as off the bevel.
     public static let bevelHeightEps: Float = 1e-5
 
-    /// Pixels an effect stack can reach beyond the layer's shape.
-    public static func margin(_ fx: Effects) -> Int32 {
+    /// Pixels the effect maps of a stack reach beyond the layer's shape (`effects::margin`): at most `maxReach`,
+    /// and so not where a distant drop shadow lands (`outputBounds`).
+    public static func margin(_ fx: Effects) -> Int32 { margin(fx) { _, _ in false } }
+
+    /// `margin` of the maps laid over the layer itself, without the distant drop shadows' (`local_margin`).
+    public static func localMargin(_ fx: Effects) -> Int32 { margin(fx) { _, s in isDistant(s) } }
+
+    /// `margin` without the drop shadows `skip` picks by their place among the enabled effects.
+    static func margin(_ fx: Effects, skip: (Int, Shadow) -> Bool) -> Int32 {
         var m: Float = 0
-        for e in fx.items where e.isEnabled {
+        for (i, e) in fx.items.lazy.filter(\.isEnabled).enumerated() {
             let r: Float
             switch e {
+            case .dropShadow(let s) where skip(i, s): r = 0
             case .dropShadow(let s), .innerShadow(let s): r = s.distance + s.size
             case .outerGlow(let g), .innerGlow(let g): r = g.size
             case .stroke(let s): r = s.size
@@ -37,6 +46,79 @@ public enum EffectMath {
             if r.isFinite { m = max(m, r) }
         }
         return Int32(min(max(m, 0), maxReach).rounded(.up)) + 2
+    }
+
+    // MARK: Distant drop shadows (photocraft #23928)
+
+    /// A drop shadow cast further than a map reaches (`distant_drop_shadow`): its map lies where it lands and is read
+    /// from the layer that far back, with nothing built between. A distance past Int32 can't be placed, and is drawn
+    /// as far as the layer's own maps go.
+    public static func isDistant(_ s: Shadow) -> Bool {
+        let d = abs(s.distance)
+        return d > maxReach && d < Float(Int32.max)
+    }
+
+    /// Pixels a distant shadow's spread and blur take around it (`drop_shadow_halo`).
+    static func shadowHalo(_ s: Shadow) -> Int32 { Int32(filtered(s).size.rounded(.up)) + 2 }
+
+    /// `s` with the size and spread its map is built with (`bounded_distant_shadow`): the size as far as a map reaches.
+    static func filtered(_ s: Shadow) -> Shadow {
+        var out = s
+        out.size = s.size.isNaN ? 0 : min(max(s.size, 0), maxReach)
+        out.spread = s.spread.isNaN ? 0 : min(max(s.spread, 0), 1)
+        return out
+    }
+
+    /// Where a distant shadow lies from its layer, in whole pixels (`DropShadowOffset`).
+    struct ShadowOffset: Sendable, Hashable {
+        let dx: Int32, dy: Int32
+
+        /// nil: an angle that is no number places it nowhere.
+        init?(_ s: Shadow, _ light: GlobalLight) {
+            let angle = s.useGlobalLight ? light.angle : s.angle
+            guard angle.isFinite, s.distance.isFinite else { return nil }
+            let (x, y) = offset(angle, s.distance)
+            dx = Int32(clamping: Int64(x)); dy = Int32(clamping: Int64(y))
+        }
+
+        /// What of the layer casts the shadow at `r`.
+        func source(_ r: PixelRect) -> PixelRect {
+            r.offsetBy(dx: Int32(clamping: -Int64(dx)), dy: Int32(clamping: -Int64(dy)))
+        }
+
+        /// Where the shadow of `r` lands.
+        func destination(_ r: PixelRect) -> PixelRect { r.offsetBy(dx: dx, dy: dy) }
+
+        /// The pixels the shadow `s` of `source` can cover, nothing between the two.
+        func footprint(_ s: Shadow, _ source: PixelRect) -> PixelRect {
+            let placed = destination(source)
+            if source.isEmpty || placed.isEmpty { return .empty }
+            // Every pixel of it has a source pixel in Int32.
+            let addressable = destination(PixelRect(x0: .min, y0: .min, x1: .max, y1: .max))
+            return placed.outset(by: shadowHalo(s)).intersect(addressable)
+        }
+    }
+
+    /// How far a stack can draw from its layer, whatever the light (`bounds_margin`): for finding what is near
+    /// enough to matter, never the size of a map.
+    public static func boundsMargin(_ fx: Effects) -> Int32 {
+        fx.items.reduce(margin(fx)) { reach, e in
+            guard case .dropShadow(let s) = e, e.isEnabled, isDistant(s) else { return reach }
+            return max(reach, distantReach(s))
+        }
+    }
+
+    private static func distantReach(_ s: Shadow) -> Int32 { Int32(clamping: Int64(abs(s.distance).rounded(.up)) + Int64(shadowHalo(s))) }
+
+    /// Where a stack over a layer covering `source` can draw (`output_bounds`): around the layer, and where its distant
+    /// shadows land. Without the document's `light`, a shadow that follows it can land on any side.
+    public static func outputBounds(_ fx: Effects, _ source: PixelRect, light: GlobalLight? = nil) -> PixelRect {
+        if source.isEmpty || !fx.hasVisibleEffects { return source }
+        return fx.items.reduce(source.outset(by: localMargin(fx))) { bounds, e in
+            guard case .dropShadow(let s) = e, e.isEnabled, isDistant(s) else { return bounds }
+            if s.useGlobalLight && light == nil { return bounds.union(source.outset(by: distantReach(s))) }
+            return ShadowOffset(s, light ?? GlobalLight()).map { bounds.union($0.footprint(s, source)) } ?? bounds
+        }
     }
 
     /// Whether every enabled effect's maps are local (`maps_are_local`).
@@ -73,10 +155,11 @@ public enum EffectMath {
         }
     }
 
-    /// Offset of an effect lit from `angle` at `distance`, whole pixels.
+    /// Offset of an effect lit from `angle` at `distance`, whole pixels: within Int32, and 0 where it is no number.
     public static func offset(_ angle: Float, _ distance: Float) -> (Float, Float) {
+        func whole(_ v: Float) -> Float { v.isNaN ? 0 : min(max(v.rounded(), -0x7fff_ff80), 0x7fff_ff80) }
         let a = radians(angle)
-        return ((-cosf(a) * distance).rounded(), (sinf(a) * distance).rounded())
+        return (whole(-cosf(a) * distance), whole(sinf(a) * distance))
     }
 
     /// Spread / choke of a soft effect: (dilation radius, blur width). The blur takes what the
@@ -594,7 +677,10 @@ public final class FxMaps: @unchecked Sendable {
         return frames.first { $0.0 == key }?.1
     }
 
-    func cropVec(_ v: [Float], to: PixelRect, fill: Float) -> [Float] {
+    func cropVec(_ v: [Float], to: PixelRect, fill: Float) -> [Float] { Self.cropVec(v, over: rect, to: to, fill: fill) }
+
+    /// The part `to` of `v`, which covers `rect`; `fill` outside it.
+    static func cropVec(_ v: [Float], over rect: PixelRect, to: PixelRect, fill: Float) -> [Float] {
         let (w, h) = (to.width, to.height)
         var out = [Float](repeating: fill, count: w * h)
         let inter = rect.intersect(to)
@@ -612,9 +698,10 @@ public final class FxMaps: @unchecked Sendable {
         FxMap(w: to.width, h: to.height, v: cropVec(m.v, to: to, fill: fill))
     }
 
-    /// Builds every effect map of `effects` from the shape `shape` (row-major over `rect`).
+    /// Builds every effect map of `effects` from the shape `shape` (row-major over `rect`), but for those of `distant`
+    /// (their places among the enabled effects): shadows with maps of their own (`DistantShadow`).
     public static func build(effects: Effects, shape: [Float], rect: PixelRect, light: GlobalLight,
-                             vectorShape: Bool, outline: Bool, texture: EffectMath.TextureContext) -> FxMaps {
+                             vectorShape: Bool, outline: Bool, texture: EffectMath.TextureContext, distant: [Int] = []) -> FxMaps {
         let s = FxMap(w: rect.width, h: rect.height, v: shape)
         let items = effects.items.filter(\.isEnabled)
         var bevelPaint = [EffectMath.BevelPaint](repeating: .inner, count: items.count)
@@ -622,6 +709,7 @@ public final class FxMaps: @unchecked Sendable {
         var per: [[FxMap]] = []
         for (i, e) in items.enumerated() {
             switch e {
+            case .dropShadow where distant.contains(i): per.append([])
             case .dropShadow(let sh): per.append([EffectMath.shadowMap(s, sh, light, inner: false, origin: origin)])
             case .innerShadow(let sh): per.append([EffectMath.shadowMap(s, sh, light, inner: true, origin: origin)])
             case .outerGlow(let g): per.append([EffectMath.glowMap(s, g, inner: false, origin: origin)])
@@ -652,5 +740,29 @@ public final class FxMaps: @unchecked Sendable {
         }
         return FxMaps(rect: rect, shape: s, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout, doutExact: doutExact,
                       vdoutExact: vdoutExact, outline: outline, frames: frames)
+    }
+}
+
+/// The map of one distant drop shadow, over the pixels it covers of what a render draws (photocraft
+/// `with_distant_shadows`). It is that render's own: kept with the layer's maps it would push them out of the cache.
+struct DistantShadowMap: Sendable {
+    let rect: PixelRect
+    let v: [Float]
+
+    /// `shape`: the layer's shape over `rect`, already moved to where the shadow lands. Filtered there in place.
+    init(_ s: Shadow, shape: [Float], rect: PixelRect) {
+        self.rect = rect
+        v = EffectMath.shadowMap(FxMap(w: rect.width, h: rect.height, v: shape), s.inPlace, GlobalLight(), inner: false, origin: (rect.x0, rect.y0)).v
+    }
+
+    var bytes: Int { v.count * 4 }
+}
+
+extension Shadow {
+    /// The shadow without its offset.
+    var inPlace: Shadow {
+        var s = self
+        s.distance = 0; s.angle = 0; s.useGlobalLight = false
+        return s
     }
 }

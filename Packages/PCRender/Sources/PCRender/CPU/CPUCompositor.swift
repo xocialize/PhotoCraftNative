@@ -23,6 +23,8 @@ public final class CPUCompositor: @unchecked Sendable {
 
     struct FxKey: Hashable {
         let layer: UInt64, shapeVersion: UInt64, effects: Effects, region: PixelRect, light: GlobalLight
+        /// The shadows left out of the maps (`EffectsSpec.distant`).
+        var distant: [Int] = []
         let vectorShape: Bool, outline: Bool
     }
 
@@ -129,6 +131,8 @@ public final class CPUCompositor: @unchecked Sendable {
     /// per op index.
     struct Prepared: @unchecked Sendable {
         var maps: [Int: FxMaps] = [:]
+        /// The distant drop shadows' own maps, by op and by effect.
+        var distant: [Int: [Int: DistantShadowMap]] = [:]
         var masks: [MaskSpec: CombinedMask] = [:]
         var adjustments: [Int: PreparedAdjustment] = [:]
         /// A backdrop filter's backdrop (when the op pushes it) and result, over the render region.
@@ -150,6 +154,10 @@ public final class CPUCompositor: @unchecked Sendable {
                 p.backdrops[i] = try backdrop(b, ctx: ctx, region: region, source: source)
             case .effect(let spec, _):
                 p.maps[i] = try effectMaps(spec, ctx: ctx, source: source)
+                for (d, s) in spec.visibleDistant {
+                    guard let shape = source.leaf(d.shape) else { throw PlanError.missingLeaf(d.shape) }
+                    p.distant[i, default: [:]][d.item] = DistantShadowMap(s, shape: LeafReader.values(shape, d.region), rect: d.region)
+                }
                 try needMask(spec.vectorStrokeMask)
             case .drawTiles(let d): try needMask(d.mask)
             case .fill(let f): try needMask(f.mask)
@@ -215,7 +223,7 @@ public final class CPUCompositor: @unchecked Sendable {
     func effectMaps(_ spec: EffectsSpec, ctx: RenderContext, source: any RenderSource) throws -> FxMaps {
         guard let shapeVersion = source.leafVersion(spec.shape) else { throw PlanError.missingLeaf(spec.shape) }
         let key = FxKey(layer: spec.layerID, shapeVersion: shapeVersion, effects: spec.effects, region: spec.region,
-                        light: ctx.globalLight, vectorShape: spec.vectorShape, outline: spec.outline)
+                        light: ctx.globalLight, distant: spec.distantItems, vectorShape: spec.vectorShape, outline: spec.outline)
         lock.lock()
         if let hit = fxCache[key] { fxCache[key] = (hit.maps, touch()); lock.unlock(); return hit.maps }
         lock.unlock()
@@ -223,7 +231,8 @@ public final class CPUCompositor: @unchecked Sendable {
         let shape = spec.region.isEmpty ? [] : LeafReader.values(shapeLeaf, spec.region)
         let tex = EffectMath.TextureContext(rect: spec.region, anchor: spec.anchor) { id, name in source.pattern(id: id, name: name) }
         let maps = FxMaps.build(effects: spec.effects, shape: shape, rect: spec.region, light: ctx.globalLight,
-                                vectorShape: spec.vectorShape, outline: spec.outline, texture: tex)
+                                vectorShape: spec.vectorShape, outline: spec.outline, texture: tex, distant: spec.distantItems)
+        if spec.windowed { return maps }
         lock.lock()
         fxCache[key] = (maps, touch())
         evict()
@@ -395,13 +404,13 @@ public final class CPUCompositor: @unchecked Sendable {
                     let base = stack[top]
                     var opaque = base
                     for i in opaque.px.indices { opaque.px[i].w = 1 }
-                    EffectsCPU.composite(spec, content: content, backdrop: &opaque, maps: maps, vectorStroke: vs, patterns: patterns, space: space)
+                    EffectsCPU.composite(spec, content: content, backdrop: &opaque, maps: maps, distant: prepared.distant[index] ?? [:], vectorStroke: vs, patterns: patterns, space: space)
                     for i in stack[top].px.indices where base.px[i].w > 0 {
                         let o = opaque.px[i]
                         stack[top].px[i] = SIMD4(o.x, o.y, o.z, base.px[i].w)
                     }
                 } else {
-                    EffectsCPU.composite(spec, content: content, backdrop: &stack[top], maps: maps, vectorStroke: vs, patterns: patterns, space: space)
+                    EffectsCPU.composite(spec, content: content, backdrop: &stack[top], maps: maps, distant: prepared.distant[index] ?? [:], vectorStroke: vs, patterns: patterns, space: space)
                 }
             case .saveFloor:
                 floors.append(stack[stack.count - 1])

@@ -103,8 +103,8 @@ public final class DocumentLeafCache: @unchecked Sendable {
         return s
     }
 
-    /// A stroked shape's (fill, stroke) over `canvas` (`shape_split::split`).
-    func split(_ l: Layer, _ sh: ShapeLayer, canvas: PixelRect, depth: SampleType, _ r: any LayerRasterizer) -> (fill: Surface, stroke: Surface)? {
+    /// A stroked shape's (fill, stroke) over `canvas` (`shape_split::split`). `keep`: for the next plan too.
+    func split(_ l: Layer, _ sh: ShapeLayer, canvas: PixelRect, depth: SampleType, _ r: any LayerRasterizer, keep: Bool = true) -> (fill: Surface, stroke: Surface)? {
         let key = SplitKey(layer: l.id, canvas: canvas, depth: depth)
         lock.lock()
         if let e = splits[key], e.shape == sh { lock.unlock(); return e.parts }
@@ -118,6 +118,7 @@ public final class DocumentLeafCache: @unchecked Sendable {
             if let cache = sh.cache { ShapeSplit.fitStroke(fill: f, stroke: &s, cache: cache, canvas: canvas) }
             parts = (f, s)
         }
+        if !keep { return parts }
         lock.lock()
         splits[key] = (sh, parts)
         lock.unlock()
@@ -169,7 +170,27 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
     /// it itself instead of building it with the recipe (MetalEffects.swift).
     struct AlphaProgram: Sendable {
         let ops: [DrawOp]
+        let place: ShapePlacement
+    }
+
+    /// Where an effect shape lies: over the layer it is the shape of or, for a distant shadow, where that lands.
+    struct ShapePlacement: Sendable {
+        /// The document pixels the leaf covers.
         let region: PixelRect
+        var shadow: Shadow?
+        var light = GlobalLight()
+
+        /// The leaf's pixels at a level (the region of the level EffectsSpec).
+        func leaf(_ level: Int) -> PixelRect {
+            shadow == nil ? LevelOfDetail.region(region, level: level) : LevelOfDetail.shadowRegion(region, level: level)
+        }
+
+        /// The layer's pixels the leaf's pixels `r` are read from, both at `level`.
+        func source(_ r: PixelRect, level: Int) -> PixelRect {
+            guard var s = shadow else { return r }
+            s.distance *= 1 / Float(1 << level)
+            return EffectMath.ShadowOffset(s, light)?.source(r) ?? .empty
+        }
     }
 
     final class Derived: @unchecked Sendable {
@@ -177,12 +198,14 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
         let recipe: Recipe
         let levelRecipe: LevelRecipe?
         let program: AlphaProgram?
+        /// Of the part this plan asks for: not in the leaf cache, where no other plan would find it.
+        let window: Bool
         let lock = NSLock()
         var value: RenderLeaf?
         let levelLock = NSLock()
         var levels: [Int: RenderLeaf] = [:]
-        init(version: UInt64, recipe: @escaping Recipe, levelRecipe: LevelRecipe?, program: AlphaProgram?) {
-            self.version = version; self.recipe = recipe; self.levelRecipe = levelRecipe; self.program = program
+        init(version: UInt64, recipe: @escaping Recipe, levelRecipe: LevelRecipe?, program: AlphaProgram?, window: Bool) {
+            self.version = version; self.recipe = recipe; self.levelRecipe = levelRecipe; self.program = program; self.window = window
         }
     }
 
@@ -206,10 +229,10 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
     func register(_ id: LeafID, _ leaf: RenderLeaf) { direct[id] = leaf }
 
     /// Registers a derived leaf; `level` builds it at a level of detail (without one, a level reduces
-    /// the full-resolution leaf).
-    func register(_ id: LeafID, version: UInt64, level: LevelRecipe? = nil, program: AlphaProgram? = nil, _ recipe: @escaping Recipe) {
+    /// the full-resolution leaf). `window`: a leaf of the part this plan asks for, which the leaf cache doesn't keep.
+    func register(_ id: LeafID, version: UInt64, level: LevelRecipe? = nil, program: AlphaProgram? = nil, window: Bool = false, _ recipe: @escaping Recipe) {
         if let d = derived[id], d.version == version { return }
-        derived[id] = Derived(version: version, recipe: recipe, levelRecipe: level, program: program)
+        derived[id] = Derived(version: version, recipe: recipe, levelRecipe: level, program: program, window: window)
     }
 
     func isRegistered(_ id: LeafID) -> Bool { direct[id] != nil || derived[id] != nil }
@@ -222,11 +245,11 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
         d.lock.lock(); defer { d.lock.unlock() }
         if let v = d.value { return v }
         let key = DocumentLeafCache.LeafKey(id: id, version: d.version)
-        if let hit = cache.leaf(key) { d.value = hit; return hit }
+        if !d.window, let hit = cache.leaf(key) { d.value = hit; return hit }
         guard var made = try? d.recipe(self) else { return nil }
         // The plan-time version identifies the pixels (GPU residency keys images by it).
         if case let .image(img, outside, _) = made { made = .image(img, outside: outside, version: d.version) }
-        cache.store(key, made)
+        if !d.window { cache.store(key, made) }
         d.value = made
         return made
     }
@@ -249,7 +272,7 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
         if let v = d.levels[slot] { return v }
         let version = LevelOfDetail.version(d.version, level, sampled: sampled)
         let key = DocumentLeafCache.LeafKey(id: id, version: version)
-        if let hit = cache.leaf(key) { d.levels[slot] = hit; return hit }
+        if !d.window, let hit = cache.leaf(key) { d.levels[slot] = hit; return hit }
         var made: RenderLeaf
         if let lr = d.levelRecipe {
             guard let m = try? lr(self, level, sampled) else { return nil }
@@ -259,7 +282,7 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
             made = LevelOfDetail.reduce(full, level: level, sampled: sampled)
         }
         if case let .image(img, outside, _) = made { made = .image(img, outside: outside, version: version) }
-        cache.store(key, made)
+        if !d.window { cache.store(key, made) }
         d.levels[slot] = made
         return made
     }
@@ -294,11 +317,10 @@ public final class DocumentRenderSource: RenderSource, @unchecked Sendable {
         return b.px.map(\.w)
     }
 
-    /// `alpha(of:over:)` at a level of detail: the program at the level over the level pixels
-    /// covering `rect` (`LevelOfDetail.region`), from the leaves at that level.
-    func alpha(of ops: [DrawOp], over rect: PixelRect, level: Int, sampled: Bool = false) throws -> [Float] {
-        if level <= 0 { return try alpha(of: ops, over: rect) }
-        let r = LevelOfDetail.region(rect, level: level)
+    /// `alpha(of:over:)` at a level of detail: the program at the level over the level pixels `r`,
+    /// from the leaves at that level.
+    func alpha(of ops: [DrawOp], over r: PixelRect, level: Int, sampled: Bool = false) throws -> [Float] {
+        if level <= 0 { return try alpha(of: ops, over: r) }
         if r.isEmpty { return [] }
         let b = try subRenderer.render(RenderPlan(context: context, ops: ops).atLevel(level), region: r,
                                        source: LevelSource(self, level: level, sampled: sampled))
@@ -468,21 +490,23 @@ enum DerivedLeaves {
 
 /// Sources whose effect shapes the GPU can render itself: the alpha of a plan over a region.
 protocol AlphaProgramSource {
-    /// The plan, region and leaf source whose composite's alpha is leaf `id`; nil when `id` isn't one.
-    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, source: any RenderSource)?
+    /// The plan and leaf source whose composite's alpha is leaf `id`, over `region`, whose pixels `r` are the composite's
+    /// `reads(r)`; nil when `id` isn't one.
+    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, reads: (PixelRect) -> PixelRect, source: any RenderSource)?
 }
 
 extension DocumentRenderSource: AlphaProgramSource {
-    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, source: any RenderSource)? {
+    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, reads: (PixelRect) -> PixelRect, source: any RenderSource)? {
         guard let p = derived[id]?.program else { return nil }
-        return (RenderPlan(context: context, ops: p.ops), p.region, self)
+        return (RenderPlan(context: context, ops: p.ops), p.place.region, { p.place.source($0, level: 0) }, self)
     }
 }
 
 extension LevelSource: AlphaProgramSource {
     /// The program at the level, over the level pixels covering its region (the level recipe's).
-    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, source: any RenderSource)? {
+    func alphaProgram(_ id: LeafID) -> (plan: RenderPlan, region: PixelRect, reads: (PixelRect) -> PixelRect, source: any RenderSource)? {
         guard let d = base as? DocumentRenderSource, let p = d.derived[id]?.program else { return nil }
-        return (RenderPlan(context: d.context, ops: p.ops).atLevel(level), LevelOfDetail.region(p.region, level: level), self)
+        let l = level
+        return (RenderPlan(context: d.context, ops: p.ops).atLevel(l), p.place.leaf(l), { p.place.source($0, level: l) }, self)
     }
 }

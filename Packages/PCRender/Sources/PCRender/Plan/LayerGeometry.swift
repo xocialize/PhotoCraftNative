@@ -162,8 +162,29 @@ public enum LayerGeometry {
     /// `effects::has_effects`.
     public static func hasEffects(_ l: Layer) -> Bool { l.effects.hasVisibleEffects }
 
-    /// `effects::margin`.
+    /// `effects::margin`: how far a layer's effect maps reach, which isn't where a distant drop shadow lands (`outputBounds`).
     public static func margin(_ l: Layer) -> Int32 { EffectMath.margin(l.effects) }
+
+    /// `effects::local_margin`: how far the maps laid over the layer itself reach.
+    static func localMargin(_ l: Layer) -> Int32 { EffectMath.localMargin(l.effects) }
+
+    /// `effects::bounds_margin`: how far a layer's effects can draw from it, on any side.
+    public static func boundsMargin(_ l: Layer) -> Int32 { hasEffects(l) ? EffectMath.boundsMargin(l.effects) : 0 }
+
+    /// `effects::output_bounds`: where a layer's effects can draw what covers `source` of it. Without the document's
+    /// `light`, a distant shadow that follows it can land on any side.
+    public static func outputBounds(_ l: Layer, _ source: PixelRect, light: GlobalLight? = nil) -> PixelRect {
+        EffectMath.outputBounds(l.effects, source, light: light)
+    }
+
+    /// `effects::distant_shadow_in_children`: a layer in the group casts a distant drop shadow, so the group's pixels lie
+    /// in places far apart.
+    static func distantShadowInside(_ l: Layer) -> Bool {
+        (l.children ?? []).contains { c in
+            c.visible && (hasEffects(c) && c.effects.items.contains { if case .dropShadow(let s) = $0 { s.common.enabled && EffectMath.isDistant(s) } else { false } }
+                || distantShadowInside(c))
+        }
+    }
 
     /// `advanced::shapeless`: Transparency Shapes Layer off on a layer with a knockout or effects.
     public static func shapeless(_ l: Layer) -> Bool {
@@ -251,11 +272,10 @@ public enum LayerGeometry {
     }
 
     /// `effect_source_bounds`: where a layer's effects take their shape from.
-    public static func effectSourceBounds(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect {
+    public static func effectSourceBounds(_ l: Layer, canvas: PixelRect, light: GlobalLight? = nil, pixels: Pixels = storedPixels) -> PixelRect {
         if case .group(let g) = l.content, g.artboard == nil, !shapeless(l) {
             return g.children.filter(\.visible).reduce(PixelRect.empty) { acc, c in
-                let m = hasEffects(c) ? margin(c) : 0
-                return acc.union(effectSourceBounds(c, canvas: canvas, pixels: pixels).inflated(m))
+                acc.union(outputBounds(c, effectSourceBounds(c, canvas: canvas, light: light, pixels: pixels), light: light))
             }.inflated(filterReach(g.children))
         }
         return layerBounds(l, canvas: canvas, pixels: pixels)
@@ -308,11 +328,11 @@ public enum LayerGeometry {
     }
 
     /// `empty_in`: the layer has nothing to contribute in `rect`.
-    public static func emptyIn(_ l: Layer, _ rect: PixelRect, pixels: Pixels = storedPixels) -> Bool {
+    public static func emptyIn(_ l: Layer, _ rect: PixelRect, light: GlobalLight? = nil, pixels: Pixels = storedPixels) -> Bool {
         if hasEffects(l) {
             let huge = PixelRect(x0: Int32.min / 4, y0: Int32.min / 4, x1: Int32.max / 4, y1: Int32.max / 4)
-            let b = shapelessStrokeBounds(l, pixels: pixels) ?? effectSourceBounds(l, canvas: huge, pixels: pixels)
-            return transparentOutside(l, pixels: pixels) && b.inflated(margin(l)).intersect(rect).isEmpty
+            let b = shapelessStrokeBounds(l, pixels: pixels) ?? effectSourceBounds(l, canvas: huge, light: light, pixels: pixels)
+            return transparentOutside(l, pixels: pixels) && !drawsIn(l, b, rect, light)
         }
         switch l.content {
         case .raster, .text, .shape, .smart:
@@ -322,24 +342,38 @@ public enum LayerGeometry {
         }
     }
 
-    /// `composite_bounds`: where the layer (and its effects) can be non-transparent; nil = anywhere.
-    public static func compositeBounds(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect? {
-        compositeBounds(l, canvas: canvas, crop: true, pixels: pixels)
+    /// Whether the effects of `l` over pixels covering `source` draw in `rect`: around the layer, or where a distant shadow
+    /// lands, not between (`outputBounds` spans both).
+    private static func drawsIn(_ l: Layer, _ source: PixelRect, _ rect: PixelRect, _ light: GlobalLight?) -> Bool {
+        if !source.inflated(EffectMath.localMargin(l.effects)).intersect(rect).isEmpty { return true }
+        return l.effects.items.contains { e in
+            guard case .dropShadow(let s) = e, e.isEnabled, EffectMath.isDistant(s) else { return false }
+            guard let light else { return !outputBounds(l, source).intersect(rect).isEmpty }
+            return !(EffectMath.ShadowOffset(s, light)?.footprint(s, source) ?? .empty).intersect(rect).isEmpty
+        }
+    }
+
+    /// `composite_bounds`: where the layer (and its effects) can be non-transparent; nil = anywhere. `light`: the
+    /// document's (`outputBounds`).
+    public static func compositeBounds(_ l: Layer, canvas: PixelRect, light: GlobalLight? = nil, pixels: Pixels = storedPixels) -> PixelRect? {
+        compositeBounds(l, canvas: canvas, crop: true, light: light, pixels: pixels)
     }
 
     /// `composite_bounds_uncropped`: `compositeBounds` with the pixels outside the canvas (what a merge keeps). The
     /// canvas is still the extent of canvas-sized layers.
-    public static func compositeBoundsUncropped(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect? {
-        compositeBounds(l, canvas: canvas, crop: false, pixels: pixels)
+    public static func compositeBoundsUncropped(_ l: Layer, canvas: PixelRect, light: GlobalLight? = nil, pixels: Pixels = storedPixels) -> PixelRect? {
+        compositeBounds(l, canvas: canvas, crop: false, light: light, pixels: pixels)
     }
 
-    private static func compositeBounds(_ l: Layer, canvas: PixelRect, crop: Bool, pixels: Pixels) -> PixelRect? {
+    private static func compositeBounds(_ l: Layer, canvas: PixelRect, crop: Bool, light: GlobalLight?, pixels: Pixels) -> PixelRect? {
         if !transparentOutside(l, pixels: pixels) { return nil }
         var own = PixelRect.empty
         switch l.content {
         case .group(let g) where g.artboard == nil:
+            // Children off the canvas still cast the group's effects onto it, from as far as those reach.
+            let near = crop ? canvas.outset(by: boundsMargin(l)) : canvas
             for c in g.children where c.visible {
-                guard let b = compositeBounds(c, canvas: canvas, crop: crop, pixels: pixels) else { return nil }
+                guard let b = compositeBounds(c, canvas: near, crop: crop, light: light, pixels: pixels) else { return nil }
                 own = own.union(b)
             }
             own = own.inflated(filterReach(g.children))
@@ -347,12 +381,12 @@ public enum LayerGeometry {
         default: own = layerBounds(l, canvas: canvas, pixels: pixels)
         }
         if own.isEmpty { return .empty }
-        let all = own.inflated(hasEffects(l) ? margin(l) : 0)
+        let all = outputBounds(l, own, light: light)
         return crop ? all.intersect(canvas) : all
     }
 
     /// `change_bounds`: pixels showing / hiding / restyling the layer can change; nil = anywhere.
-    public static func changeBounds(_ l: Layer, canvas: PixelRect, pixels: Pixels = storedPixels) -> PixelRect? {
+    public static func changeBounds(_ l: Layer, canvas: PixelRect, light: GlobalLight? = nil, pixels: Pixels = storedPixels) -> PixelRect? {
         func reachesBelow(_ l: Layer) -> Bool {
             switch l.content {
             case .adjustment: return !l.clipped
@@ -362,7 +396,7 @@ public enum LayerGeometry {
         }
         if case .adjustment = l.content { return nil }
         if reachesBelow(l) { return nil }
-        return compositeBounds(l, canvas: canvas, pixels: pixels)
+        return compositeBounds(l, canvas: canvas, light: light, pixels: pixels)
     }
 
     /// `fill_frame`: the frame a fill layer's gradient / linked pattern is laid out in.

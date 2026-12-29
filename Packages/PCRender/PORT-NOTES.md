@@ -756,6 +756,10 @@ document region at 2^-level from reduced sources, in level pixels
   gradient strokes, laid out in the shape's bounds, keep the whole region. Before this, a canvas
   drawing a 30000² document's 12800 × 8320 view at full resolution tile by tile built 1.4 GB maps of a
   whole layer for every tile and evicted them again: 84 s to compose; 1.08 s after.
+* **Distant drop shadows** (photocraft #23928). A drop shadow cast further than `EffectMath.maxReach` has
+  a map of its own on both backends (`EffectsSpec.distant`): the part of the shadow a render draws and
+  its blur, read from the layer that far back, so neither the distance nor the layer's size grows it.
+  `EffectMath.margin` stays the size of the layer's own maps; where effects draw is `outputBounds`.
 * **Residency bookkeeping.** An entry records the frame a cell last bound it (`shown`: what a view
   shows); an effect shape's nested render marks gather only the pages it made, and the end-of-frame
   eviction may take what the finished render used but no view shows. A level page keeps its source

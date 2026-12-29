@@ -170,6 +170,9 @@ final class PlanEmitter {
     /// The area the ops being emitted will run over (the region, or an effect region for nested
     /// plans): `empty_in` pruning is decided against it.
     var rect: PixelRect
+    /// The ops being emitted draw what casts a distant shadow, which can lie anywhere off the canvas: effects and vector
+    /// masks in them are built for `rect` alone.
+    var shadowSource = false
     /// The filter layer being baked (`FilterBake`): reaching it, the emitter keeps its backdrop's
     /// program in `bake`.
     var bakeTarget: LayerId?
@@ -298,27 +301,38 @@ final class PlanEmitter {
     }
 
     func vectorLeaf(_ l: Layer, _ vm: VectorMask) -> LeafID {
-        let id = leafID(l, .vectorMask)
-        let area = canvas.union(region)
+        let usual = canvas.union(region)
+        let window = shadowSource && usual.intersect(rect) != rect
+        let area = window ? rect : usual
         var fp = Fingerprint()
         fp.mix(hashable: vm)
         fp.mix(area)
+        let id = window ? LeafID(layer: fp.value, role: .window) : leafID(l, .vectorMask)
         source.register(id, version: fp.value, level: { src, l, _ in
             var scaled = vm
             scaled.path = vm.path.atLevel(l)
             return DerivedLeaves.vectorMask(scaled, area: LevelOfDetail.region(area, level: l), rasterizer: src.rasterizer)
-        }) { src in DerivedLeaves.vectorMask(vm, area: area, rasterizer: src.rasterizer) }
+        }, window: window) { src in DerivedLeaves.vectorMask(vm, area: area, rasterizer: src.rasterizer) }
         return id
     }
 
     /// A stroked shape's (fill, vector stroke, masks) leaves (`split_parts`).
     func splitParts(_ l: Layer) -> (fill: LeafID, stroke: LeafID, mask: MaskSpec?)? {
         guard case .shape(let sh) = l.content, sh.stroke != nil else { return nil }
-        guard let parts = cache.split(l, sh, canvas: effectArea, depth: depth, rasterizer) else {
+        // What casts a distant shadow can lie off the area: that part alone.
+        let part = shadowSource ? LayerGeometry.layerBounds(l, canvas: canvas, pixels: pixels).intersect(rect) : .empty
+        let window = effectArea.intersect(part) != part
+        guard let parts = cache.split(l, sh, canvas: window ? part : effectArea, depth: depth, rasterizer, keep: !window) else {
             source.recordMiss(RasterMiss(layer: l.id, kind: .shapeSplit))
             return nil
         }
-        let f = surfaceLeaf(leafID(l, .shapeFill), parts.fill), s = surfaceLeaf(leafID(l, .shapeStroke), parts.stroke)
+        func leaf(_ role: LeafRole) -> LeafID {
+            if !window { return leafID(l, role) }
+            var fp = Fingerprint()
+            fp.mix(identity(l)); fp.mix(part); fp.mix(UInt64(role.rawValue))
+            return LeafID(layer: fp.value, role: .window)
+        }
+        let f = surfaceLeaf(leaf(.shapeFill), parts.fill), s = surfaceLeaf(leaf(.shapeStroke), parts.stroke)
         return (f, s, maskSpec(l))
     }
 
@@ -460,11 +474,13 @@ final class PlanEmitter {
     static let maxFxBuildBytes: UInt64 = 4 << 30
     /// Region-sized maps a layer's enabled effects build, an upper bound in the shape of
     /// photocraft's `effects::map_count`: one per shadow, glow and satin, two for a bevel, up to
-    /// five for strokes (the stroke, its two outside forms and a vector outline for each).
+    /// five for strokes (the stroke, its two outside forms and a vector outline for each). A distant
+    /// shadow's map isn't of the region.
     static func fxMapCount(_ l: Layer) -> Int {
         var n = 0, stroke = false
         for e in l.effects.items where e.isEnabled {
             switch e {
+            case .dropShadow(let s) where EffectMath.isDistant(s): break
             case .dropShadow, .innerShadow, .outerGlow, .innerGlow, .satin: n += 1
             case .bevelEmboss: n += 2
             case .stroke: stroke = true
@@ -480,22 +496,52 @@ final class PlanEmitter {
     func effectsOverBuildCap(_ l: Layer) -> Bool {
         guard LayerGeometry.hasEffects(l) else { return false }
         let src = LayerGeometry.effectsSource(l)
-        return Self.overBuildCap(src, effectRegion(src))
+        return Self.overBuildCap(src, effectRegion(src).region, distant: distantWindows(src).map(\.region))
     }
 
-    /// The pixels the effects of `src` (an `effects_source` layer) are built for. Past the canvas only while that stays
-    /// under the build cap: the effects on the canvas come first.
-    func effectRegion(_ src: Layer) -> PixelRect {
-        let m = LayerGeometry.margin(src)
-        let whole = LayerGeometry.effectSourceBounds(src, canvas: canvas, pixels: pixels).inflated(m)
+    /// The pixels the effects of `src` (an `effects_source` layer) are built for, but for its distant shadows. Past the
+    /// canvas only while that stays under the build cap: the effects on the canvas come first.
+    ///
+    /// `windowed`: only as far as this render sees, where the layer's pixels can lie far apart (what casts a distant
+    /// shadow; a group with one inside, merged with what lies off the canvas).
+    func effectRegion(_ src: Layer) -> (region: PixelRect, windowed: Bool) {
+        let m = LayerGeometry.localMargin(src)
+        let whole = LayerGeometry.effectSourceBounds(src, canvas: canvas, light: doc.globalLight, pixels: pixels).inflated(m)
+        if shadowSource || effectArea != canvas && LayerGeometry.distantShadowInside(src) {
+            if EffectMath.mapsAreLocal(src.effects) { return (whole.intersect(rect.outset(by: 2 * m)), true) }
+            if shadowSource && !Self.overBuildCap(src, whole) { return (whole, true) }
+        }
         let wide = whole.intersect(effectArea.inflated(m))
-        return effectArea == canvas || !Self.overBuildCap(src, wide) ? wide : whole.intersect(canvas.inflated(m))
+        return (effectArea == canvas || !Self.overBuildCap(src, wide) ? wide : whole.intersect(canvas.inflated(m)), shadowSource)
     }
 
-    static func overBuildCap(_ src: Layer, _ region: PixelRect) -> Bool {
-        let (px, o1) = UInt64(max(region.width, 0)).multipliedReportingOverflow(by: UInt64(max(region.height, 0)))
-        let (bytes, o2) = px.multipliedReportingOverflow(by: UInt64(fxMapCount(src) + 1) * 4)
-        return o1 || o2 || bytes > maxFxBuildBytes
+    /// Where the distant drop shadows of `src` lie in `rect` (their places among the enabled effects, their maps' pixels):
+    /// each map covers the part of the shadow being drawn and what blurs into it, wherever the layer is (photocraft #23928
+    /// `with_distant_shadows`).
+    func distantWindows(_ src: Layer) -> [(item: Int, shadow: Shadow, region: PixelRect)] {
+        let items = src.effects.items.filter(\.isEnabled)
+        guard items.contains(where: { if case .dropShadow(let s) = $0 { EffectMath.isDistant(s) } else { false } }) else { return [] }
+        let from = LayerGeometry.effectSourceBounds(src, canvas: canvas, light: doc.globalLight, pixels: pixels)
+        return items.enumerated().compactMap { i, e in
+            guard case .dropShadow(let s) = e, EffectMath.isDistant(s) else { return nil }
+            let whole = EffectMath.ShadowOffset(s, doc.globalLight)?.footprint(s, from) ?? .empty
+            return (i, s, whole.intersect(rect).inflated(EffectMath.shadowHalo(s)).intersect(whole))
+        }
+    }
+
+    static func overBuildCap(_ src: Layer, _ region: PixelRect, distant: [PixelRect] = []) -> Bool {
+        func area(_ r: PixelRect) -> UInt64? {
+            let (px, o) = UInt64(max(r.width, 0)).multipliedReportingOverflow(by: UInt64(max(r.height, 0)))
+            return o || px > maxFxBuildBytes ? nil : px
+        }
+        guard let own = area(region) else { return true }
+        var maps = own * UInt64(fxMapCount(src) + 1)
+        for d in distant {
+            // The shape and the shadow.
+            guard let px = area(d) else { return true }
+            maps += px * 2
+        }
+        return maps * 4 > maxFxBuildBytes
     }
 
     func withoutEffectsOverCap(_ l: Layer) -> Layer {
@@ -614,7 +660,7 @@ final class PlanEmitter {
 
     /// `composite_layer_plain`.
     func plain(_ l: Layer, _ clipped: ArraySlice<Layer>, scope: PlanScope) {
-        if (clipped.isEmpty || LayerGeometry.shapelessStrokeBounds(l, pixels: pixels) == nil) && LayerGeometry.emptyIn(l, rect, pixels: pixels) {
+        if (clipped.isEmpty || LayerGeometry.shapelessStrokeBounds(l, pixels: pixels) == nil) && LayerGeometry.emptyIn(l, rect, light: doc.globalLight, pixels: pixels) {
             return
         }
         let opacity = l.opacity * l.fillOpacity
@@ -702,28 +748,44 @@ final class PlanEmitter {
 
     /// The EffectsSpec of `src` (an `effects_source` layer).
     func effectsSpec(_ src: Layer, split: (fill: LeafID, stroke: LeafID, mask: MaskSpec?)?) -> EffectsSpec {
-        let region = effectRegion(src)
+        let (region, windowed) = effectRegion(src)
         let bounds = LayerGeometry.paintBounds(src) ?? LayerGeometry.layerBounds(src, canvas: canvas, pixels: pixels)
         var isShape = false
         if case .shape = src.content { isShape = true }
-        return EffectsSpec(layerID: src.id.rawValue, effects: NativeConvert.effects(src.effects, native), shape: effectShape(src, region: region),
-                           region: region, bounds: bounds,
-                           blend: blendMode(src), opacity: src.opacity, fillOpacity: src.fillOpacity,
-                           textGamma: LayerGeometry.textGamma(src, gamma: textGamma),
-                           vectorShape: isShape, outline: LayerGeometry.effectOutline(src) != nil,
-                           shapeless: !src.advanced.transparencyShapes, blendInterior: src.advanced.blendInterior,
-                           vectorStroke: split?.stroke, vectorStrokeMask: split?.mask,
-                           clip: LayerGeometry.transparentOutside(src, pixels: pixels) ? region : nil)
+        var spec = EffectsSpec(layerID: src.id.rawValue, effects: NativeConvert.effects(src.effects, native),
+                               shape: effectShape(src, at: .init(region: region), window: windowed),
+                               region: region, bounds: bounds,
+                               blend: blendMode(src), opacity: src.opacity, fillOpacity: src.fillOpacity,
+                               textGamma: LayerGeometry.textGamma(src, gamma: textGamma),
+                               vectorShape: isShape, outline: LayerGeometry.effectOutline(src) != nil,
+                               shapeless: !src.advanced.transparencyShapes, blendInterior: src.advanced.blendInterior,
+                               vectorStroke: split?.stroke, vectorStrokeMask: split?.mask,
+                               clip: LayerGeometry.transparentOutside(src, pixels: pixels) ? region : nil)
+        spec.windowed = windowed
+        let distant = distantWindows(src)
+        if distant.isEmpty { return spec }
+        spec.distant = distant.map { d in
+            DistantShadow(item: d.item, region: d.region,
+                          shape: effectShape(src, at: .init(region: d.region, shadow: d.shadow, light: doc.globalLight), window: true))
+        }
+        // The size and spread its map is built with, before a level scales them.
+        for i in spec.effects.items.indices {
+            if case .dropShadow(let s) = spec.effects.items[i], EffectMath.isDistant(s) { spec.effects.items[i] = .dropShadow(EffectMath.filtered(s)) }
+        }
+        return spec
     }
 
-    /// The leaf of `effect_shape(src, region)`, built on first use by nested CPU plans.
-    func effectShape(_ src: Layer, region: PixelRect) -> LeafID {
-        let id = leafID(src, .effectShape)
+    /// The leaf of `effect_shape(src, region)`, built on first use by nested CPU plans. `window`: for this use alone.
+    func effectShape(_ src: Layer, at place: DocumentRenderSource.ShapePlacement, window: Bool) -> LeafID {
+        let region = place.region
+        let from = place.source(region, level: 0)
         var fp = Fingerprint()
         fp.mix(identity(src))
         fp.mix(region)
         fp.mix(UInt64(mode.rawValue) << 8 | UInt64(depth.bytes))
+        if let s = place.shadow { fp.mix(from); fp.mix(s.distance); fp.mix(s.useGlobalLight ? place.light.angle : s.angle) }
         let version = fp.value
+        let id = window ? LeafID(layer: version, role: .window) : leafID(src, .effectShape)
         if region.isEmpty {
             source.register(id, version: version) { _ in .image(FloatImage(rect: .empty, channels: 1), outside: .zero, version: version) }
             return id
@@ -731,40 +793,59 @@ final class PlanEmitter {
         @Sendable func image(_ v: [Float]) -> RenderLeaf { .image(FloatImage(rect: region, channels: 1, data: v), outside: .zero, version: version) }
         // At a level: over the level pixels covering the region (the region of the level EffectsSpec).
         @Sendable func image(_ v: [Float], level l: Int) -> RenderLeaf {
-            .image(FloatImage(rect: LevelOfDetail.region(region, level: l), channels: 1, data: v), outside: .zero, version: LevelOfDetail.version(version, l))
+            .image(FloatImage(rect: place.leaf(l), channels: 1, data: v), outside: .zero, version: LevelOfDetail.version(version, l))
         }
+        /// The layer's pixels the leaf holds, at a level.
+        @Sendable func reads(_ l: Int) -> PixelRect { place.source(place.leaf(l), level: l) }
         if !src.advanced.transparencyShapes {
-            let prog: [DrawOp] = [.pushMaskShape(maskSpec(src))]
-            source.register(id, version: version, level: { s, l, sampled in image(try s.alpha(of: prog, over: region, level: l, sampled: sampled), level: l) },
-                            program: .init(ops: prog, region: region)) { s in
-                image(try s.alpha(of: prog, over: region))
+            let prog: [DrawOp] = [.pushMaskShape(casting(src, place) { self.maskSpec(src) })]
+            source.register(id, version: version, level: { s, l, sampled in image(try s.alpha(of: prog, over: reads(l), level: l, sampled: sampled), level: l) },
+                            program: .init(ops: prog, place: place), window: window) { s in
+                image(try s.alpha(of: prog, over: from))
             }
             return id
         }
-        let content = subProgram(rect: region) { if !self.renderContent(src) { self.ops.append(.pushTransparent) } }
+        let content = casting(src, place) { self.subProgram(rect: self.shadowSource ? self.rect : region) { if !self.renderContent(src) { self.ops.append(.pushTransparent) } } }
         if let path = LayerGeometry.effectOutline(src) {
             let alphaProg: [DrawOp] = [.drawTiles(DrawTiles(leaf: contentLeaf(src)))]
-            let maskProg: [DrawOp]? = maskSpec(src).map { [.pushMaskShape($0)] }
+            let maskProg: [DrawOp]? = casting(src, place) { self.maskSpec(src) }.map { [.pushMaskShape($0)] }
             source.register(id, version: version, level: { s, l, sampled in
-                let r = LevelOfDetail.region(region, level: l), p = path.atLevel(l)
+                let r = reads(l), p = path.atLevel(l)
                 let cov = s.rasterizer.coverage(of: p, in: r).flatMap { $0.count == r.area ? $0 : nil } ?? PathCoverage.coverage(of: p, in: r)
-                let a = try s.alpha(of: alphaProg, over: region, level: l, sampled: sampled)
-                let mv = try maskProg.map { try s.alpha(of: $0, over: region, level: l, sampled: sampled) }
+                let a = try s.alpha(of: alphaProg, over: r, level: l, sampled: sampled)
+                let mv = try maskProg.map { try s.alpha(of: $0, over: r, level: l, sampled: sampled) }
                 return image(DerivedLeaves.outlineShape(alpha: a, coverage: cov, mask: mv, w: r.width, h: r.height), level: l)
-            }) { s in
-                let cov = s.rasterizer.coverage(of: path, in: region).flatMap { $0.count == region.area ? $0 : nil }
-                    ?? PathCoverage.coverage(of: path, in: region)
-                let a = try s.alpha(of: alphaProg, over: region)
-                let mv = try maskProg.map { try s.alpha(of: $0, over: region) }
-                return image(DerivedLeaves.outlineShape(alpha: a, coverage: cov, mask: mv, w: region.width, h: region.height))
+            }, window: window) { s in
+                let cov = s.rasterizer.coverage(of: path, in: from).flatMap { $0.count == from.area ? $0 : nil }
+                    ?? PathCoverage.coverage(of: path, in: from)
+                let a = try s.alpha(of: alphaProg, over: from)
+                let mv = try maskProg.map { try s.alpha(of: $0, over: from) }
+                return image(DerivedLeaves.outlineShape(alpha: a, coverage: cov, mask: mv, w: from.width, h: from.height))
             }
             return id
         }
-        source.register(id, version: version, level: { s, l, sampled in image(try s.alpha(of: content, over: region, level: l, sampled: sampled), level: l) },
-                        program: .init(ops: content, region: region)) { s in
-            image(try s.alpha(of: content, over: region))
+        source.register(id, version: version, level: { s, l, sampled in image(try s.alpha(of: content, over: reads(l), level: l, sampled: sampled), level: l) },
+                        program: .init(ops: content, place: place), window: window) { s in
+            image(try s.alpha(of: content, over: from))
         }
         return id
+    }
+
+    /// What `body` plans for the shape of `src` at `place`: within a distant shadow's source, over the pixels the shape is
+    /// read from and, for a shadow, what of the layer blurs into them.
+    func casting<T>(_ src: Layer, _ place: DocumentRenderSource.ShapePlacement, _ body: () -> T) -> T {
+        guard shadowSource || place.shadow != nil else { return body() }
+        let (outer, area) = (shadowSource, rect)
+        shadowSource = true
+        rect = place.source(place.region, level: 0)
+        if place.shadow != nil {
+            // Room for a level's pixels, to which the offset and the region are rounded: none is larger than the region a
+            // level is rendered over (`MetalCompositor.render`).
+            let pixel = min(Int64(1) << Int64(LevelOfDetail.maxLevel), Int64(min(region.width, region.height)))
+            rect = rect.outset(by: Int32(clamping: 2 * pixel + Int64(LayerGeometry.filterReach(src.children ?? [], nested: true))))
+        }
+        defer { shadowSource = outer; rect = area }
+        return body()
     }
 
     /// `render_content`: pushes the layer's own pixels with its masks; false for adjustments.

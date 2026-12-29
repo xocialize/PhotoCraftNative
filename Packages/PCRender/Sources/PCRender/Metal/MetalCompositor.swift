@@ -395,6 +395,8 @@ public final class MetalCompositor: @unchecked Sendable {
 
     struct Prepared {
         var maps: [Int: GPUFxMaps] = [:]
+        /// The distant drop shadows' own maps, by op and by effect.
+        var distant: [Int: [Int: GPUFxMaps]] = [:]
         var masks: [MaskSpec: GPUMask] = [:]
         var adjustments: [Int: GPUAdjustment] = [:]
         var backdrops: [Int: GPUBackdrop] = [:]
@@ -448,6 +450,7 @@ public final class MetalCompositor: @unchecked Sendable {
             case .adjust(let a): p.adjustments[i] = GPUAdjustment(a, ctx, kernels: kernels)
             case .effect(let spec, _):
                 p.maps[i] = try gpuMaps(spec, ctx: ctx, source: source, stream: stream, near: region)
+                if !spec.distant.isEmpty { p.distant[i] = try distantMaps(spec, ctx: ctx, source: source, stream: stream, near: region) }
                 try needMask(spec.vectorStrokeMask)
             case .drawTiles(let d): try needMask(d.mask)
             case .fill(let f): try needMask(f.mask)
@@ -793,7 +796,7 @@ struct CellRun {
         case let .effect(spec, atop):
             let content = pop(), backdrop = pop()
             guard let maps = prepared.maps[index] else { stack.append(backdrop); release(content); return }
-            push(try effect(spec, atop: atop, maps: maps, backdrop: backdrop.texture, content: content.texture))
+            push(try effect(spec, atop: atop, maps: maps, distant: prepared.distant[index] ?? [:], backdrop: backdrop.texture, content: content.texture))
             release(content, backdrop)
         case .saveFloor:
             let top = stack[stack.count - 1]

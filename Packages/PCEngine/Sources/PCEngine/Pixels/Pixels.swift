@@ -21,7 +21,7 @@ public enum Pixels {
         let canvas = solo.bounds
         var area = PixelRect.empty
         for l in solo.layers where l.visible {
-            let b = LayerGeometry.compositeBounds(l, canvas: canvas, pixels: { renderer.rasterizer.surfaceFor($0, solo) }) ?? canvas
+            let b = LayerGeometry.compositeBounds(l, canvas: canvas, light: solo.globalLight, pixels: { renderer.rasterizer.surfaceFor($0, solo) }) ?? canvas
             if !b.isEmpty { area = area.isEmpty ? b : area.union(b) }
         }
         area = area.intersect(canvas)
@@ -35,7 +35,7 @@ public enum Pixels {
         let canvas = solo.bounds
         var area = PixelRect.empty
         for l in solo.layers where l.visible {
-            let b = LayerGeometry.compositeBoundsUncropped(l, canvas: canvas, pixels: { renderer.rasterizer.surfaceFor($0, solo) }) ?? canvas
+            let b = LayerGeometry.compositeBoundsUncropped(l, canvas: canvas, light: solo.globalLight, pixels: { renderer.rasterizer.surfaceFor($0, solo) }) ?? canvas
             if !b.isEmpty { area = area.isEmpty ? b : area.union(b) }
         }
         if area.isEmpty { return Surface(format: format) }
@@ -49,7 +49,7 @@ public enum Pixels {
     /// Refuses, before anything is rendered, a merge whose layer would be past `maxLayerBytes`, or whose bands (the
     /// area's full width) would be past the compositor's limit: layers millions of pixels apart (photocraft
     /// `check_render_area`).
-    static func checkRenderArea(_ area: PixelRect, _ format: PixelFormat) throws {
+    static func checkRenderArea(_ area: PixelRect, _ format: PixelFormat, _ what: String = "merging the layers") throws {
         let (w, h) = (UInt64(Int64(area.x1) - Int64(area.x0)), UInt64(Int64(area.y1) - Int64(area.y0)))
         let rows = min(h, UInt64(DocumentCompositor.bandRows(width: Int(w), requested: 0)))
         let perTile = UInt64(tileSize) * UInt64(tileSize) * UInt64(format.bytesPerPixel)
@@ -57,7 +57,7 @@ public enum Pixels {
         let (tiles, o1) = (w / UInt64(tileSize) + 2).multipliedReportingOverflow(by: h / UInt64(tileSize) + 2)
         let (bytes, o2) = tiles.multipliedReportingOverflow(by: perTile)
         if w * rows > DocumentCompositor.maxRenderPixels || o1 || o2 || bytes > maxLayerBytes {
-            throw EngineError.other("merging the layers would render a \(w) × \(h) px area, more than one layer can hold; the document was not changed")
+            throw EngineError.other("\(what) would render a \(w) × \(h) px area, more than one layer can hold; the document was not changed")
         }
     }
 

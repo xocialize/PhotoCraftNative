@@ -173,16 +173,20 @@ extension MetalCompositor {
     /// further than that, so the render's pixels are the same as from maps of the whole layer, and a
     /// view's maps stay bounded by the view, at any level. Gradient strokes lay out in the shape's
     /// bounds and keep the whole region. Maps are cached per region they cover.
-    func gpuMaps(_ spec: EffectsSpec, ctx: RenderContext, source: any RenderSource, stream: PrepareStream, near render: PixelRect? = nil) throws -> GPUFxMaps {
+    ///
+    /// Distant drop shadows have none here (`distantMaps`). `keepShape`: whether the composite reads the shape as well.
+    func gpuMaps(_ spec: EffectsSpec, ctx: RenderContext, source: any RenderSource, stream: PrepareStream, near render: PixelRect? = nil,
+                 keepShape: Bool = true) throws -> GPUFxMaps {
         guard let shapeVersion = source.leafVersion(spec.shape) else { throw MetalCompositorError.gpu(PlanError.missingLeaf(spec.shape).description) }
         var region = spec.region
+        let distant = spec.distantItems
         let gradientStroke = spec.effects.items.contains { e in
             if case .stroke(let st) = e, e.isEnabled, case .gradient = st.paint { return true }
             return false
         }
-        if let render, !gradientStroke { region = region.intersect(render.outset(by: EffectMath.margin(spec.effects))) }
+        if let render, !gradientStroke { region = region.intersect(render.outset(by: EffectMath.margin(spec.effects) { i, _ in distant.contains(i) })) }
         let key = CPUCompositor.FxKey(layer: spec.layerID, shapeVersion: shapeVersion, effects: spec.effects, region: region,
-                                      light: ctx.globalLight, vectorShape: spec.vectorShape, outline: spec.outline)
+                                      light: ctx.globalLight, distant: distant, vectorShape: spec.vectorShape, outline: spec.outline)
         if let hit = fxCache[key] { fxCache[key] = (hit.maps, nextTick()); frameFx.insert(key); return hit.maps }
         // Before the shape is read or rendered for maps that can't be made.
         try requireFits(region.width, region.height, "effect maps")
@@ -197,11 +201,15 @@ extension MetalCompositor {
             // What the shape's plan binds is for building it, not for the next frame (as a mask's gather).
             residency.building += 1
             defer { residency.building -= 1 }
-            _ = try renderLocked(prog.plan, region: region, source: prog.source, out: t, origin: .zero, alphaOnly: true) { _ in }
+            _ = try renderLocked(prog.plan, region: prog.reads(region), source: prog.source, out: t, origin: .zero, alphaOnly: true) { _ in }
             shapeTex = t
         } else {
-            guard let shapeLeaf = source.leaf(spec.shape) else { throw MetalCompositorError.gpu(PlanError.missingLeaf(spec.shape).description) }
-            let v = region.isEmpty ? [] : LeafReader.values(shapeLeaf, region)
+            // Nothing is read of a layer out of the render's sight (one whose distant shadow falls on it).
+            var v: [Float] = []
+            if !region.isEmpty {
+                guard let shapeLeaf = source.leaf(spec.shape) else { throw MetalCompositorError.gpu(PlanError.missingLeaf(spec.shape).description) }
+                v = LeafReader.values(shapeLeaf, region)
+            }
             cpuShape = FxMap(w: region.width, h: region.height, v: v)
             shapeTex = try MapEncoder(c: self, enc: try stream.encoder(), region: region).upload(v)
         }
@@ -223,6 +231,7 @@ extension MetalCompositor {
         } else {
             for (i, e) in items.enumerated() {
                 switch e {
+                case .dropShadow where distant.contains(i): per.append([])
                 case .dropShadow(let sh), .innerShadow(let sh):
                     let inner: Bool
                     if case .innerShadow = e { inner = true } else { inner = false }
@@ -328,12 +337,27 @@ extension MetalCompositor {
                 if !frames.contains(where: { $0.0 == outW.bitPattern }) { frames.append((outW.bitPattern, EffectMath.strokeFrame(shape(), outW, region))) }
             }
         }
-        let maps = GPUFxMaps(region: region, shape: shapeTex, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout,
+        let maps = GPUFxMaps(region: region, shape: keepShape ? shapeTex : per.first?.first ?? shapeTex, per: per, bevelPaint: bevelPaint, din: din, dout: dout, vdout: vdout,
                              doutExact: doutExact, vdoutExact: vdoutExact, outline: spec.outline, frames: frames)
         maps.buildBytes = max(0, mapBytesAllocated - allocatedBefore - maps.heldBytes)
         fxCache[key] = (maps, nextTick())
         frameFx.insert(key)
         return maps
+    }
+
+    /// The maps of the distant drop shadows of `spec`, by their places among the enabled effects (photocraft
+    /// `with_distant_shadows`): each over the pixels of `render` its shadow covers and what blurs into them, from the
+    /// layer's shape there, filtered in place.
+    func distantMaps(_ spec: EffectsSpec, ctx: RenderContext, source: any RenderSource, stream: PrepareStream, near render: PixelRect) throws -> [Int: GPUFxMaps] {
+        var out: [Int: GPUFxMaps] = [:]
+        for (d, s) in spec.visibleDistant {
+            var alone = Effects()
+            alone.items = [.dropShadow(s.inPlace)]
+            if d.region.intersect(render.outset(by: EffectMath.margin(alone))).isEmpty { continue }
+            let one = EffectsSpec(layerID: spec.layerID, effects: alone, shape: d.shape, region: d.region, bounds: d.region)
+            out[d.item] = try gpuMaps(one, ctx: ctx, source: source, stream: stream, near: render, keepShape: false)
+        }
+        return out
     }
 
     private func bevelMaps(_ me: MapEncoder, _ shape: () -> FxMap, _ shapeTex: any MTLTexture, _ b: Bevel, _ light: GlobalLight, _ spec: EffectsSpec,
@@ -603,8 +627,10 @@ extension CellRun {
     }
 
     /// `composite_with_effects` over this cell: [backdrop, content] → result.
-    mutating func effect(_ spec: EffectsSpec, atop: Bool, maps: GPUFxMaps, backdrop: any MTLTexture, content: any MTLTexture) throws -> any MTLTexture {
-        let clip = (spec.clip ?? cell).intersect(cell)
+    mutating func effect(_ spec: EffectsSpec, atop: Bool, maps: GPUFxMaps, distant: [Int: GPUFxMaps], backdrop: any MTLTexture,
+                         content: any MTLTexture) throws -> any MTLTexture {
+        // The layer's own part of the cell, and its distant shadows'.
+        let clip = distant.values.reduce((spec.clip ?? cell).intersect(cell)) { $0.union($1.region.intersect(cell)) }
         if clip.isEmpty {
             let out = fresh()
             k.dispatch(enc, try k.pipeline("pcr_copy"), op: baseOp(), grid: grid(baseOp()), textures: [Slot.a: backdrop, Slot.out: out])
@@ -652,7 +678,7 @@ extension CellRun {
             k.dispatch(enc, try k.pipeline("pcr_fx_shape"), op: o, grid: grid(o), textures: tex)
         }
 
-        // Exterior effects into W.
+        // Exterior effects into W. No map covers the cell when only a distant shadow falls on it (`region` is empty).
         var w: any MTLTexture
         if atop {
             w = fresh()
@@ -665,12 +691,15 @@ extension CellRun {
         }
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
-                w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: .color(s.color.rgb), blend: s.common.blend,
-                              opacity: s.common.opacity, knock: s.knocksOut ? 1 - EffectsCPU.shadowKnockoutFill(spec.blend, min(max(fill, 0), 1)) : nil, clip: clip, region: region)
+                let m = distant[i] ?? maps
+                guard let map = m.per[distant[i] == nil ? i : 0].first else { continue }
+                w = try paint(w, shape: shape, cov: .map(map, outside: 0), src: .color(s.color.rgb), blend: s.common.blend,
+                              opacity: s.common.opacity, knock: s.knocksOut ? 1 - EffectsCPU.shadowKnockoutFill(spec.blend, min(max(fill, 0), 1)) : nil,
+                              clip: clip, region: m.region)
             }
         }
         for (i, e) in rev {
-            if case .outerGlow(let g) = e {
+            if case .outerGlow(let g) = e, !region.isEmpty {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: glowSource(g, sb, anchor), blend: g.common.blend,
                               opacity: g.common.opacity, knock: seeThrough, clip: clip, region: region)
             }
@@ -708,13 +737,13 @@ extension CellRun {
             }
         }
         for (i, e) in rev {
-            if case .satin(let s) = e {
+            if case .satin(let s) = e, !region.isEmpty {
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(s.color.rgb), blend: s.common.blend, opacity: s.common.opacity,
                               knock: nil, clip: clip, region: region)
             }
         }
         for (i, e) in rev {
-            if case .innerGlow(let g) = e {
+            if case .innerGlow(let g) = e, !region.isEmpty {
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: glowSource(g, sb, anchor), blend: g.common.blend,
                               opacity: g.common.opacity, knock: nil, clip: clip, region: region)
             }
@@ -729,7 +758,7 @@ extension CellRun {
         }
         if interiorGroup { l = try scaleAlpha(l, shape: shape, byShape: false, fill: fill, clip: clip) }
         for (i, e) in rev {
-            if case .innerShadow(let s) = e {
+            if case .innerShadow(let s) = e, !region.isEmpty {
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(s.color.rgb), blend: s.common.blend, opacity: s.common.opacity,
                               knock: nil, clip: clip, region: region)
             }
@@ -754,7 +783,7 @@ extension CellRun {
                           blend: st.common.blend, opacity: st.common.opacity, knock: nil, clip: clip, region: region)
         }
         for (i, e) in rev {
-            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .inner {
+            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .inner, !region.isEmpty {
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][0]), src: .color(b.highlightColor.rgb), blend: b.highlight.blend,
                               opacity: b.highlight.opacity, knock: nil, clip: clip, region: region)
                 l = try paint(l, shape: shape, cov: .relative(maps.per[i][1]), src: .color(b.shadowColor.rgb), blend: b.shadow.blend,
@@ -805,7 +834,7 @@ extension CellRun {
             }
         }
         for (i, e) in rev {
-            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .outer {
+            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .outer, !region.isEmpty {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: .color(b.highlightColor.rgb), blend: b.highlight.blend,
                               opacity: b.highlight.opacity, knock: nil, clip: clip, region: region)
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][1], outside: 0), src: .color(b.shadowColor.rgb), blend: b.shadow.blend,
@@ -829,7 +858,7 @@ extension CellRun {
             w = out
         }
         for (i, e) in rev {
-            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .both {
+            if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .both, !region.isEmpty {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: .color(b.highlightColor.rgb), blend: b.highlight.blend,
                               opacity: b.highlight.opacity, knock: nil, clip: clip, region: region)
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][1], outside: 0), src: .color(b.shadowColor.rgb), blend: b.shadow.blend,

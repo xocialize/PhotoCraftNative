@@ -41,6 +41,9 @@ public enum LevelOfDetail {
         return PixelRect(x0: down(r.x0), y0: down(r.y0), x1: up(r.x1), y1: up(r.y1))
     }
 
+    /// A distant shadow's region at the level: its blur there can reach a level pixel further than the scaled region does.
+    static func shadowRegion(_ r: PixelRect, level: Int) -> PixelRect { level <= 0 ? r : region(r, level: level).inflated(2) }
+
     /// The document pixels level pixels `r` cover.
     public static func documentRect(_ r: PixelRect, level: Int) -> PixelRect {
         if level <= 0 || r.isEmpty { return r }
@@ -163,6 +166,7 @@ extension EffectsSpec {
         e.region = LevelOfDetail.region(region, level: l)
         e.bounds = LevelOfDetail.layout(bounds, level: l)
         e.clip = clip.map { LevelOfDetail.region($0, level: l) }
+        for i in e.distant.indices { e.distant[i].region = LevelOfDetail.shadowRegion(e.distant[i].region, level: l) }
         e.vectorStrokeMask = vectorStrokeMask?.atLevel(l)
         e.textGamma = 1
         return e

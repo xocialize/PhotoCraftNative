@@ -136,7 +136,11 @@ enum RasterizeStyleCommands: CommandModule {
             let fmt = doc.pixelFormat
             // The pixels (also those past the canvas) and everything the effects reach from them.
             let own = LayerGeometry.layerBounds(l, canvas: canvas)
-            let area = own.isEmpty ? own : own.outset(by: max(LayerGeometry.margin(l), 0))
+            let near = own.isEmpty ? own : own.outset(by: max(LayerGeometry.margin(l), 0))
+            // A distant drop shadow lies past the margin, wherever that is: rendered in bands.
+            let distant = LayerGeometry.boundsMargin(l) > LayerGeometry.margin(l)
+            let area = distant ? LayerGeometry.outputBounds(l, own, light: doc.globalLight) : near
+            if distant { try Pixels.checkRenderArea(area, fmt, "rasterizing the layer style") }
             var alone = l
             alone.visible = true
             alone.opacity = 1
@@ -152,8 +156,15 @@ enum RasterizeStyleCommands: CommandModule {
                 // light, patterns).
                 var solo = doc
                 solo.layers = [alone]
-                let buf = try renderer.render(solo, region: area)
-                px.writeRegion(area, PixelCodec.fromRGBA(fmt, rgba: buf.px))
+                let rows = distant ? DocumentCompositor.bandRows(width: area.width, requested: 0) : Int32(clamping: area.height)
+                var y = area.y0
+                while y < area.y1 {
+                    let band = PixelRect(x0: area.x0, y0: y, x1: area.x1, y1: Int32(clamping: min(Int64(y) + Int64(rows), Int64(area.y1))))
+                    let buf = try renderer.render(solo, region: band)
+                    px.writeRegion(band, PixelCodec.fromRGBA(fmt, rgba: buf.px))
+                    px.prune()
+                    y = band.y1
+                }
             }
             px.prune()
             let baked = px

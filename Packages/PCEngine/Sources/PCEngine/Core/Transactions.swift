@@ -184,13 +184,12 @@ public enum TransactionBuilder {
         func add(_ r: PixelRect?, inside id: LayerId) -> Bool {
             guard let r else { return false }
             if r.isEmpty { return true }
-            let around = [before, after].map { effectsAround($0, id) }
-            let reach = max(around[0].reach, around[1].reach)
-            if !add(reach > 0 ? r.outset(by: reach).intersect(after.bounds) : r) { return false }
-            // Effects laid out over a group's whole frame move with it.
-            for (d, a) in zip([before, after], around) {
+            for d in [before, after] {
+                let a = effectsAround(d, id)
+                if !add(a.groups.isEmpty ? r : a.carried(r, light: d.globalLight).intersect(after.bounds)) { return false }
+                // Effects laid out over a group's whole frame move with it.
                 guard let g = a.framed.flatMap(d.layer) else { continue }
-                let whole = LayerGeometry.changeBounds(g, canvas: d.bounds.outset(by: a.reach))
+                let whole = LayerGeometry.changeBounds(g, canvas: d.bounds.outset(by: a.reach), light: d.globalLight)
                 if !add(whole.map { $0.isEmpty ? $0 : $0.outset(by: a.reach).intersect(d.bounds) }) { return false }
             }
             return true
@@ -199,7 +198,7 @@ public enum TransactionBuilder {
             for d in [before, after] {
                 guard let l = d.layer(id) else { continue }
                 // Pixels just off the canvas still cast a group's shadow onto it.
-                if !add(LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach)), inside: id) { return false }
+                if !add(LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach), light: d.globalLight), inside: id) { return false }
             }
             return true
         }
@@ -282,23 +281,36 @@ public enum TransactionBuilder {
             depth < 256 && l.video == nil && l.excludedChannels == 0 && (l.children ?? []).allSatisfy { contained($0, depth + 1) }
         }
         if (!l.clipped && aboveClipped) || !contained(l, 0) { return nil }
-        return LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach))
+        return LayerGeometry.changeBounds(l, canvas: d.bounds.outset(by: effectsAround(d, id).reach), light: d.globalLight)
     }
 
-    /// How far the effects of the groups around layer `id` carry a change inside them (their reaches add up), and the
-    /// outermost of those groups whose effects are laid out over its whole frame, which a change can move.
-    static func effectsAround(_ d: Document, _ id: LayerId) -> (reach: Int32, framed: LayerId?) {
+    /// The groups around a layer whose effects carry a change inside them further.
+    struct EffectsAround {
+        /// Those groups, innermost first.
+        var groups: [Layer] = []
+        /// How far they can carry a change, on any side (their reaches add up).
         var reach: Int32 = 0
+        /// The outermost of them whose effects are laid out over its whole frame, which a change can move.
         var framed: LayerId?
+
+        /// Where a change of the pixels `r` shows: around them, and where the groups' distant shadows land.
+        func carried(_ r: PixelRect, light: GlobalLight) -> PixelRect {
+            groups.reduce(r) { LayerGeometry.outputBounds($1, $0, light: light) }
+        }
+    }
+
+    static func effectsAround(_ d: Document, _ id: LayerId) -> EffectsAround {
+        var out = EffectsAround()
         var at = d.parent(of: id)
         while let g = at {
             if let l = d.layer(g), LayerGeometry.hasEffects(l) {
-                reach += LayerGeometry.margin(l)
-                if spansFrame(l.effects) { framed = g }
+                out.groups.append(l)
+                out.reach = Int32(clamping: Int64(out.reach) + Int64(LayerGeometry.boundsMargin(l)))
+                if spansFrame(l.effects) { out.framed = g }
             }
             at = d.parent(of: g)
         }
-        return (reach, framed)
+        return out
     }
 
     /// Whether an effect of `fx` changes past its reach when the layer's extent does: gradients and patterns laid out
@@ -319,13 +331,14 @@ public enum TransactionBuilder {
     /// (photocraft `grow_hint`). Hidden layers show nothing.
     static func grown(_ hint: PixelRect, in d: Document) -> PixelRect {
         if hint.isEmpty { return hint }
-        func reach(_ layers: [Layer]) -> Int32 {
-            layers.lazy.filter(\.visible).map { l in
-                (LayerGeometry.hasEffects(l) ? LayerGeometry.margin(l) : 0) + MaskSpec.featherReach(l.mask?.feather ?? 0) + reach(l.children ?? [])
-            }.max() ?? 0
+        /// `hint` changed in one of `layers`, or in what they hold.
+        func shown(_ layers: [Layer]) -> PixelRect {
+            layers.lazy.filter(\.visible).reduce(hint) { out, l in
+                let own = shown(l.children ?? []).outset(by: MaskSpec.featherReach(l.mask?.feather ?? 0))
+                return out.union(LayerGeometry.outputBounds(l, own, light: d.globalLight))
+            }
         }
-        let by = reach(d.layers) + LayerGeometry.filterReach(d.layers, nested: true)
-        return by > 0 ? hint.outset(by: by) : hint
+        return shown(d.layers).outset(by: LayerGeometry.filterReach(d.layers, nested: true))
     }
 
     /// The pixels of tile `c` that differ between two versions of a surface, compared row by row

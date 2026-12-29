@@ -10,6 +10,18 @@ import Foundation
 import PCDocument
 import PCFoundation
 
+/// A drop shadow cast too far for the layer's own maps to reach (`EffectMath.isDistant`): what a render sees of it.
+public struct DistantShadow: Sendable, Hashable {
+    /// Its place among the enabled effects.
+    public var item: Int
+    /// Where its map lies: the pixels it covers of what the render draws and those that blur into them (empty: none).
+    public var region: PixelRect
+    /// The effect shape over `region`, read from the layer that far back.
+    public var shape: LeafID
+
+    public init(item: Int, region: PixelRect, shape: LeafID) { self.item = item; self.region = region; self.shape = shape }
+}
+
 /// How a layer with effects composites (the planner fills this from the layer).
 public struct EffectsSpec: Sendable, Hashable {
     /// Identifies the layer for map caching (with `shape`'s version).
@@ -17,7 +29,7 @@ public struct EffectsSpec: Sendable, Hashable {
     public var effects: Effects
     /// The effect shape over `region` (`compose::layer_shape`).
     public var shape: LeafID
-    /// Region the maps cover (layer bounds grown by `EffectMath.margin`, within the canvas grown alike).
+    /// Region the maps cover (layer bounds grown by `EffectMath.localMargin`, within the canvas grown alike).
     public var region: PixelRect
     /// Frame gradients and linked patterns are laid out in (`paint_bounds` / `layer_bounds`).
     public var bounds: PixelRect
@@ -39,8 +51,13 @@ public struct EffectsSpec: Sendable, Hashable {
     public var vectorStrokeMask: MaskSpec?
     /// Where compositing the layer can change pixels (photocraft-gpu's effect clip: the region when
     /// the layer is transparent outside it); nil = everywhere. The GPU computes the effect passes only
-    /// there; the CPU reference ignores it (its result is the same).
+    /// there, and where the distant shadows lie; the CPU reference ignores it (its result is the same).
     public var clip: PixelRect?
+    /// Every enabled drop shadow that is distant at full size: none of them is in the layer's own maps, whatever level the
+    /// plan is scaled to.
+    public var distant: [DistantShadow] = []
+    /// The maps cover only what one render asks for, not the layer: no other render would find them in a cache.
+    public var windowed = false
 
     public init(layerID: UInt64, effects: Effects, shape: LeafID, region: PixelRect, bounds: PixelRect,
                 blend: BlendMode = .normal, opacity: Float = 1, fillOpacity: Float = 1, textGamma: Float = 1,
@@ -54,6 +71,19 @@ public struct EffectsSpec: Sendable, Hashable {
 
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     var anchor: SIMD2<Double> { effects.reference ?? SIMD2(Double(bounds.x0), Double(bounds.y0)) }
+
+    /// `distant`'s places among the enabled effects.
+    var distantItems: [Int] { distant.map(\.item) }
+
+    /// The distant shadows a render sees part of.
+    var visibleDistant: [(DistantShadow, Shadow)] {
+        if distant.isEmpty { return [] }
+        let items = effects.items.filter(\.isEnabled)
+        return distant.compactMap { d in
+            guard !d.region.isEmpty, items.indices.contains(d.item), case .dropShadow(let s) = items[d.item] else { return nil }
+            return (d, s)
+        }
+    }
 }
 
 extension StrokeFx {
@@ -168,7 +198,7 @@ enum EffectsCPU {
 
     /// `composite_with_effects_prepared`: `content` (the layer's pixels over the backdrop's rect,
     /// masked, clipped layers applied) plus its effects into `backdrop`.
-    static func composite(_ spec: EffectsSpec, content: RGBABuffer, backdrop: inout RGBABuffer, maps: FxMaps,
+    static func composite(_ spec: EffectsSpec, content: RGBABuffer, backdrop: inout RGBABuffer, maps: FxMaps, distant: [Int: DistantShadowMap] = [:],
                           vectorStroke: (stroke: RGBABuffer, mask: [Float]?)?, patterns: @escaping Patterns, space: BlendSpace) {
         let big = content.rect
         let n = big.area
@@ -199,7 +229,12 @@ enum EffectsCPU {
 
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
-                var m = fx(i, 0)
+                var m: [Float]
+                if !maps.per[i].isEmpty {
+                    m = fx(i, 0)
+                } else if let d = distant[i], !d.rect.intersect(big).isEmpty {
+                    m = FxMaps.cropVec(d.v, over: d.rect, to: big, fill: 0)
+                } else { continue }
                 if s.knocksOut {
                     let f = shadowKnockoutFill(spec.blend, fill)
                     for k in 0..<n { m[k] *= knockout(shape[k], f) }

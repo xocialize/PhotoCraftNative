@@ -25,6 +25,8 @@ public struct LeafID: Hashable, Sendable, CustomStringConvertible {
 
 public enum LeafRole: UInt8, Sendable {
     case content, mask, vectorMask, fillCache, shapeFill, shapeStroke, effectShape, background, other
+    /// Part of a layer's leaf that one place in the plan asks for (its id is of the part, not the layer).
+    case window
 }
 
 /// The pixels of a leaf.
