@@ -774,6 +774,7 @@ final class PlanEmitter {
                                vectorStroke: split?.stroke, vectorStrokeMask: split?.mask,
                                clip: LayerGeometry.transparentOutside(src, pixels: pixels) ? region : nil)
         spec.windowed = windowed
+        if case .raster = src.content { spec.raster = true }
         let distant = distantWindows(src)
         if distant.isEmpty { return spec }
         spec.distant = distant.map { d in

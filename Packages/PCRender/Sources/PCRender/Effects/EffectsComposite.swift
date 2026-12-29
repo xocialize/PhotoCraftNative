@@ -47,6 +47,8 @@ public struct EffectsSpec: Sendable, Hashable {
     public var textGamma: Float
     /// A shape layer (outside strokes follow its outline, never its interior).
     public var vectorShape: Bool
+    /// A layer of pixels: its half-transparent parts take an inside stroke whole.
+    public var raster = false
     /// The shape joins a filled shape's outline (`effect_outline`).
     public var outline: Bool
     /// Transparency Shapes Layer off.

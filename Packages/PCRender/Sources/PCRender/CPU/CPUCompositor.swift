@@ -25,7 +25,7 @@ public final class CPUCompositor: @unchecked Sendable {
         let layer: UInt64, shapeVersion: UInt64, effects: Effects, region: PixelRect, light: GlobalLight
         /// The shadows left out of the maps (`EffectsSpec.distant`).
         var distant: [Int] = []
-        let vectorShape: Bool, outline: Bool
+        let vectorShape: Bool, outline: Bool, raster: Bool
     }
 
     struct MaskKey: Hashable {
@@ -223,7 +223,7 @@ public final class CPUCompositor: @unchecked Sendable {
     func effectMaps(_ spec: EffectsSpec, ctx: RenderContext, source: any RenderSource) throws -> FxMaps {
         guard let shapeVersion = source.leafVersion(spec.shape) else { throw PlanError.missingLeaf(spec.shape) }
         let key = FxKey(layer: spec.layerID, shapeVersion: shapeVersion, effects: spec.effects, region: spec.region,
-                        light: ctx.globalLight, distant: spec.distantItems, vectorShape: spec.vectorShape, outline: spec.outline)
+                        light: ctx.globalLight, distant: spec.distantItems, vectorShape: spec.vectorShape, outline: spec.outline, raster: spec.raster)
         lock.lock()
         if let hit = fxCache[key] { fxCache[key] = (hit.maps, touch()); lock.unlock(); return hit.maps }
         lock.unlock()
@@ -231,7 +231,7 @@ public final class CPUCompositor: @unchecked Sendable {
         let shape = spec.region.isEmpty ? [] : LeafReader.values(shapeLeaf, spec.region)
         let tex = EffectMath.TextureContext(rect: spec.region, anchor: spec.anchor) { id, name in source.pattern(id: id, name: name) }
         let maps = FxMaps.build(effects: spec.effects, shape: shape, rect: spec.region, light: ctx.globalLight,
-                                vectorShape: spec.vectorShape, outline: spec.outline, texture: tex, distant: spec.distantItems)
+                                vectorShape: spec.vectorShape, outline: spec.outline, raster: spec.raster, texture: tex, distant: spec.distantItems)
         if spec.windowed { return maps }
         lock.lock()
         fxCache[key] = (maps, touch())

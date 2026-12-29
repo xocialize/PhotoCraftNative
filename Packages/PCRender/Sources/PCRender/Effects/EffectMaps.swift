@@ -701,7 +701,7 @@ public final class FxMaps: @unchecked Sendable {
     /// Builds every effect map of `effects` from the shape `shape` (row-major over `rect`), but for those of `distant`
     /// (their places among the enabled effects): shadows with maps of their own (`DistantShadow`).
     public static func build(effects: Effects, shape: [Float], rect: PixelRect, light: GlobalLight,
-                             vectorShape: Bool, outline: Bool, texture: EffectMath.TextureContext, distant: [Int] = []) -> FxMaps {
+                             vectorShape: Bool, outline: Bool, raster: Bool = false, texture: EffectMath.TextureContext, distant: [Int] = []) -> FxMaps {
         let s = FxMap(w: rect.width, h: rect.height, v: shape)
         let items = effects.items.filter(\.isEnabled)
         var bevelPaint = [EffectMath.BevelPaint](repeating: .inner, count: items.count)
@@ -723,7 +723,7 @@ public final class FxMaps: @unchecked Sendable {
             }
         }
         let hasStroke = items.contains { if case .stroke = $0 { return true } else { return false } }
-        let din = hasStroke ? DistanceFields.distInside(s, .chamfer) : nil
+        let din = hasStroke ? DistanceFields.strokeInside(s, raster: raster) : nil
         let dout = hasStroke ? DistanceFields.distOutside(s, .chamfer) : nil
         let vdout = (hasStroke && vectorShape && !outline) ? DistanceFields.distOutside(DistanceFields.localCoverage(s), .chamfer) : nil
         let wide = items.contains { if case .stroke(let st) = $0 { return EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer) } else { return false } }

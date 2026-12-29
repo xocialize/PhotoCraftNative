@@ -186,7 +186,7 @@ extension MetalCompositor {
         }
         if let render, !gradientStroke { region = region.intersect(render.outset(by: EffectMath.margin(spec.effects) { i, _ in distant.contains(i) })) }
         let key = CPUCompositor.FxKey(layer: spec.layerID, shapeVersion: shapeVersion, effects: spec.effects, region: region,
-                                      light: ctx.globalLight, distant: distant, vectorShape: spec.vectorShape, outline: spec.outline)
+                                      light: ctx.globalLight, distant: distant, vectorShape: spec.vectorShape, outline: spec.outline, raster: spec.raster)
         if let hit = fxCache[key] { fxCache[key] = (hit.maps, nextTick()); frameFx.insert(key); return hit.maps }
         // Before the shape is read or rendered for maps that can't be made.
         try requireFits(region.width, region.height, "effect maps")
@@ -312,7 +312,7 @@ extension MetalCompositor {
                 let F = UnsafeSendable(fp)
                 DispatchQueue.concurrentPerform(iterations: F.value.count) { k in
                     switch k {
-                    case 0: F.value[0] = DistanceFields.distInside(s, .chamfer)
+                    case 0: F.value[0] = DistanceFields.strokeInside(s, raster: spec.raster)
                     case 1: F.value[1] = DistanceFields.distOutside(s, .chamfer)
                     default: F.value[2] = DistanceFields.distOutside(DistanceFields.localCoverage(s), .chamfer)
                     }

@@ -76,6 +76,8 @@ public enum FieldKind: Int, Hashable, Sendable, CaseIterable {
     case chokeInside
     /// Chamfer distance inside the shape (inside strokes).
     case strokeInside
+    /// `strokeInside` for a pixel layer, whose half-transparent parts take the stroke whole.
+    case strokeInsideRaster
     /// Chamfer distance outside a shape layer's outline (from its local coverage).
     case strokeOutsideVector
 }
@@ -93,7 +95,8 @@ public enum DistanceFields {
         case .bevelInside: return bevelDistInside(s, sharpEdges(s), reach)
         case .strokeOutside: return distOutside(s, .chamfer)
         case .chokeInside: return distOutside(s.map { 1 - $0 }, .chamfer)
-        case .strokeInside: return distInside(s, .chamfer)
+        case .strokeInside: return strokeInside(s, raster: false)
+        case .strokeInsideRaster: return strokeInside(s, raster: true)
         case .strokeOutsideVector: return distOutside(localCoverage(s), .chamfer)
         }
     }
@@ -310,6 +313,15 @@ public enum DistanceFields {
         let outside = covered(s) { $0 <= insideEps }
         let (d, _) = edtNearest(outside, s.w, s.h)
         return (0..<s.v.count).map { outside[$0] ? -0.5 : d[$0] - 0.5 }
+    }
+
+    /// How far in each pixel lies for an Inside or Center stroke (`stroke_inside_distance`). In a pixel layer (`raster`) the
+    /// parts that aren't opaque take the stroke whole, and it runs along the inside of their border with the opaque ones
+    /// (Photoshop 28.1: Fixtures/ps-measure/M4-effects, kinds8).
+    static func strokeInside(_ s: FxMap, raster: Bool) -> [Float] {
+        var d = distInside(s, .chamfer)
+        if raster { for i in d.indices where s.v[i] > insideEps && s.v[i] < 1 && d[i] > 0.5 { d[i] = 0 } }
+        return d
     }
 
     // MARK: Sharp edges (chiselled bevels)
