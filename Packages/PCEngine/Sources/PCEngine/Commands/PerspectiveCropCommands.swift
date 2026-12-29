@@ -4,7 +4,7 @@
 // document px) mark a quad that is a rectangle seen in perspective; the whole document is mapped
 // through the homography taking it onto an upright W x H rectangle, which becomes the new canvas,
 // in one undo step: every raster layer, layer mask, alpha channel and the Quick Mask is resampled
-// through the map (PCAlgo's `Transform.warpSurfaceClipped`, bounded by the new canvas), the
+// through the map (PCAlgo's `Transform.warpSurfaceClippedForCrop`, bounded by the new canvas), the
 // Background stays a Background over the background colour where the quad reaches past the
 // image, and pixels outside the quad are deleted. Type, shape, fill and smart object layers are
 // rasterized first; vector masks, paths, notes, slices and guides follow the affine map closest
@@ -136,8 +136,8 @@ enum PerspectiveCropCommands: CommandModule {
         if src.isEmpty { return out }
         // Content with alpha 1 over a transparent outside, so the edges blend into the default.
         let (lifted, n) = TransformCommands.withOpaqueAlpha(s, src)
-        let warped = Transform.warpSurfaceClipped(lifted, srcRect: src, h: h, interp: interp, clip: clip,
-                                                  on: TransformCommands.backend(src, h, clip: clip))
+        let warped = Transform.warpSurfaceClippedForCrop(lifted, srcRect: src, h: h, interp: interp, clip: clip,
+                                                         on: TransformCommands.backend(src, h, clip: clip))
         TransformCommands.flatten(warped, onto: &out, def: def, n: n, clip: clip)
         out.prune()
         return out
@@ -155,8 +155,8 @@ enum PerspectiveCropCommands: CommandModule {
                 l.withChildren { warpLayers(&$0, h, interp, clip, bg, nil) }
             case .raster(let surf):
                 let src = surf.contentBounds
-                let warped = Transform.warpSurfaceClipped(surf, srcRect: src, h: h, interp: interp, clip: clip,
-                                                          on: TransformCommands.backend(src, h, clip: clip))
+                let warped = Transform.warpSurfaceClippedForCrop(surf, srcRect: src, h: h, interp: interp, clip: clip,
+                                                                 on: TransformCommands.backend(src, h, clip: clip))
                 if background {
                     // The Background stays opaque: the mapped pixels over the background colour.
                     let fmt = warped.format

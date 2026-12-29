@@ -151,12 +151,20 @@ public enum Transform {
         TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: nil, backend: backend)
     }
 
-    /// Perspective Crop's warp: `warpSurface` keeping only the destination pixels inside `clip`, so
-    /// the work is bounded by `clip` even when part of the source lies at or beyond the map's
-    /// horizon. A reduction takes one factor for both axes, the scale at the clip's centre
-    /// (photocraft `warp_surface_clipped_for_crop`).
+    /// `warpSurface` keeping only the destination pixels inside `clip`, the same pixels as the whole
+    /// warp there (a preview of the part in view shows what the command will leave): the work is
+    /// bounded by `clip` even when part of the source lies at or beyond the map's horizon
+    /// (photocraft `warp_surface_clipped`).
     public static func warpSurfaceClipped(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp = .bicubic, clip: PixelRect,
                                           on backend: Backend = .auto) -> Surface {
+        TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, backend: backend)
+    }
+
+    /// Perspective Crop's warp, bounded by `clip` as `warpSurfaceClipped` is. A reduction takes one
+    /// factor for both axes, the scale at the clip's centre (photocraft
+    /// `warp_surface_clipped_for_crop`).
+    public static func warpSurfaceClippedForCrop(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp = .bicubic, clip: PixelRect,
+                                                 on backend: Backend = .auto) -> Surface {
         TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: true, backend: backend)
     }
 
@@ -636,6 +644,10 @@ enum TransformKit {
         let img = FloatImage(rect: content, channels: n, data: readWithAlpha(src, content, addAlpha: !src.format.alpha))
         guard let (s0, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop, ctx: ctx, backend: .auto) else { return nil }
         if max(s0.width, s0.height, s.dst.width, s.dst.height) > m || s.dst.area > 1 << 26 { throw FilterError.gpuUnsupported("large result") }
+        // The filter takes one image spanning the source and the result: far apart, that is mostly empty
+        // and may be past any memory, so those go through the tiles (TransformCommands.backend's rule).
+        let span = s0.rect.union(s.dst)
+        if Double(span.width) * Double(span.height) > 4 * Double(s0.rect.area + s.dst.area) + 65_536 { throw FilterError.gpuUnsupported("far move") }
         var c = ctx
         c.bounds = s.dst
         return try FilterEngine.apply(WarpFilter(setup: s, interp: interp), to: s0, output: s.dst, context: c, on: .gpu)
