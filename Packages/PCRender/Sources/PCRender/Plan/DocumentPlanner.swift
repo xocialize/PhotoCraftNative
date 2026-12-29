@@ -655,6 +655,13 @@ final class PlanEmitter {
         clipped.contains { $0.visible } && g.children.contains { c in
             if case .adjustment = c.content { return c.visible }
             return false
+    /// A stroked shape below 100 % Fill: Photoshop keeps the stroke out of Fill (Fixtures/ps-measure/M4-effects), so its two
+    /// parts composite as they do beneath layer effects, whether or not it has any.
+    static func strokeOutsideFill(_ l: Layer) -> Bool {
+        guard l.fillOpacity < 1, case .shape(let s) = l.content else { return false }
+        return s.stroke != nil
+    }
+
         }
     }
 
@@ -664,7 +671,7 @@ final class PlanEmitter {
             return
         }
         let opacity = l.opacity * l.fillOpacity
-        let hasFx = LayerGeometry.hasEffects(l)
+        let hasFx = LayerGeometry.hasEffects(l) || Self.strokeOutsideFill(l)
         // Below 100 % fill Photoshop renders a pass-through group isolated, and so it does for one that
         // is the base of a clipping group and holds an adjustment layer (photocraft #5272, psd-tools
         // passthrough_clipping_mask_adjustment: an Exposure inside leaves the layers beneath alone,
@@ -943,7 +950,7 @@ final class PlanEmitter {
             ops.append(.adjustMix(AdjustMix(mode: blendMode(l), opacity: k, fill: fill, mask: maskSpec(l))))
             return
         }
-        if LayerGeometry.hasEffects(l) {
+        if LayerGeometry.hasEffects(l) || Self.strokeOutsideFill(l) {
             let hide = hidingMask(l)
             let src = LayerGeometry.effectsSource(l)
             if hide != nil { ops.append(.pick(0)) }
