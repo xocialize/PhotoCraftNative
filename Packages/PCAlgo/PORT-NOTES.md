@@ -337,6 +337,11 @@ Clarity, Texture, point curves, Detail, vignette and grain are unchanged.
   spatial stages (Dehaze, Clarity/Texture, Detail) and its picture brightness when the settings don't
   carry it, red-eye, retouch dab kernels, magnetic lasso, polygon rasterisation, procedural primitive
   generation (Flame / Tree / Frame).
+* **A Bicubic Distort that reduces anything runs on the CPU** (`Resample/TransformPerPixel.swift`, photocraft #4864): each
+  pixel samples the halving of the source that fits its own scale along each axis. A 4096² 8-bit Distort takes 177 ms
+  (release). An explicit `.gpu` on a dense image throws; `.auto` falls back. Two of photocraft's outline checks don't
+  hold here, because its warps repeat the edge pixels (#3867, not ported): the outline of a reduced Distort is a soft
+  6–12 px ramp, and a translucent layer's alpha can overshoot near it, as affine transforms already do here.
 * **CPU under `.auto` for some models:** filters that read native CMYK/Lab channels jointly (Smart
   Blur on CMYK+A, Diffuse/Wind/Facet/Extrude on CMYK, Oil Paint on CMYK+A, Color Halftone /
   Mezzotint on Lab, NTSC Colors, Color to Alpha on CMYK+A, Reduce Noise on CMYK, Lighting Effects).
