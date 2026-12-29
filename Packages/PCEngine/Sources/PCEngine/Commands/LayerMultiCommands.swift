@@ -414,7 +414,7 @@ enum LayerMulti: CommandModule {
         let originalActive = st.activeLayer
         let background = LayerOps.backgroundId(doc0)
         let (count, copies) = try s.edit(copy ? "Duplicate Layer" : "Reorder Layers") { doc, active -> (Int, [LayerId]) in
-            let before = copy ? ClipGroup.Before() : ClipGroup.Before.read(doc, movedIds)
+            let beforeMove = copy ? nil : ClipGroup.Before.read(doc, movedIds)
             var moved: [Layer] = []
             for id in movedIds {
                 if copy {
@@ -424,6 +424,7 @@ enum LayerMulti: CommandModule {
                     moved.append(l)
                 }
             }
+            var before = beforeMove ?? ClipGroup.Before.forCopies(doc, movedIds, moved)
             let copies = copy ? moved.map(\.id) : []
             for (i, l) in moved.enumerated() {
                 let place: LayerPlacement
@@ -436,6 +437,9 @@ enum LayerMulti: CommandModule {
             }
             try LayerOps.checkGroupDepth(doc, "Reorder Layer")
             try LayerOps.keepBackgroundAtBottom(background, doc)
+            // Copies dropped inside a clip group join it like any added layer, so the group's own layers keep their
+            // base; only copies landing outside one keep the groups they were copied with (photocraft 73142becb).
+            if copy, ClipGroup.landsInsideGroup(doc, copies) { before = ClipGroup.Before() }
             ClipGroup.settle(&doc, placed: copy ? copies : movedIds, before: before)
             if copy {
                 active = copies.last
@@ -552,12 +556,20 @@ enum LayerMulti: CommandModule {
         if ids.isEmpty { throw EngineError.other("no layer selected") }
         let name = p["name"]?.stringValue
         let gid = try s.edit("Group Layers") { doc, active -> LayerId in
-            let top = LayerOps.topLevel(doc, ids)
+            // A base takes the layers clipped to it into the group, still clipped, whether they were selected or not; a
+            // clipped layer that goes in without its base is released, as in Photoshop (photocraft #14713).
+            let roots = LayerOps.topLevel(doc, ids)
+            let top = LayerOps.topLevel(doc, roots + roots.flatMap { ClipGroup.clippedTo(doc, $0) })
             guard let topmost = top.last else { throw EngineError.noLayer(LayerId(0)) }
+            let going = Set(top)
+            let release = Set(top.filter { id in
+                doc.layer(id)?.clipped == true && !(ClipGroup.baseOf(doc, id).map(going.contains) ?? false)
+            })
             let gid = doc.insertAbove(topmost, .group(name ?? doc.nextLayerName("Group"), []))
             var children: [Layer] = []
             for id in top {
-                guard let l = doc.remove(id) else { throw EngineError.noLayer(id) }
+                guard var l = doc.remove(id) else { throw EngineError.noLayer(id) }
+                if release.contains(id) { l.clipped = false }
                 children.append(l)
             }
             doc.updateLayer(gid) { $0.withChildren { $0 = children } }
@@ -633,15 +645,28 @@ enum LayerMulti: CommandModule {
         let sel = selected(s)
         let oldActive = s.active?.activeLayer
         let (copies, a) = try s.edit(label) { doc, active -> ([LayerId], LayerId?) in
+            let ids = LayerOps.topLevel(doc, sel)
+            // The copies go above the topmost selected original as one block, in their originals' order, also for a
+            // selection spanning groups (Photoshop, photocraft #11915). Artboard copies go beside their boards.
+            let block = !ids.contains { doc.layer($0)?.artboard != nil }
+            var above = ids.last
             var copies: [LayerId] = []
             var newActive: LayerId?
-            for id in LayerOps.topLevel(doc, sel) {
+            for id in ids {
                 let dup = try LayerOps.layerCopy(doc, id)
-                let nid = doc.insertAbove(id, dup)
+                let nid = doc.insertAbove(block ? above : id, dup)
+                if block { above = nid }
                 if !inPlace { try LayerOps.placeCopy(&doc, nid) }
                 if id == oldActive { newActive = nid }
                 copies.append(nid)
             }
+            if block {
+                if let above { ClipGroup.releaseAboveCopy(&doc, above) }
+            } else {
+                ClipGroup.releaseAboveCopies(&doc, copies, keep: ids + copies)
+            }
+            // The block can put a group's copy deeper than the group itself.
+            try LayerOps.checkGroupDepth(doc, "Duplicate Layers")
             let a = newActive ?? copies.last
             active = a
             return (copies, a)

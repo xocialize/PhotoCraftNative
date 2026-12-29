@@ -454,6 +454,7 @@ enum CoreCommands: CommandModule {
             var dup = try LayerOps.layerCopy(doc, id)
             if let name { dup.name = name }
             let nid = doc.insertAbove(id, dup)
+            ClipGroup.releaseAboveCopy(&doc, nid)
             if !inPlace { try LayerOps.placeCopy(&doc, nid) }
             active = nid
             return nid

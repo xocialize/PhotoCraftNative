@@ -373,7 +373,11 @@ enum EditCommands: CommandModule {
         let id = try s.edit("Paste") { doc, active -> LayerId in
             doc.patterns += patterns
             doc.metadata.psdGlobalBlocks += linked
-            for l in pasted { active = doc.insertAbove(active, l) }
+            for l in pasted {
+                let id = doc.insertAbove(active, l)
+                ClipGroup.joinInserted(&doc, id)
+                active = id
+            }
             doc.selection = nil
             guard let a = active else { throw EngineError.other("nothing to paste") }
             return a

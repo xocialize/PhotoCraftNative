@@ -171,8 +171,25 @@ enum LayerCopyCommands: CommandModule {
         if dx == 0 && dy == 0 { return }
         let snapshot = copies
         for i in copies.layers.indices {
-            copies.updateLayer(at: [i]) { LayerOps.translateLayer(snapshot, &$0, dx, dy) }
+            copies.updateLayer(at: [i]) {
+                LayerOps.translateLayer(snapshot, &$0, dx, dy)
+                translateUnlinkedMasks(&$0, dx, dy)
+            }
         }
+    }
+
+    /// Moves the masks the Move tool leaves in place: a copy carries all of a layer, so an unlinked mask keeps its place
+    /// relative to the content (photocraft #9684).
+    private static func translateUnlinkedMasks(_ l: inout Layer, _ dx: Int32, _ dy: Int32) {
+        if var m = l.mask, !m.linked {
+            m.surface = m.surface.shifted(dx: dx, dy: dy)
+            l.mask = m
+        }
+        if var vm = l.vectorMask, !vm.linked {
+            vm.path = vm.path.transform(PCAffine.translate(Double(dx), Double(dy)))
+            l.vectorMask = vm
+        }
+        if l.children != nil { l.withChildren { for i in $0.indices { translateUnlinkedMasks(&$0[i], dx, dy) } } }
     }
 
     static func clampedInt32(_ v: Double) -> Int32 {
@@ -258,6 +275,7 @@ enum LayerCopyCommands: CommandModule {
                 var new: [LayerId] = []
                 for l in landing {
                     let id = doc.insertAbove(above, l)
+                    ClipGroup.joinInserted(&doc, id)
                     above = id
                     new.append(id)
                 }
