@@ -600,7 +600,11 @@ enum EditCommands: CommandModule {
                 var dup = src.duplicate()
                 dup.name = doc.copyName(src.name)
                 dup.locks = Locks()
+                // Unlike Duplicate Layer, the copy of a layer leaves its clip group and the layers above stay clipped,
+                // now to the copy. A folder's copy releases them, as Duplicate Layer does (measured, Photoshop 28.1).
+                if !src.isGroup { dup.clipped = false }
                 let nid = doc.insertAbove(id, dup)
+                if src.isGroup { ClipGroup.releaseAboveCopy(&doc, nid) }
                 active = nid
                 return nid
             }

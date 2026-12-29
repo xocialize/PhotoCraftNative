@@ -11,6 +11,7 @@
 // 4. A clipped layer with nothing below it to clip to is released.
 //
 // Duplicate Layer is the exception to rule 1: its copy releases the clipped layers above it instead of joining them.
+// Layer Via Copy of one layer is another: its copy is not clipped, and the layers above clip to it (Photoshop 28.1).
 
 import PCDocument
 

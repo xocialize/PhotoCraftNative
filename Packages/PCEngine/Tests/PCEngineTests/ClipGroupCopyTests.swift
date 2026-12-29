@@ -79,6 +79,8 @@ struct ClipGroupCopyTests {
             (["C1"], "B C1* C1 copy* C2"),
             (["B", "C1"], "B C1* B copy C1 copy* C2"),
             (["B", "C1", "C2"], "B C1* C2* B copy C1 copy* C2 copy*"),
+            (["C2"], "B C1* C2* C2 copy*"),
+            (["C1", "C2"], "B C1* C2* C1 copy* C2 copy*"),
         ] {
             let s = try stack("B C1* C2*")
             try select(s, names)
@@ -86,6 +88,55 @@ struct ClipGroupCopyTests {
             #expect(shown(s) == want, "\(names)")
             #expect(s.undo())
             #expect(shown(s) == "B C1* C2*", "\(names): undo")
+        }
+    }
+
+    /// Layer Via Copy of one layer takes the copy out of its clip group and leaves the layers above clipped, now to the
+    /// copy; of several layers it does what Duplicate Layer does (all measured in Photoshop 28.1).
+    @Test func layerViaCopyReleasesTheCopyOfOneLayer() throws {
+        for (names, want) in [
+            (["C1"], "B C1* C1 copy C2*"),
+            (["B"], "B B copy C1* C2*"),
+            (["C2"], "B C1* C2* C2 copy"),
+            (["B", "C1"], "B C1* B copy C1 copy* C2"),
+            (["C1", "C2"], "B C1* C2* C1 copy* C2 copy*"),
+            (["B", "C1", "C2"], "B C1* C2* B copy C1 copy* C2 copy*"),
+        ] {
+            let s = try stack("B C1* C2*")
+            try select(s, names)
+            try s.execute("layer.new.layerViaCopy")
+            #expect(shown(s) == want, "\(names)")
+            #expect(s.undo())
+            #expect(shown(s) == "B C1* C2*", "\(names): undo")
+        }
+    }
+
+    /// Layer Via Copy of a folder releases the clipped layers above its copy, as Duplicate Layer does (Photoshop 28.1).
+    @Test func layerViaCopyOfAFolderReleasesTheLayersAbove() throws {
+        for command in ["layer.new.layerViaCopy", "layer.duplicate"] {
+            let s = try stack("B F U")
+            try select(s, ["F"])
+            try s.execute("layer.groupLayers", ["name": "G"])
+            try s.execute("layer.setProps", ["layer": .id(try id(s, "U")), "clipped": true])
+            #expect(shown(s) == "B G{F} U*")
+            try select(s, ["G"])
+            try s.execute(.init(command))
+            #expect(shown(s).hasPrefix("B G{F} G copy{F") && shown(s).hasSuffix("} U"), "\(command): \(shown(s))")
+        }
+    }
+
+    /// The layer made from selected pixels is never clipped, and the clipped layers above it stay clipped (measured in
+    /// Photoshop 28.1).
+    @Test func layersMadeFromSelectedPixelsAreNotClipped() throws {
+        for command in ["layer.new.layerViaCopy", "layer.new.layerViaCut"] {
+            for (name, want) in [("C1", "B C1* Layer 1 C2*"), ("B", "B Layer 1 C1* C2*"), ("C2", "B C1* C2* Layer 1")] {
+                let s = try stack("B C1* C2*")
+                try select(s, [name])
+                try s.execute("edit.fill", ["contents": "color", "color": "#ff0000"])
+                try s.execute("select.rect", ["x": 2, "y": 2, "width": 8, "height": 8])
+                try s.execute(.init(command))
+                #expect(shown(s) == want, "\(command) on \(name)")
+            }
         }
     }
 
