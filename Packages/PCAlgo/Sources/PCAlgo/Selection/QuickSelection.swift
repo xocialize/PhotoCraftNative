@@ -71,10 +71,11 @@ public struct SegmentRGBImage: Sendable, Equatable {
 public protocol SegmentSampler: Sendable {
     /// Straight RGBA (0…1) over `r` (document pixels), row-major.
     func rgba(_ r: PixelRect) -> [SIMD4<Float>]
+    /// RGB over `r` at full resolution.
+    func rgb(_ r: PixelRect) -> SegmentRGBImage
 }
 
 extension SegmentSampler {
-    /// RGB over `r` at full resolution.
     public func rgb(_ r: PixelRect) -> SegmentRGBImage { SegmentRGBImage.fromRGBA(rgba(r), w: r.width, h: r.height) }
 
     /// RGB over `r`, box-downsampled by `step`, read in horizontal strips (in parallel) so the
@@ -103,6 +104,26 @@ public struct SurfaceSegmentSampler: SegmentSampler {
     public let surface: Surface
     public init(_ surface: Surface) { self.surface = surface }
     public func rgba(_ r: PixelRect) -> [SIMD4<Float>] { r.isEmpty ? [] : surface.readRGBA(r) }
+}
+
+/// The pixels Quick Selection cuts on a layer (photocraft `CutSampler`, #12921). Transparency is an
+/// edge: a transparent pixel reads as a colour far from every opaque one (partly transparent pixels
+/// in proportion), not as the mid grey `fromRGBA` puts behind it for the other tools. That grey
+/// matches mid-tone content, so a grey shape's outline on transparency was no edge for the cut.
+/// Opaque pixels read as before.
+public struct CutSampler: SegmentSampler {
+    /// What a transparent pixel reads as: far outside 0…1, so the edge from any opaque colour into
+    /// transparency is as cheap to cut as an edge can be.
+    static let transparent: Float = -2
+    public let base: any SegmentSampler
+    public init(_ base: any SegmentSampler) { self.base = base }
+    public func rgba(_ r: PixelRect) -> [SIMD4<Float>] { base.rgba(r) }
+    public func rgb(_ r: PixelRect) -> SegmentRGBImage {
+        SegmentRGBImage(w: r.width, h: r.height, px: base.rgba(r).map { p in
+            let a = p.w.isFinite ? clampf(p.w, 0, 1) : 0, t = Self.transparent * (1 - a)
+            return SIMD3(clampf(p.x, 0, 1) * a + t, clampf(p.y, 0, 1) * a + t, clampf(p.z, 0, 1) * a + t)
+        })
+    }
 }
 
 /// Samples an in-memory RGB image placed at `origin` (tests, benchmarks); transparent outside.

@@ -57,8 +57,13 @@ enum SmartSelectCommands: CommandModule {
     /// A sampler over `layer`'s pixels in `doc`, or the composite with `allLayers` (or when the
     /// layer has no pixels) — photocraft `with_doc_sampler`.
     static func docSampler(_ doc: Document, _ layer: LayerId?, allLayers: Bool, renderer: EngineRenderer) -> any SegmentSampler {
-        if !allLayers, let surf = layer.flatMap({ doc.layer($0) })?.surface { return SurfaceSegmentSampler(surf) }
+        if let surf = sampledSurface(doc, layer, allLayers: allLayers) { return SurfaceSegmentSampler(surf) }
         return CompositeSampler(doc: doc, renderer: renderer)
+    }
+
+    /// The layer's own pixels `docSampler` samples; nil = the composite (photocraft `sampled_target`).
+    static func sampledSurface(_ doc: Document, _ layer: LayerId?, allLayers: Bool) -> Surface? {
+        allLayers ? nil : layer.flatMap { doc.layer($0) }?.surface
     }
 
     /// Runs `f` with a sampler over the active layer (or the composite) and the active document.
@@ -106,11 +111,18 @@ enum SmartSelectCommands: CommandModule {
         default: m = .add
         }
         let enhanceEdge = b(p, "enhanceEdge", false)
-        let region = try withSampler(s, b(p, "sampleAllLayers", false)) { smp, doc -> SelectionRegion? in
+        let allLayers = b(p, "sampleAllLayers", false)
+        // Transparency is an edge for the cut on an 8-bit RGB layer's own pixels only (the case
+        // photocraft #12921 measured); a composite's transparent part reads as mid grey.
+        let onLayer = s.active.map { d in
+            d.doc.mode == .rgb && d.doc.depth == .u8 && sampledSurface(d.doc, d.activeLayer, allLayers: allLayers) != nil
+        } ?? false
+        let region = try withSampler(s, allLayers) { smp, doc -> SelectionRegion? in
             let canvas = doc.bounds
             // A 32-bit document keeps the plain bilinear edge (photocraft #12920 measured the others only).
             let tuning = QuickSelection.Tuning.forDepth(float: doc.depth == .f32)
-            guard let r = QuickSelection.quickSelect(smp, canvas: canvas, points: pts, size: size, tuning: tuning) else { return nil }
+            guard let r = QuickSelection.quickSelect(onLayer ? CutSampler(smp) : smp, canvas: canvas, points: pts, size: size, tuning: tuning) else { return nil }
+            // Enhance Edge reads the pixels with the grey behind them, as before.
             return enhanceEdge ? Matting.refineMask(smp, mask: Matting.regionReader(r), content: r.bbox, canvas: canvas, enhance) : r
         }
         return try apply(s, "Quick Selection", region, m)

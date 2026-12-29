@@ -1,4 +1,4 @@
-// Port of photocraft-engine-core (crates/engine-core/src/cmd/smartselect_cmds/quick_edge_ring_depth_tests.rs), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
+// Port of photocraft-engine-core (crates/engine-core/src/cmd/smartselect_cmds/quick_edge_ring_depth_tests.rs, quick_composite_cut_tests.rs), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 
 import Foundation
 import PCDocument
@@ -74,5 +74,55 @@ import Testing
         }
         let r = try click(s, sampleAllLayers: true)
         #expect(r.bounds == Self.red1 && r.outside == 0, "\(r)")
+    }
+}
+
+/// #12921: transparency is an edge for the cut only on an 8-bit RGB layer's own pixels (Sample All
+/// Layers off). A composite that has transparent parts (a document with no opaque background) is cut
+/// as before, on the mid grey behind it.
+@Suite struct SmartSelectQuickTransparencyTests {
+    /// The grey ramp (100, 105, …, 145 from x 100, 40 px blocks at y 350–450) and a red rectangle on
+    /// transparency, alone in an 800 × 600 document with no background.
+    func session(_ depth: SampleType) throws -> Session {
+        var doc = Document(name: "t", size: PixelSize(width: 800, height: 600), mode: .rgb, depth: depth)
+        var l = Layer.raster("Shapes", format: doc.pixelFormat)
+        l.withRaster { surf in
+            surf.fill(PixelRect(x0: 100, y0: 100, x1: 300, y1: 250), with: [220.0 / 255, 30.0 / 255, 30.0 / 255, 1])
+            for i in 0..<10 {
+                let v = Float(100 + 5 * i) / 255
+                surf.fill(PixelRect(x: 100 + 40 * i, y: 350, width: 40, height: 100), with: [v, v, v, 1])
+            }
+        }
+        doc.layers = [l]
+        let s = Session()
+        _ = s.addDocument(doc)
+        return s
+    }
+
+    /// The bounds a click on the 100 block reports, as x, y, width, height.
+    func click(_ s: Session, sampleAllLayers: Bool = false) throws -> [Int] {
+        let r = try s.execute("select.quick", ["points": [[120, 400]], "size": 30, "mode": "new", "sampleAllLayers": .bool(sampleAllLayers)])
+        return try #require(r["bounds"]?.arrayValue).compactMap(\.intValue)
+    }
+
+    @Test func aLayerIsCutAtItsTransparencyAndACompositeAsBefore() throws {
+        let s = try session(.u8)
+        #expect(try click(s) == [100, 350, 400, 100], "Sample All Layers off takes the whole ramp")
+        try s.execute("select.deselect")
+        #expect(try click(s, sampleAllLayers: true) == [100, 350, 40, 100], "the composite is cut at the ramp's steps, the 100 block alone")
+    }
+
+    /// An adjustment layer has no pixels to sample, so the cut reads the composite.
+    @Test func anActiveAdjustmentLayerKeepsTheCompositeCut() throws {
+        let s = try session(.u8)
+        try s.execute("layer.newAdjustmentLayer.invert")
+        let active = try #require(s.active)
+        #expect(active.activeLayer.flatMap { active.doc.layer($0) }.map { $0.surface == nil } == true)
+        #expect(try click(s) == [100, 350, 40, 100])
+    }
+
+    /// 16-bit documents were not measured and keep their cut.
+    @Test func a16BitLayerKeepsItsCut() throws {
+        #expect(try click(session(.u16)) == [100, 350, 40, 100])
     }
 }
