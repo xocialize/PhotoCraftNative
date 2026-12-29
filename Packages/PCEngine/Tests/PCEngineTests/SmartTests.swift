@@ -914,6 +914,8 @@ enum SmartFixture {
         guard case .raster = try F.activeLayer(s).content else { Issue.record("raster"); return }
         let err = F.meanDiff(try F.flat(s), before)
         #expect(err < 2e-3, "\(err)")
+        let most = F.maxDiff(try F.flat(s), before)
+        #expect(most <= 2.0 / 255, "\(most)")
         // Distort keeps the projective placement for pixels.
         s = try F.session(8)
         try F.paint(s)
@@ -922,6 +924,63 @@ enum SmartFixture {
         before = try F.flat(s)
         try convertToLayers(s)
         #expect(F.meanDiff(try F.flat(s), before) < 2e-3)
+        let mostDistorted = F.maxDiff(try F.flat(s), before)
+        #expect(mostDistorted <= 2.0 / 255, "\(mostDistorted)")
+    }
+
+    /// A reduction ends at the edge of the contents' canvas, not at each layer's own: one that lies
+    /// inside it keeps the soft edge it had in the smart object.
+    @Test func convertToLayersKeepsTheEdgesOfInnerLayers() throws {
+        let s = try F.session(16)
+        // One flat colour below: a pattern hidden under the inner layer would show through its soft edge.
+        try s.edit("paint") { doc, active in
+            let fmt = doc.pixelFormat, id = try #require(active)
+            doc.withRaster(of: id) { $0.fill(PixelRect(x0: 0, y0: 5, x1: 40, y1: 38), with: fmt.components(fromRGBA: SIMD4(0.8, 0.35, 0.15, 1))) }
+        }
+        let id = try F.convert(s)
+        try s.execute("layer.smartObjects.editContents")
+        try s.execute("layer.new.layer", ["name": "Inner"])
+        try s.edit("paint") { doc, active in
+            let fmt = doc.pixelFormat, id = try #require(active)
+            doc.withRaster(of: id) { $0.fill(PixelRect(x0: 13, y0: 7, x1: 30, y1: 22), with: fmt.components(fromRGBA: SIMD4(0, 0, 1, 1))) }
+        }
+        try s.execute("layer.smartObjects.saveContents")
+        try s.execute("file.close")
+        try s.execute("edit.transform", ["layer": .id(id), "matrix": [0.4, 0, 0, 0.7, 10.25, 3.6]])
+        let before = try F.flat(s)
+        #expect(try convertToLayers(s)["group"]?.boolValue == true)
+        // Bicubic's halo beside the inner edge shows in the flattened contents only (a layer has no negative
+        // coverage), so the pictures agree on average and the outer edge exactly.
+        let after = try F.flat(s)
+        #expect(F.meanDiff(after, before) < 2e-3)
+        #expect(zip(after, before).allSatisfy { abs($0.w - $1.w) <= 1.01 / 255 })
+        // The inner layer spans x 15.45...22.25: whole inside, in part at both ends, not rounded to pixels.
+        let inner = try #require(try F.activeLayer(s).children?.first { $0.name == "Inner" }?.surface)
+        let row = inner.readRegion(PixelRect(x0: 15, y0: 14, x1: 23, y1: 15)), alpha = stride(from: 3, to: row.count, by: 4).map { row[$0] }
+        #expect(alpha[1..<7].allSatisfy { $0 > 0.95 } && (0.05...0.95).contains(alpha[0]) && (0.05...0.95).contains(alpha[7]), "\(alpha)")
+    }
+
+    /// Convert to Layers keeps an opaque border too when a linked mask reveals the contents up to the
+    /// canvas edge: the mask repeats the canvas edge as the pixels do, instead of fading to its hidden
+    /// default (photocraft #16932).
+    @Test func convertedLayersKeepAMaskedBorderOpaque() throws {
+        let s = try F.session(8), all = PixelRect(x0: 0, y0: 0, x1: F.W, y1: F.H)
+        try s.edit("setup") { doc, active in
+            let id = try #require(active), fmt = doc.pixelFormat
+            doc.withRaster(of: id) { $0.fill(all, with: fmt.components(fromRGBA: SIMD4(0.8, 0.35, 0.15, 1))) }
+            var mask = LayerMask.hideAll()
+            mask.surface.fill(all, with: [1])
+            doc.updateLayer(id) { $0.mask = mask }
+        }
+        try F.convert(s)
+        try s.execute("edit.transform", ["matrix": [0.5, 0, 0, 0.5, 16, 12]])
+        try convertToLayers(s)
+        let l = try F.activeLayer(s)
+        let mask = try #require(l.mask, "the contents keep their mask").surface, surf = try #require(l.surface)
+        let b = surf.contentBounds
+        #expect(b == PixelRect(x0: 16, y0: 12, x1: 48, y1: 36))
+        let alpha = surf.readRegion(b), shown = mask.readRegion(b)
+        #expect(shown.indices.allSatisfy { alpha[$0 * 4 + 3] * shown[$0] > 1 - 1e-6 }, "a fainter pixel")
     }
 
     @Test func convertToLayersRejectsWhatItCannotUnpack() throws {

@@ -6,9 +6,10 @@
 // bilinear or Catmull-Rom bicubic) per 256-px destination tile. Bicubic reductions are first
 // pre-filtered with a Bicubic Image Size, each source axis by its own scale, so shrinking neither
 // aliases nor blurs the axis that keeps its size; under a perspective map that reduces, Bicubic
-// filters each pixel for its own scale (TransformPerPixel.swift, on the CPU). Bilinear samples the
-// source directly. The CPU maps in f64 as photocraft does; the Metal kernel maps each pixel in
-// emulated IEEE binary64 (integer maths), so even exact ties floor to the same pixel.
+// filters each pixel for its own scale (TransformPerPixel.swift, on the CPU). A reduction repeats the
+// source's edge pixels, so the outline stays crisp (`Edge`). Bilinear samples the source directly.
+// The CPU maps in f64 as photocraft does; the Metal kernel maps each pixel in emulated IEEE binary64
+// (integer maths), so even exact ties floor to the same pixel.
 
 import Foundation
 import Metal
@@ -165,7 +166,7 @@ public enum Transform {
     /// `warp_surface_clipped_for_crop`).
     public static func warpSurfaceClippedForCrop(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp = .bicubic, clip: PixelRect,
                                                  on backend: Backend = .auto) -> Surface {
-        TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: true, backend: backend)
+        TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: interp, clip: clip, mode: .crop, backend: backend)
     }
 
     /// Warps a dense image (0 outside it) by `h`, sampling only inside `srcRect` (default: the
@@ -237,6 +238,27 @@ enum TransformKit {
         return (out, c)
     }
 
+    /// What a warp is for; it decides how a reduction filters and ends at the outline.
+    enum Mode: Sendable {
+        /// Free Transform of a layer, mask or selection.
+        case transform
+        /// A smart object's contents placed in the document (photocraft's warp with a canvas).
+        case placed
+        /// Perspective Crop.
+        case crop
+    }
+
+    /// How the outline of the source rect is drawn. The raw values are `pca_rs_warp`'s.
+    enum Edge: Int32, Hashable, Sendable, Codable {
+        /// Taps past the rect read nothing, so the outline fades over the kernel's width.
+        case fade = 0
+        /// Taps past the rect repeat its edge, and the share of a destination pixel that the rect
+        /// covers antialiases the outline.
+        case cover = 1
+        /// Taps past the rect repeat its edge, and every pixel of the destination is whole.
+        case hard = 2
+    }
+
     /// The warp after pre-reduction: inverse map, destination, and the horizon data per tile.
     struct Setup: Hashable, Sendable, Codable {
         var inv: Homography
@@ -245,6 +267,57 @@ enum TransformKit {
         /// The sign of the forward w over the source (plus the sampler's margin), if one-signed.
         var side: Double?
         var wLo: Double
+        var edge = Edge.fade
+        /// For `Edge.cover`: a destination pixel's extent in source pixels (an affine map's), and the
+        /// outline's sides (x0, y0, x1, y1), which `srcRect` holds rounded outwards after a reduction.
+        var extent = SIMD2(1.0, 1.0)
+        var sides = SIMD4(0.0, 0.0, 0.0, 0.0)
+    }
+
+    /// The outline of a warp: how it is drawn, a hard one's destination, and its sides in the source
+    /// that the warp samples, brought down with it by `reduce`.
+    struct Outline {
+        var edge: Edge
+        var box: PixelRect?
+        var sides: SIMD4<Double>
+        init(_ r: PixelRect, edge: Edge = .fade, box: PixelRect? = nil) {
+            self.edge = edge
+            self.box = box
+            sides = SIMD4(Double(r.x0), Double(r.y0), Double(r.x1), Double(r.y1))
+        }
+        mutating func reduce(_ sx: Double, _ sy: Double) { sides *= SIMD4(sx, sy, sx, sy) }
+    }
+
+    /// How a warp whose source Bicubic reduces first draws the outline. An upright box ends on whole
+    /// pixels, opaque, as Free Transform draws it (photocraft #25183, #28926); a turned or skewed one,
+    /// and a placed smart object, is antialiased. A box too thin to round to a pixel is antialiased
+    /// too, so that it leaves a trace.
+    static func outline(srcRect r: PixelRect, h: Homography, mode: Mode, reduced: Bool) -> Outline {
+        if !reduced || mode == .crop { return Outline(r) }
+        // A quarter turn keeps the box upright as well: the axes change places.
+        let m = h.m, turned = Homography([m[1], m[0], m[2], m[4], m[3], m[5], m[7], m[6], m[8]])
+        let upright = axisScales(h, r) != nil || axisScales(turned, PixelRect(x0: r.y0, y0: r.x0, x1: r.y1, y1: r.x1)) != nil
+        guard mode == .transform, upright, let box = roundedBounds(r, h), !box.isEmpty else { return Outline(r, edge: .cover) }
+        return Outline(r, edge: .hard, box: box)
+    }
+
+    /// The pixel rect between the warped corners of `r`, rounded, or nil when one isn't finite
+    /// (photocraft `rounded_bounds`). Halves round up, also below zero, and so does one that rounding
+    /// errors leave a hair short: both sides of a box scaled about its centre then go the same way.
+    static func roundedBounds(_ r: PixelRect, _ h: Homography) -> PixelRect? {
+        let c = corners(r, h)
+        guard c.allSatisfy({ $0.0.isFinite && $0.1.isFinite }) else { return nil }
+        func side(_ v: Double) -> Int32 { ResampleKit.i32(min(max((v + 0.5 + 1e-6).rounded(.down), -reach), reach)) }
+        let xs = c.map(\.0), ys = c.map(\.1)
+        return PixelRect(x0: side(xs.min()!), y0: side(ys.min()!), x1: side(xs.max()!), y1: side(ys.max()!))
+    }
+
+    /// How far from the origin a warp draws (photocraft `WARP_REACH`).
+    static let reach = Double(1 << 20)
+
+    /// The corners of `r` under `h`, clockwise from the top left.
+    static func corners(_ r: PixelRect, _ h: Homography) -> [(Double, Double)] {
+        [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map { h.apply(Double($0.0), Double($0.1)) }
     }
 
     /// The Image Size steps (scale along x, along y) that reduce the source before `h` samples it.
@@ -252,8 +325,8 @@ enum TransformKit {
     /// 1:1 and an axis that keeps its size stays sharp (photocraft #4864, #27069). Bilinear and
     /// Nearest sample the source directly, and a perspective map has no factor of its own: `PerPixel`
     /// filters it. Perspective Crop has one factor.
-    static func reductions(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool) -> [(sx: Double, sy: Double)] {
-        if crop { return prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip).map { [($0, $0)] } ?? [] }
+    static func reductions(srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, mode: Mode) -> [(sx: Double, sy: Double)] {
+        if mode == .crop { return prefilter(srcRect: srcRect, h: h, interp: interp, clip: clip).map { [($0, $0)] } ?? [] }
         guard interp == .bicubic, let k = scales(h, srcRect) else { return [] }
         func factor(_ k: Double) -> Double { k < 0.999 && k > 0 ? max(k, 1.0 / 64) : 1 }
         return [(factor(k.x), 1), (1, factor(k.y))].filter { $0.0 < 1 || $0.1 < 1 }
@@ -342,11 +415,10 @@ enum TransformKit {
 
     /// photocraft `warp` after the pre-reduction: the destination and horizon data, nil when
     /// nothing is drawn.
-    static func setup(srcRect: PixelRect, h: Homography, clip: PixelRect?) -> Setup? {
+    static func setup(srcRect: PixelRect, h: Homography, clip: PixelRect?, outline: Outline? = nil) -> Setup? {
         guard let inv = h.inverse() else { return nil }
         // Destination bounds: the warped corners (plus a pixel for filter support).
-        let corners = [(srcRect.x0, srcRect.y0), (srcRect.x1, srcRect.y0), (srcRect.x1, srcRect.y1), (srcRect.x0, srcRect.y1)]
-            .map { h.apply(Double($0.0), Double($0.1)) }
+        let corners = corners(srcRect, h)
         // A sampled pixel's inverse w is 1 / (forward w at its source point). While the forward w
         // keeps one sign over the source (plus the margin the sampler reads), every sampled pixel lies
         // at least `wLo` from the inverse horizon, so clipping a tile there keeps its footprint exact
@@ -356,8 +428,9 @@ enum TransformKit {
         let side = [1.0, -1.0].first { s in fwdW.allSatisfy { s * $0 > 0 } }
         let wLo = 1 / fwdW.reduce(0.0) { max($0, abs($1)) }
         let finite = corners.allSatisfy { $0.0.isFinite && $0.1.isFinite }
-        let lim = Double(1 << 20)
+        let lim = reach
         func bounds() -> PixelRect {
+            if let box = outline?.box { return box }
             let xs = corners.map(\.0), ys = corners.map(\.1)
             let bx0 = ResampleKit.i32(max(xs.reduce(Double.greatestFiniteMagnitude, min).rounded(.down), -lim)) - 1
             let by0 = ResampleKit.i32(max(ys.reduce(Double.greatestFiniteMagnitude, min).rounded(.down), -lim)) - 1
@@ -373,7 +446,14 @@ enum TransformKit {
         case .none: return nil
         }
         if dst.isEmpty { return nil }
-        return Setup(inv: inv, srcRect: srcRect, dst: dst, side: side, wLo: wLo)
+        var s = Setup(inv: inv, srcRect: srcRect, dst: dst, side: side, wLo: wLo)
+        if let outline {
+            (s.edge, s.sides) = (outline.edge, outline.sides)
+            func extent(_ a: Double, _ b: Double) -> Double { let e = abs(a) + abs(b); return e.isFinite && e > 1e-12 ? e : 1 }
+            let j = inv.jacobian((Double(dst.x0) + Double(dst.x1)) / 2, (Double(dst.y0) + Double(dst.y1)) / 2)
+            s.extent = SIMD2(extent(j[0], j[1]), extent(j[2], j[3]))
+        }
+        return s
     }
 
     /// The source footprint of destination tile `t` (photocraft's per-tile set-up), grown by the
@@ -416,8 +496,9 @@ enum TransformKit {
     static func renderTile(_ s: Setup, _ t: PixelRect, interp: Interp, foot: PixelRect, px: UnsafeBufferPointer<Float>, n: Int,
                            into outp: UnsafeMutableBufferPointer<Float>, stride ow: Int, origin: (Int32, Int32)) -> Bool {
         let inv = s.inv, sr = s.srcRect, a = n - 1
-        let fw = foot.width
-        @inline(__always) func at(_ x: Int32, _ y: Int32, _ c: Int) -> Double {
+        let fw = foot.width, repeats = s.edge != .fade
+        @inline(__always) func at(_ x0: Int32, _ y0: Int32, _ c: Int) -> Double {
+            let x = repeats ? min(max(x0, sr.x0), sr.x1 - 1) : x0, y = repeats ? min(max(y0, sr.y0), sr.y1 - 1) : y0
             if x < foot.x0 || y < foot.y0 || x >= foot.x1 || y >= foot.y1 { return 0 }
             return Double(px[(Int(y - foot.y0) * fw + Int(x - foot.x0)) * n + c])
         }
@@ -427,7 +508,7 @@ enum TransformKit {
             for x in t.x0..<t.x1 {
                 var (u, v) = inv.apply(Double(x) + 0.5, Double(y) + 0.5)
                 u -= 0.5; v -= 0.5
-                if u < Double(sr.x0) - 1 || v < Double(sr.y0) - 1 || u > Double(sr.x1) || v > Double(sr.y1) { continue }
+                if s.edge != .hard, u < Double(sr.x0) - 1 || v < Double(sr.y0) - 1 || u > Double(sr.x1) || v > Double(sr.y1) { continue }
                 for c in 0..<n { acc[c] = 0 }
                 switch interp {
                 case .nearest:
@@ -452,6 +533,10 @@ enum TransformKit {
                         }
                     }
                 }
+                if s.edge == .cover {
+                    let k = covered(u + 0.5, s.extent.x, s.sides.x, s.sides.z) * covered(v + 0.5, s.extent.y, s.sides.y, s.sides.w)
+                    for c in 0..<n { acc[c] *= k }
+                }
                 let al = min(max(acc[a], 0), 1)
                 if al <= 0 { continue }
                 any = true
@@ -467,6 +552,13 @@ enum TransformKit {
             }
         }
         return any
+    }
+
+    /// How much of a destination pixel centred on the source coordinate `p` the source's `lo..<hi`
+    /// covers, by the nearer of the two sides; `extent` is the pixel's own in source pixels.
+    @inline(__always)
+    static func covered(_ p: Double, _ extent: Double, _ lo: Double, _ hi: Double) -> Double {
+        min(max(min(p - lo, hi - p) / extent + 0.5, 0), 1)
     }
 
     /// The destination tiles of `dst` (256-px grid, clipped).
@@ -502,17 +594,28 @@ enum TransformKit {
     }
 
     /// Pre-reduction and set-up shared by every path; returns the (possibly reduced) source, the
-    /// set-up, or nil when nothing is drawn.
-    static func prepare(_ img: FloatImage, srcRect: PixelRect, h h0: Homography, interp: Interp, clip: PixelRect?, crop: Bool = false,
-                        ctx: FilterContext, backend: Backend) throws -> (FloatImage, Setup)? {
+    /// set-up, or nil when nothing is drawn. Each reduction is stored as `storage`, clipped and rounded
+    /// for integers, as the surface it stands for is: an overshoot carried into the next step would
+    /// come out a few levels off the CPU's result.
+    static func prepare(_ img: FloatImage, srcRect: PixelRect, h h0: Homography, interp: Interp, clip: PixelRect?, mode: Mode = .transform,
+                        ctx: FilterContext, storage: SampleType = .f32, backend: Backend) throws -> (FloatImage, Setup)? {
         if srcRect.isEmpty || (clip?.isEmpty ?? false) { return nil }
         var src = img, h = h0, sr = srcRect
-        for (sx, sy) in reductions(srcRect: srcRect, h: h0, interp: interp, clip: clip, crop: crop) {
-            src = try Resample.resize(src, sx: sx, sy: sy, filter: .bicubic, context: ctx, on: backend)
+        let steps = reductions(srcRect: srcRect, h: h0, interp: interp, clip: clip, mode: mode)
+        var outline = outline(srcRect: srcRect, h: h0, mode: mode, reduced: !steps.isEmpty)
+        for (sx, sy) in steps {
+            src = try Resample.resize(src, sx: sx, sy: sy, filter: .bicubic, canvas: outline.edge == .fade ? nil : sr, context: ctx, on: backend)
+            if storage != .f32 {
+                src.data.withUnsafeMutableBufferPointer { b in
+                    let d = UnsafeSendable(b)
+                    parallelChunks(b.count, minChunk: 1 << 16) { for i in $0 { d.value[i] = ResampleKit.quantize(d.value[i], storage) } }
+                }
+            }
             h = h.mul(Homography([1 / sx, 0, 0, 0, 1 / sy, 0, 0, 0, 1]))
             sr = Resample.scaledRect(sr, sx: sx, sy: sy)
+            outline.reduce(sx, sy)
         }
-        guard let s = setup(srcRect: sr, h: h, clip: clip) else { return nil }
+        guard let s = setup(srcRect: sr, h: h, clip: clip, outline: outline) else { return nil }
         return (src, s)
     }
 
@@ -556,13 +659,13 @@ enum TransformKit {
 
     /// The surface-level warp (photocraft `warp`): per destination tile, reading only each tile's
     /// footprint, so memory stays bounded by the tile working set.
-    static func warpSurface(_ src0: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool = false,
+    static func warpSurface(_ src0: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, mode: Mode = .transform,
                             backend: Backend) -> Surface {
         let fmt0 = src0.format
         let fmt = fmt0.with(alpha: true)
         var out = Surface(format: fmt)
         if srcRect.isEmpty || (clip?.isEmpty ?? false) { return out }
-        if !crop, interp == .bicubic, scales(h, srcRect) == nil {
+        if mode != .crop, interp == .bicubic, scales(h, srcRect) == nil {
             guard let map = PerPixel(srcRect: srcRect, h: h, clip: clip) else { return out }
             let src = SurfaceCell(surface: (fmt0.alpha ? src0 : src0.converted(to: fmt)).withTransparentDefault(within: srcRect))
             // Drawing only throws where reducing a cell does, and a surface's never does.
@@ -575,7 +678,7 @@ enum TransformKit {
         let ctx = FilterContext(bounds: srcRect, format: fmt)
         if backend != .cpu, AlgoGPU.isAvailable {
             do {
-                if let r = try warpSurfaceDense(src0, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop, ctx: ctx), !r.rect.isEmpty {
+                if let r = try warpSurfaceDense(src0, srcRect: srcRect, h: h, interp: interp, clip: clip, mode: mode, ctx: ctx), !r.rect.isEmpty {
                     ResampleKit.write(&out, r.rect, r.data)
                 }
                 ResampleKit.prune(&out)
@@ -587,12 +690,16 @@ enum TransformKit {
         // Pre-reduce on the CPU (Image Size of the whole surface).
         var src = src0
         var hh = h, sr = srcRect
-        for (sx, sy) in reductions(srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop) {
-            src = Resample.resizeSurface(src, sx: sx, sy: sy, filter: .bicubic, on: .cpu)
+        let steps = reductions(srcRect: srcRect, h: h, interp: interp, clip: clip, mode: mode)
+        var outline = outline(srcRect: srcRect, h: h, mode: mode, reduced: !steps.isEmpty)
+        for (sx, sy) in steps {
+            src = outline.edge == .fade ? Resample.resizeSurface(src, sx: sx, sy: sy, filter: .bicubic, on: .cpu)
+                : Resample.resizeSurfaceInCanvas(src, sx: sx, sy: sy, filter: .bicubic, canvas: sr, on: .cpu)
             hh = hh.mul(Homography([1 / sx, 0, 0, 0, 1 / sy, 0, 0, 0, 1]))
             sr = Resample.scaledRect(sr, sx: sx, sy: sy)
+            outline.reduce(sx, sy)
         }
-        guard let s = setup(srcRect: sr, h: hh, clip: clip) else { return out }
+        guard let s = setup(srcRect: sr, h: hh, clip: clip, outline: outline) else { return out }
         let n = fmt.channels
         let addAlpha = !fmt0.alpha
         let ts = tiles(s.dst)
@@ -631,7 +738,7 @@ enum TransformKit {
     /// The surface warp through the dense image path (GPU), when the source and result are small
     /// enough to hold and the surface's default pixel is transparent; nil when nothing is drawn,
     /// throws to fall back to the tiled CPU path.
-    static func warpSurfaceDense(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, crop: Bool,
+    static func warpSurfaceDense(_ src: Surface, srcRect: PixelRect, h: Homography, interp: Interp, clip: PixelRect?, mode: Mode,
                                  ctx: FilterContext) throws -> FloatImage? {
         // Without alpha, photocraft's conversion makes the default pixel opaque; the dense image
         // reads transparency outside the content, so those surfaces stay on the CPU path.
@@ -642,7 +749,8 @@ enum TransformKit {
         if content.width > m || content.height > m || content.area > 1 << 26 { throw FilterError.gpuUnsupported("large source") }
         let n = src.format.with(alpha: true).channels
         let img = FloatImage(rect: content, channels: n, data: readWithAlpha(src, content, addAlpha: !src.format.alpha))
-        guard let (s0, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, crop: crop, ctx: ctx, backend: .auto) else { return nil }
+        guard let (s0, s) = try prepare(img, srcRect: srcRect, h: h, interp: interp, clip: clip, mode: mode, ctx: ctx, storage: src.format.sample,
+                                         backend: .auto) else { return nil }
         if max(s0.width, s0.height, s.dst.width, s.dst.height) > m || s.dst.area > 1 << 26 { throw FilterError.gpuUnsupported("large result") }
         // The filter takes one image spanning the source and the result: far apart, that is mostly empty
         // and may be past any memory, so those go through the tiles (TransformCommands.backend's rule).
@@ -662,9 +770,8 @@ extension TransformKit {
         var rectLo: SIMD2<Int32>
         var rectHi: SIMD2<Int32>
         var interp: Int32
-        var pad0: Int32 = 0
-        var pad1: Int32 = 0
-        var pad2: Int32 = 0
+        var edge: Int32
+        var extent: SIMD2<Float>
     }
 
     /// The warp of one set-up as a filter over `setup.dst` (the source has alpha).
@@ -680,9 +787,10 @@ extension TransformKit {
         }
 
         func encodeGPU(_ pass: GPUPass) throws {
-            let mb = try pass.buffer(setup.inv.m.map(\.bitPattern))
-            let sr = setup.srcRect
-            try pass.dispatchOut("pca_rs_warp", params: WarpParams(rectLo: SIMD2(sr.x0, sr.y0), rectHi: SIMD2(sr.x1, sr.y1), interp: interp.code),
+            let sr = setup.srcRect, sides = SIMD4(repeating: 0.5) - setup.sides
+            let mb = try pass.buffer((setup.inv.m + [sides.x, sides.y, sides.z, sides.w]).map(\.bitPattern))
+            try pass.dispatchOut("pca_rs_warp", params: WarpParams(rectLo: SIMD2(sr.x0, sr.y0), rectHi: SIMD2(sr.x1, sr.y1), interp: interp.code,
+                                                                    edge: setup.edge.rawValue, extent: SIMD2<Float>(setup.extent)),
                                  buffers: [mb])
         }
     }

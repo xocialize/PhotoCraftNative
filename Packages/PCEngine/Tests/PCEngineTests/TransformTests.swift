@@ -100,6 +100,28 @@ import Testing
         #expect((sel.y0, sel.y1) == (60, 70), "selection moves too")
     }
 
+    /// Selected pixels that are reduced end at their own edge, not at the layer's: the edge pixels repeat
+    /// (photocraft #3773), so the part cut out of a layer stays opaque to its last pixel, as a layer of
+    /// just those pixels would.
+    @Test func selectedPixelsKeepAnOpaqueEdgeWhenReduced() throws {
+        let s = try session()
+        try s.edit("paint") { doc, a in
+            let id = try #require(a)
+            doc.withRaster(of: id) { $0.fill(PixelRect(x0: 0, y0: 0, x1: 60, y1: 40), with: [1, 0, 0, 1]) }
+        }
+        try s.execute("select.rect", ["x": 10, "y": 5, "width": 40, "height": 30])
+        try s.execute("edit.transform", ["matrix": [0.45, 0, 0, 0.7, 60, 50]])
+        let surf = try #require(active(s)?.surface)
+        // x 10...50 → 64.5...82.5, y 5...35 → 53.5...74.5; halves round up.
+        let moved = surf.readRegion(rect(60, 48, 90, 80)), box = rect(65, 54, 83, 75)
+        for y: Int32 in 48..<80 {
+            for x: Int32 in 60..<90 {
+                let alpha = moved[(Int(y - 48) * 30 + Int(x - 60)) * 4 + 3]
+                #expect(alpha == (box.contains(x: x, y: y) ? 1 : 0), "(\(x), \(y)): \(alpha)")
+            }
+        }
+    }
+
     /// `"selection": "ignore"`: the whole layer moves though a selection is active, and the selection stays where it
     /// was (a host's Move of whole layers; PixelAgencyEditor lifted the selection around the command for this).
     @Test func ignoringTheSelectionMovesTheWholeLayerAndLeavesTheSelection() throws {

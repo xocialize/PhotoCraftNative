@@ -85,7 +85,8 @@ public enum MeshWarp {
         if near(a, 1) && near(b, 0) && near(c, 0) && near(d, 1) && near(e, e.rounded()) && near(f, f.rounded()) {
             return Resample.translateSurface(src, dx: ResampleKit.i32(e.rounded()), dy: ResampleKit.i32(f.rounded()))
         }
-        return Transform.warpSurface(src, srcRect: srcRect, h: Homography([a, c, e, b, d, f, 0, 0, 1]), interp: .bicubic, on: backend)
+        return TransformKit.warpSurface(src, srcRect: srcRect, h: Homography([a, c, e, b, d, f, 0, 0, 1]), interp: .bicubic, clip: nil, mode: .placed,
+                                        backend: backend)
     }
 
     /// `placeSource` through a projective map `h` (source → document; Distort, Perspective): the
@@ -98,7 +99,7 @@ public enum MeshWarp {
                 return h.apply(u, v)
             }, interp: .bicubic, on: backend)
         }
-        return Transform.warpSurface(src, srcRect: srcRect, h: h, interp: .bicubic, on: backend)
+        return TransformKit.warpSurface(src, srcRect: srcRect, h: h, interp: .bicubic, clip: nil, mode: .placed, backend: backend)
     }
 
     /// `warpMeshSurface` on a dense image (0 outside it), sampling inside `srcRect` (default: the

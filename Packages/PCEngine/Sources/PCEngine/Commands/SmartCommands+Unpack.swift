@@ -15,8 +15,9 @@ import PCPlatform
 
 extension SmartCommands {
     /// The smart object's contents as layers in `doc`'s colour model, profile and depth, still in
-    /// source pixel coordinates. A Background becomes a normal layer (it can't sit above others).
-    static func unpackContents(_ s: Session, _ doc: Document, _ sm: SmartObject, intent: RenderingIntent, bpc: Bool) throws -> [Layer] {
+    /// source pixel coordinates, and the contents' canvas. A Background becomes a normal layer (it can't
+    /// sit above others).
+    static func unpackContents(_ s: Session, _ doc: Document, _ sm: SmartObject, intent: RenderingIntent, bpc: Bool) throws -> (layers: [Layer], canvas: PixelRect) {
         guard let (name, bytes) = try authorizedSourceBytes(s, "layer.smartObjects.convertToLayers", doc.metadata, sm.source) else {
             throw other("the smart object's contents are unavailable (missing linked file?)")
         }
@@ -42,7 +43,7 @@ extension SmartCommands {
             }
             embedNested(src.metadata, &layers[i])
         }
-        return layers
+        return (layers, src.bounds)
     }
 
     /// Nested PSD placed layers find their files in the contents' own global blocks, which stay
@@ -58,7 +59,7 @@ extension SmartCommands {
     /// Moves unpacked layers from source pixels to where the smart object placed them: an exact
     /// shift for whole-pixel moves, else its transform (type, shapes and nested smart objects
     /// stay live; Distort and Perspective need them rasterized, as Free Transform does).
-    static func unpackPlace(_ s: Session, _ doc: Document, _ sm: SmartObject, _ layers: inout [Layer]) throws {
+    static func unpackPlace(_ s: Session, _ doc: Document, _ sm: SmartObject, canvas: PixelRect, _ layers: inout [Layer]) throws {
         if let w = sm.warp, !w.isIdentity {
             throw other("a warped smart object can't be converted to layers; rasterize it instead (Layer › Smart Objects › Rasterize)")
         }
@@ -82,7 +83,7 @@ extension SmartCommands {
         let h = TransformCommands.placement(sm)
         let affine: PCAffine? = sm.perspective == nil ? sm.transform : nil
         for i in layers.indices {
-            try released(&layers[i]) { l in try TransformCommands.transformLayer(nil, Locks(), &l, h, affine, .bicubic) }
+            try released(&layers[i]) { l in try TransformCommands.transformLayer(nil, Locks(), &l, h, affine, .bicubic, canvas: canvas) }
             TransformCommands.refreshText(doc, &layers[i], services: s.services)
         }
     }
@@ -163,8 +164,8 @@ extension SmartCommands {
         let doc = st.doc
         guard let so = doc.layer(id) else { throw EngineError.noLayer(id) }
         let sm = try smart(doc, id)
-        var layers = try unpackContents(s, doc, sm, intent: c.renderingIntent, bpc: c.bpc)
-        try unpackPlace(s, doc, sm, &layers)
+        var (layers, canvas) = try unpackContents(s, doc, sm, intent: c.renderingIntent, bpc: c.bpc)
+        try unpackPlace(s, doc, sm, canvas: canvas, &layers)
         let discarded = sm.smartFilters.count
         var out = unpacked(so, layers)
         // Contents keep their layer ids; a second instance unpacked in the same document (or a

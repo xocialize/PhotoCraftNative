@@ -7,9 +7,8 @@
 // The source is reduced by 2⁻ᵃ along x and 2⁻ᵇ along y into octave cells (a, b), (0, 0) being the
 // source itself. A pixel samples, along each axis, the finest octave no smaller than its own factor,
 // with the sampler's kernel widened by what that octave leaves, and fades into the next octave before
-// the kernel gets twice as wide. Cells are built only where a pixel reads them. A pixel that isn't
-// reduced samples the source as `renderTile` does; where the outline is reduced it fades like the
-// reduced image of an affine warp, over about one destination pixel.
+// the kernel gets twice as wide. Cells are built only where a pixel reads them. Taps past the source
+// repeat its edge, and a pixel's coverage alone antialiases the outline.
 //
 // CPU only: the Metal warp reads one source image, so `.auto` draws a map that reduces nowhere on the
 // GPU and any other here.
@@ -23,8 +22,8 @@ protocol OctaveSource: Sendable {
     func hasData(in r: PixelRect) -> Bool
     /// The pixels in `r`, nothing outside it.
     func cropped(to r: PixelRect) -> Self
-    /// Image Size (Bicubic) by (`sx`, `sy`) about the document origin.
-    func reduced(sx: Double, sy: Double) throws -> Self
+    /// Image Size (Bicubic) by (`sx`, `sy`) about the document origin, the edge of `canvas` repeating.
+    func reduced(sx: Double, sy: Double, canvas: PixelRect) throws -> Self
     /// `r` as straight samples, alpha last.
     func samples(_ r: PixelRect) -> [Float]
 }
@@ -44,8 +43,8 @@ struct SurfaceCell: OctaveSource {
         out.putTiles(whole)
         return SurfaceCell(surface: out)
     }
-    func reduced(sx: Double, sy: Double) -> SurfaceCell {
-        SurfaceCell(surface: Resample.resizeSurface(surface, sx: sx, sy: sy, filter: .bicubic, on: .cpu))
+    func reduced(sx: Double, sy: Double, canvas: PixelRect) -> SurfaceCell {
+        SurfaceCell(surface: Resample.resizeSurfaceInCanvas(surface, sx: sx, sy: sy, filter: .bicubic, canvas: canvas, on: .cpu))
     }
     func samples(_ r: PixelRect) -> [Float] { surface.readRegion(r) }
 }
@@ -56,9 +55,10 @@ struct ImageCell: OctaveSource {
     let backend: Backend
     func hasData(in r: PixelRect) -> Bool { !r.intersect(image.rect).isEmpty }
     func cropped(to r: PixelRect) -> ImageCell { ImageCell(image: image.crop(r.intersect(image.rect)), context: context, backend: backend) }
-    func reduced(sx: Double, sy: Double) throws -> ImageCell {
+    func reduced(sx: Double, sy: Double, canvas: PixelRect) throws -> ImageCell {
         if image.rect.isEmpty { return self }
-        return ImageCell(image: try Resample.resize(image, sx: sx, sy: sy, filter: .bicubic, context: context, on: backend), context: context, backend: backend)
+        return ImageCell(image: try Resample.resize(image, sx: sx, sy: sy, filter: .bicubic, canvas: canvas, context: context, on: backend),
+                         context: context, backend: backend)
     }
     func samples(_ r: PixelRect) -> [Float] { image.crop(r).data }
 }
@@ -77,8 +77,6 @@ extension TransformKit {
         static let maxTaps = 9
 
         let h: Homography
-        /// The destination and the source, with `wLo` taken over all a drawn pixel can lie beyond the
-        /// source, so that a tile is skipped only when none of its pixels draws.
         let setup: Setup
         /// The columns and rows of every octave's cells.
         let columns: [(lo: Int32, hi: Int32)]
@@ -86,13 +84,7 @@ extension TransformKit {
 
         /// nil when nothing is drawn.
         init?(srcRect: PixelRect, h: Homography, clip: PixelRect?) {
-            guard var s = TransformKit.setup(srcRect: srcRect, h: h, clip: clip) else { return nil }
-            if let side = s.side {
-                let m = Double(Self.reach)
-                let far = [(srcRect.x0, srcRect.y0, -m, -m), (srcRect.x1, srcRect.y0, m, -m), (srcRect.x1, srcRect.y1, m, m), (srcRect.x0, srcRect.y1, -m, m)]
-                    .map { side * h.w(Double($0.0) + $0.2, Double($0.1) + $0.3) }
-                s.wLo = 1 / far.reduce(0, max)
-            }
+            guard let s = TransformKit.setup(srcRect: srcRect, h: h, clip: clip) else { return nil }
             self.h = h
             setup = s
             let cells = (0..<Self.levels).map { Resample.scaledRect(srcRect, sx: Self.scale($0), sy: Self.scale($0)) }
@@ -123,22 +115,19 @@ extension TransformKit {
                 next = Int(a) + 1 < PerPixel.levels ? max((t - PerPixel.fadeStart) / (1 - PerPixel.fadeStart), 0) : 0
             }
 
-            /// Not reduced: the sampler's own kernel on the source.
-            @inline(__always)
-            var plain: Bool { octave == 0 && widen == 1 && next == 0 }
-
             /// Entry `i` (0 or 1): its octave, kernel factor and weight, 0 for one it doesn't read.
             @inline(__always)
             func entry(_ i: Int) -> (a: Int, r: Double, w: Double) { i == 0 ? (octave, widen, 1 - next) : (octave + 1, 1, next) }
         }
 
-        /// A destination pixel's filter: its source point and each axis's octaves.
+        /// A destination pixel's filter: its source point, each axis's octaves, and how much of the
+        /// pixel the warped source covers (the outline's antialiasing).
         struct PixelFilter {
             var u: Double
             var v: Double
             var x: Axis
             var y: Axis
-            var plain: Bool { x.plain && y.plain }
+            var coverage: Double
         }
 
         /// The filter of destination pixel (`x`, `y`), or nil when it draws nothing.
@@ -147,52 +136,68 @@ extension TransformKit {
             let px = Double(x) + 0.5, py = Double(y) + 0.5
             if let side = setup.side, !(side * setup.inv.w(px, py) > 0) { return nil }
             let (u, v) = setup.inv.apply(px, py)
-            let r = setup.srcRect, m = Double(Self.reach)
-            // No pixel further out than a filter reaches (nor a NaN) draws.
-            guard u >= Double(r.x0) - m, u <= Double(r.x1) + m, v >= Double(r.y0) - m, v <= Double(r.y1) + m else { return nil }
+            guard u.isFinite, v.isFinite else { return nil }
+            // The pixel's extent in source pixels, and the share of it that lies on the source.
+            let back = setup.inv.jacobian(px, py), r = setup.srcRect
+            func share(_ p: Double, _ extent: Double, _ lo: Int32, _ hi: Int32) -> Double {
+                let e = extent.isFinite && extent > 1e-12 ? extent : 1
+                return min(max((min(p + e / 2, Double(hi)) - max(p - e / 2, Double(lo))) / e, 0), 1)
+            }
+            let coverage = share(u, abs(back[0]) + abs(back[1]), r.x0, r.x1) * share(v, abs(back[2]) + abs(back[3]), r.y0, r.y1)
+            guard coverage > 0 else { return nil }
+            // Close to the horizon the extent at the pixel's centre reaches much further than the pixel
+            // does. Tiles are skipped by their exact footprint, so a pixel must be too, or a clip would
+            // change it.
+            let centred = u >= Double(r.x0) && u <= Double(r.x1) && v >= Double(r.y0) && v <= Double(r.y1)
+            if !centred, TransformKit.footprint(setup, PixelRect(x0: x, y0: y, x1: x + 1, y1: y + 1), margin: 0) == nil { return nil }
             // Unlike a whole-layer factor, one just below 1 isn't rounded to 1: the filter must change
             // continuously from pixel to pixel.
             let (fx, fy) = TransformKit.axisFactors(h.jacobian(u, v)) { $0.isFinite && $0 > 0 ? min(max($0, 1.0 / 64), 1) : 1 }
-            return PixelFilter(u: u, v: v, x: Axis(fx), y: Axis(fy))
+            // Further out than a filter reaches, every tap is the edge pixel. Next to the horizon the point
+            // can lie so far away that a `Double` no longer tells one tap from the next.
+            func near(_ p: Double, _ lo: Int32, _ hi: Int32) -> Double { min(max(p, Double(lo) - Double(Self.reach)), Double(hi) + Double(Self.reach)) }
+            return PixelFilter(u: near(u, r.x0, r.x1), v: near(v, r.y0, r.y1), x: Axis(fx), y: Axis(fy), coverage: coverage)
         }
 
         /// Where a kernel widened by `r` reads in octave `a` for the source coordinate `u`: its centre
-        /// and the first and last pixel, nil when it draws nothing because even the outermost pixel of
-        /// the cell's `lo..<hi` lies beyond the kernel's positive part.
+        /// and the first and last pixel, before the cell's edge clamps them.
         @inline(__always)
-        static func span(_ u: Double, _ a: Int, _ r: Double, _ range: (lo: Int32, hi: Int32)) -> (p: Double, first: Int, last: Int)? {
+        static func span(_ u: Double, _ a: Int, _ r: Double) -> (p: Double, first: Int, last: Int) {
             let p = u * scale(a) - 0.5
-            if p < Double(range.lo) - r || p > Double(range.hi) - 1 + r { return nil }
             return (p, Int((p - 2 * r).rounded(.down)) + 1, Int((p + 2 * r).rounded(.up)) - 1)
         }
+
+        /// Pixel `i` of a row `lo..<hi`, whose edges repeat outwards (photocraft's pixel stretch, #3773).
+        @inline(__always)
+        static func edge(_ i: Int, _ range: (lo: Int32, hi: Int32)) -> Int { max(min(i, Int(range.hi) - 1), Int(range.lo)) }
 
         /// What one destination tile reads: per cell, the box of every tap its pixels take there.
         struct Plan {
             var tile: PixelRect
             /// By `a * levels + b`.
             var boxes: [PixelRect]
-            /// Whether no pixel of the tile is reduced.
-            var plain: Bool
         }
 
         func plan(_ tile: PixelRect, _ src: some OctaveSource) -> Plan? {
-            guard let foot = TransformKit.footprint(setup, tile, margin: Self.reach), src.hasData(in: foot) else { return nil }
+            guard TransformKit.footprint(setup, tile) != nil, let reads = TransformKit.footprint(setup, tile, margin: 3 + Self.reach), src.hasData(in: reads)
+            else { return nil }
             // Bounds as (x0, y0, −x1, −y1), so one `min` grows them.
             let none = SIMD4<Int32>(repeating: .max)
             var bounds = [SIMD4<Int32>](repeating: none, count: Self.levels * Self.levels)
-            var plain = true
             for y in tile.y0..<tile.y1 {
                 for x in tile.x0..<tile.x1 {
                     guard let f = filter(x, y) else { continue }
                     for i in 0..<2 {
                         let ex = f.x.entry(i)
-                        guard ex.w > 0, let sx = Self.span(f.u, ex.a, ex.r, columns[ex.a]) else { continue }
+                        guard ex.w > 0 else { continue }
+                        let sx = Self.span(f.u, ex.a, ex.r), cx = columns[ex.a]
                         for j in 0..<2 {
                             let ey = f.y.entry(j)
-                            guard ey.w > 0, let sy = Self.span(f.v, ey.a, ey.r, rows[ey.a]) else { continue }
-                            let box = SIMD4<Int32>(Int32(clamping: sx.first), Int32(clamping: sy.first), Int32(clamping: -sx.last - 1), Int32(clamping: -sy.last - 1))
+                            guard ey.w > 0 else { continue }
+                            let sy = Self.span(f.v, ey.a, ey.r), cy = rows[ey.a]
+                            let box = SIMD4<Int32>(Int32(Self.edge(sx.first, cx)), Int32(Self.edge(sy.first, cy)),
+                                                   Int32(-Self.edge(sx.last, cx) - 1), Int32(-Self.edge(sy.last, cy) - 1))
                             let k = ex.a * Self.levels + ey.a
-                            if !f.plain { plain = false }
                             bounds[k] = pointwiseMin(bounds[k], box)
                         }
                     }
@@ -202,7 +207,7 @@ extension TransformKit {
             let boxes = bounds.enumerated().map { k, b in
                 b == none ? PixelRect.empty : PixelRect(x0: b.x, y0: b.y, x1: -b.z, y1: -b.w).intersect(cell(k / Self.levels, k % Self.levels))
             }
-            return Plan(tile: tile, boxes: boxes, plain: plain)
+            return Plan(tile: tile, boxes: boxes)
         }
 
         /// The source pixels an octave `a` reduction reads for its pixels `lo..<hi`: its filter reaches
@@ -213,7 +218,8 @@ extension TransformKit {
         }
 
         /// The cells with the pixels of `parts` (by `a * levels + b`), those of one `a` sharing the
-        /// reduction along x. Cell (0, 0) is `src`.
+        /// reduction along x. Cell (0, 0) is `src`. Reductions repeat the source rect's edges, so that
+        /// only a pixel's coverage softens the outline.
         func cells<S: OctaveSource>(_ src: S, _ parts: [PixelRect]) throws -> [S?] {
             var out = [S?](repeating: nil, count: parts.count)
             if !parts[0].isEmpty { out[0] = src }
@@ -227,51 +233,34 @@ extension TransformKit {
                 if need.isEmpty { continue }
                 let (x0, x1) = Self.reads(a, need.x0, need.x1)
                 var shared = src.cropped(to: PixelRect(x0: x0, y0: need.y0, x1: x1, y1: need.y1).intersect(setup.srcRect))
-                if a > 0 { shared = try shared.reduced(sx: Self.scale(a), sy: 1) }
+                if a > 0 { shared = try shared.reduced(sx: Self.scale(a), sy: 1, canvas: setup.srcRect) }
                 for b in wanted {
-                    let cell = shared.cropped(to: strip(b).intersect(cell(a, 0)))
-                    out[a * Self.levels + b] = b > 0 ? try cell.reduced(sx: 1, sy: Self.scale(b)) : cell
+                    let part = shared.cropped(to: strip(b).intersect(cell(a, 0)))
+                    out[a * Self.levels + b] = b > 0 ? try part.reduced(sx: 1, sy: Self.scale(b), canvas: cell(a, 0)) : part
                 }
             }
             return out
         }
 
-        /// The weights of the bicubic kernel widened by `r` around `p` for the pixels `first...last`,
-        /// normalised.
+        /// The normalised weights of the bicubic kernel widened by `r` around `p` for the pixels it reads
+        /// of a row `range`, and the first and last of those. A tap past the row's edge counts on the
+        /// outermost pixel.
         @inline(__always)
-        static func weights(_ p: Double, _ r: Double, _ first: Int, _ last: Int, _ w: UnsafeMutablePointer<Double>) {
+        static func weights(_ s: (p: Double, first: Int, last: Int), _ r: Double, _ range: (lo: Int32, hi: Int32),
+                            _ w: UnsafeMutablePointer<Double>) -> (first: Int, last: Int) {
+            let a = edge(s.first, range), b = edge(s.last, range)
+            for i in 0...(b - a) { w[i] = 0 }
             var sum = 0.0
-            for i in first...last {
-                let k = ResampleKit.keysWeight((p - Double(i)) / r, -0.5)
-                w[i - first] = k
+            for i in s.first...s.last {
+                let k = ResampleKit.keysWeight((s.p - Double(i)) / r, -0.5)
+                w[edge(i, range) - a] += k
                 sum += k
             }
-            for i in 0...(last - first) { w[i] /= sum }
+            for i in 0...(b - a) { w[i] /= sum }
+            return (a, b)
         }
 
-        /// Adds what an unreduced pixel reads of the source to `acc`, bit for bit as `renderTile` does, so
-        /// that a clip without any reduced pixel, which that draws, matches a larger one.
-        @inline(__always)
-        private func direct(_ f: PixelFilter, _ px: [Float], _ box: PixelRect, _ n: Int, _ acc: UnsafeMutablePointer<Double>) {
-            if px.isEmpty || Self.span(f.u, 0, 1, columns[0]) == nil || Self.span(f.v, 0, 1, rows[0]) == nil { return }
-            let u = f.u - 0.5, v = f.v - 0.5, ix = Int(u.rounded(.down)), iy = Int(v.rounded(.down))
-            let cx = catmullRom(u - Double(ix)), cy = catmullRom(v - Double(iy))
-            let wx = SIMD4(cx.0, cx.1, cx.2, cx.3), wy = SIMD4(cy.0, cy.1, cy.2, cy.3)
-            px.withUnsafeBufferPointer { p in
-                for j in 0..<4 {
-                    let y = iy - 1 + j
-                    if y < Int(box.y0) || y >= Int(box.y1) { continue }
-                    for i in 0..<4 {
-                        let x = ix - 1 + i
-                        if x < Int(box.x0) || x >= Int(box.x1) { continue }
-                        let k = wx[i] * wy[j], o = ((y - Int(box.y0)) * box.width + x - Int(box.x0)) * n
-                        for c in 0..<n { acc[c] += Double(p[o + c]) * k }
-                    }
-                }
-            }
-        }
-
-        /// Adds what a reduced pixel reads of its octave cells' `windows` to `acc`. `tmp` holds
+        /// Adds what a pixel reads of its octave cells' `windows` to `acc`. `tmp` holds
         /// 2 · `maxTaps` + `n` values.
         @inline(__always)
         private func filtered(_ f: PixelFilter, _ windows: [[Float]], _ boxes: [PixelRect], _ n: Int, _ acc: UnsafeMutablePointer<Double>,
@@ -279,32 +268,29 @@ extension TransformKit {
             let wx = tmp, wy = wx + Self.maxTaps, line = wy + Self.maxTaps
             for i in 0..<2 {
                 let ex = f.x.entry(i)
-                guard ex.w > 0, let sx = Self.span(f.u, ex.a, ex.r, columns[ex.a]) else { continue }
-                Self.weights(sx.p, ex.r, sx.first, sx.last, wx)
+                guard ex.w > 0 else { continue }
+                let (x0, x1) = Self.weights(Self.span(f.u, ex.a, ex.r), ex.r, columns[ex.a], wx)
                 for j in 0..<2 {
                     let ey = f.y.entry(j)
-                    guard ey.w > 0, let sy = Self.span(f.v, ey.a, ey.r, rows[ey.a]) else { continue }
+                    guard ey.w > 0 else { continue }
                     let k = ex.a * Self.levels + ey.a, box = boxes[k]
                     if windows[k].isEmpty { continue }
-                    let x0 = max(sx.first, Int(box.x0)), x1 = min(sx.last, Int(box.x1) - 1)
-                    let y0 = max(sy.first, Int(box.y0)), y1 = min(sy.last, Int(box.y1) - 1)
-                    if x0 > x1 || y0 > y1 { continue }
-                    Self.weights(sy.p, ey.r, sy.first, sy.last, wy)
+                    let (y0, y1) = Self.weights(Self.span(f.v, ey.a, ey.r), ey.r, rows[ey.a], wy)
                     windows[k].withUnsafeBufferPointer { px in
                         for ty in y0...y1 {
                             let row = px.baseAddress! + ((ty - Int(box.y0)) * box.width + x0 - Int(box.x0)) * n
-                            let w = wy[ty - sy.first] * ex.w * ey.w
+                            let w = wy[ty - y0] * ex.w * ey.w
                             if n == 4 {
                                 var sum = SIMD4<Double>.zero
                                 for tx in 0...(x1 - x0) {
-                                    sum += SIMD4(SIMD4(row[tx * 4], row[tx * 4 + 1], row[tx * 4 + 2], row[tx * 4 + 3])) * wx[x0 - sx.first + tx]
+                                    sum += SIMD4(SIMD4(row[tx * 4], row[tx * 4 + 1], row[tx * 4 + 2], row[tx * 4 + 3])) * wx[tx]
                                 }
                                 for c in 0..<4 { acc[c] += sum[c] * w }
                                 continue
                             }
                             for c in 0..<n { line[c] = 0 }
                             for tx in 0...(x1 - x0) {
-                                let k = wx[x0 - sx.first + tx]
+                                let k = wx[tx]
                                 for c in 0..<n { line[c] += Double(row[tx * n + c]) * k }
                             }
                             for c in 0..<n { acc[c] += line[c] * w }
@@ -335,8 +321,8 @@ extension TransformKit {
                     for x in tile.x0..<tile.x1 {
                         guard let f = filter(x, y) else { continue }
                         for c in 0..<n { acc[c] = 0 }
-                        if f.plain { direct(f, windows[0], plan.boxes[0], n, acc) } else { filtered(f, windows, plan.boxes, n, acc, rest) }
-                        let alpha = min(max(acc[a], 0), 1)
+                        filtered(f, windows, plan.boxes, n, acc, rest)
+                        let alpha = min(max(acc[a] * f.coverage, 0), 1)
                         if !(alpha > 0) { continue }
                         drawn = true
                         let o = (Int(y - tile.y0) * tile.width + Int(x - tile.x0)) * n
@@ -349,12 +335,13 @@ extension TransformKit {
             return drawn ? out : nil
         }
 
-        /// Whether a bound alone shows that no pixel is reduced, which spares a map that enlarges
-        /// everywhere its plan. With J the Jacobian and w²J linear in the source point, J⁻¹ is
-        /// w · adj(w²J) / det H: over a patch its norm is at most the corners' largest |w| times their
-        /// largest |w²J|, over |det H|, and where that is at most 1 every direction keeps its size.
+        /// Whether a bound shows that no pixel is reduced: the direct samplers, which draw nothing more
+        /// than 1 px off the source, draw such a map. It asks about the whole source, not a clip, so a
+        /// clip is drawn as the whole warp is. With J the Jacobian and w²J linear in the source point,
+        /// J⁻¹ is w · adj(w²J) / det H: over a patch its norm is at most the corners' largest |w| times
+        /// their largest |w²J|, over |det H|, and where that is at most 1 every direction keeps its size.
         func enlarges() -> Bool {
-            let r = setup.srcRect, m = Double(Self.reach), steps = 16, k = h.m
+            let r = setup.srcRect, m = 1.0, steps = 16, k = h.m
             let det = abs(k[0] * (k[4] * k[8] - k[5] * k[7]) - k[1] * (k[3] * k[8] - k[5] * k[6]) + k[2] * (k[3] * k[7] - k[4] * k[6]))
             let dx = (Double(r.width) + 2 * m) / Double(steps), dy = (Double(r.height) + 2 * m) / Double(steps)
             var grid: [(w: Double, norm: Double)] = []
@@ -371,13 +358,11 @@ extension TransformKit {
             }
         }
 
-        /// What every destination tile reads, or nil when no pixel is reduced: the direct samplers draw
-        /// such a map.
+        /// What every destination tile reads, or nil for a map that the direct samplers draw.
         func plans(_ src: some OctaveSource) -> [Plan]? {
             if enlarges() { return nil }
             let tiles = TransformKit.tiles(setup.dst)
-            let plans = Self.concurrently(tiles.count) { plan(tiles[$0], src) }.compactMap { $0 }
-            return plans.allSatisfy(\.plain) ? nil : plans
+            return Self.concurrently(tiles.count) { plan(tiles[$0], src) }.compactMap { $0 }
         }
 
         /// The planned tiles that aren't empty, as straight pixels of `n` channels.

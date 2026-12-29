@@ -168,7 +168,7 @@ import PCFoundation
     @Test func onlyBicubicIsReducedFirst() {
         let r = PixelRect(x: 0, y: 0, width: 64, height: 64)
         func steps(_ sx: Double, _ sy: Double, _ interp: Interp, crop: Bool = false) -> [[Double]] {
-            TransformKit.reductions(srcRect: r, h: Homography([sx, 0, 0, 0, sy, 0, 0, 0, 1]), interp: interp, clip: nil, crop: crop).map { [$0.sx, $0.sy] }
+            TransformKit.reductions(srcRect: r, h: Homography([sx, 0, 0, 0, sy, 0, 0, 0, 1]), interp: interp, clip: nil, mode: crop ? .crop : .transform).map { [$0.sx, $0.sy] }
         }
         #expect(steps(1, 0.25, .bicubic) == [[1, 0.25]])
         #expect(steps(0.875, 0.25, .bicubic) == [[0.875, 1], [1, 0.25]])

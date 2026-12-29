@@ -92,9 +92,15 @@ enum TransformCommands: CommandModule {
         return union <= 4 * sum + 65_536 ? .auto : .cpu
     }
 
-    /// `Transform.warpSurface` on the backend `backend` picks.
-    static func warp(_ src: Surface, _ srcRect: PixelRect, _ h: Homography, _ interp: Interp) -> Surface {
-        Transform.warpSurface(src, srcRect: srcRect, h: h, interp: interp, on: backend(srcRect, h))
+    /// `Transform.warpSurface` on the backend `backend` picks. With `canvas`, the content of a smart
+    /// object whose contents have that canvas: it is sampled as the object's composite is, whose edge is
+    /// the canvas's and not the layer's.
+    static func warp(_ src: Surface, _ srcRect: PixelRect, _ h: Homography, _ interp: Interp, canvas: PixelRect? = nil) -> Surface {
+        if let canvas, interp == .bicubic, !srcRect.isEmpty {
+            let whole = canvas.union(srcRect)
+            return MeshWarp.placeSourceProjective(src, srcRect: whole, h: h, on: backend(whole, h))
+        }
+        return Transform.warpSurface(src, srcRect: srcRect, h: h, interp: interp, on: backend(srcRect, h))
     }
 
     // MARK: Masks and channels
@@ -103,7 +109,7 @@ enum TransformCommands: CommandModule {
     /// channels): the content is warped with alpha, then flattened back onto the default
     /// (photocraft `warp_gray`). The old content region and the warped one are written
     /// separately, so a far move costs only their own tiles.
-    static func warpGray(_ s: Surface, _ h: Homography, _ interp: Interp) -> Surface {
+    static func warpGray(_ s: Surface, _ h: Homography, _ interp: Interp, canvas: PixelRect? = nil) -> Surface {
         let def = s.defaultPixelValue
         let fmt = s.format
         let src = s.contentBounds
@@ -111,7 +117,7 @@ enum TransformCommands: CommandModule {
         if src.isEmpty { return out }
         // Content-only copy (transparent outside) so the "outside" stays out of the warp.
         let (lifted, n) = withOpaqueAlpha(s, src)
-        let w = warp(lifted, src, h, interp)
+        let w = warp(lifted, src, h, interp, canvas: canvas)
         var old = [Float](repeating: def.first ?? 0, count: src.area * def.count)
         if def.count > 1 { for i in 0..<src.area { for c in def.indices { old[i * def.count + c] = def[c] } } }
         out.writeRegion(src, old)
@@ -317,13 +323,15 @@ enum TransformCommands: CommandModule {
     // MARK: Transforming a layer
 
     /// Transforms one layer. `group` holds the locks it inherits; a Background is turned into a
-    /// normal layer by the caller first (photocraft `transform_layer`).
+    /// normal layer by the caller first (photocraft `transform_layer`). `canvas` is that of the smart
+    /// object's contents `l` comes from, for one placed as the object was (photocraft
+    /// `transform_layer_in_canvas`).
     static func transformLayer(_ docSel: Surface?, _ group: Locks, _ l: inout Layer, _ h: Homography, _ affine: PCAffine?,
-                               _ interp: Interp) throws {
+                               _ interp: Interp, canvas: PixelRect? = nil) throws {
         let locks = transformLocks(l, group, background: false)
         if locks.position || locks.all { throw EngineError.other("layer \"\(l.name)\" is locked") }
         if h.isIdentity {
-            try l.withChildren { cs in for i in cs.indices { try transformLayer(nil, locks, &cs[i], h, affine, interp) } }
+            try l.withChildren { cs in for i in cs.indices { try transformLayer(nil, locks, &cs[i], h, affine, interp, canvas: canvas) } }
             return
         }
         // With a selection only the selected pixels move, and so only the same region of a linked
@@ -331,7 +339,7 @@ enum TransformCommands: CommandModule {
         let maskSel = movesWhole(l) ? nil : docSel
         switch l.content {
         case .group:
-            try l.withChildren { cs in for i in cs.indices { try transformLayer(nil, locks, &cs[i], h, affine, interp) } }
+            try l.withChildren { cs in for i in cs.indices { try transformLayer(nil, locks, &cs[i], h, affine, interp, canvas: canvas) } }
         case .text:
             guard let a = affine else {
                 throw EngineError.other("Distort and Perspective need rasterized type (Type › Rasterize Type Layer)")
@@ -367,22 +375,22 @@ enum TransformCommands: CommandModule {
             }
         default:
             l.withRaster { surf in
-                let src = surf.contentBounds
                 if let sel = docSel {
-                    // Only the selected pixels move: lift them, clear them, warp and paste back.
+                    // Only the selected pixels move: lift them, clear them, warp and paste back. The
+                    // lifted pixels' own bounds are the edge a reduction repeats (photocraft #3773).
                     let parts = splitSelected(surf, sel)
                     var rest = parts.rest
-                    let moved = warp(parts.lifted, src, h, interp)
+                    let moved = warp(parts.lifted, parts.lifted.contentBounds, h, interp)
                     FloatCommands.compositeOver(&rest, moved)
                     rest.prune()
                     surf = rest
                 } else {
-                    surf = warp(surf, src, h, interp)
+                    surf = warp(surf, surf.contentBounds, h, interp, canvas: canvas)
                 }
             }
         }
         if var mk = l.mask, mk.linked {
-            mk.surface = maskSel.map { warpGraySelected(mk.surface, $0, h, interp) } ?? warpGray(mk.surface, h, interp)
+            mk.surface = maskSel.map { warpGraySelected(mk.surface, $0, h, interp) } ?? warpGray(mk.surface, h, interp, canvas: canvas)
             l.mask = mk
         }
         if var vm = l.vectorMask, vm.linked {
@@ -419,6 +427,9 @@ enum TransformCommands: CommandModule {
             let o = i * n
             lp[o + n - 1] *= k
             rp[o + n - 1] *= 1 - k
+            // Likewise an unselected pixel leaves nothing in the lifted surface, so its bounds are the
+            // selected pixels' (photocraft #3773).
+            if lp[o + n - 1] <= 0 { for c in 0..<n { lp[o + c] = 0 } }
             if rp[o + n - 1] <= 0 { for c in 0..<min(n, restClear.count) { rp[o + c] = restClear[c] } }
         }
         lifted.writeRegion(src, lp)

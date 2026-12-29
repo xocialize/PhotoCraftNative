@@ -338,10 +338,17 @@ Clarity, Texture, point curves, Detail, vignette and grain are unchanged.
   carry it, red-eye, retouch dab kernels, magnetic lasso, polygon rasterisation, procedural primitive
   generation (Flame / Tree / Frame).
 * **A Bicubic Distort that reduces anything runs on the CPU** (`Resample/TransformPerPixel.swift`, photocraft #4864): each
-  pixel samples the halving of the source that fits its own scale along each axis. A 4096² 8-bit Distort takes 177 ms
-  (release). An explicit `.gpu` on a dense image throws; `.auto` falls back. Two of photocraft's outline checks don't
-  hold here, because its warps repeat the edge pixels (#3867, not ported): the outline of a reduced Distort is a soft
-  6–12 px ramp, and a translucent layer's alpha can overshoot near it, as affine transforms already do here.
+  pixel samples the halving of the source that fits its own scale along each axis. A 4096² 8-bit Distort takes about
+  200 ms (release; 110 ms with the one factor for the whole layer that it had before). An explicit `.gpu` on a dense image throws; `.auto` falls back.
+* **A Bicubic scale that reduces takes one Image Size per axis**, as photocraft does, each stored in the surface's depth on
+  both backends. A 4096² 8-bit layer at 90 % takes about 170 ms under `.auto` (100 ms with one step for both axes).
+* **The outline of a Bicubic Free Transform that reduces** repeats the layer's edge pixels (`TransformKit.Edge`): an
+  upright box ends on whole, opaque pixels (photocraft #25183, #28926, measured in Photoshop), any other is antialiased
+  by each pixel's coverage. Beyond photocraft: quarter and half turns count as upright, a turned reduction repeats the edge
+  too, its coverage is taken from the box before the reduction rounds it outwards, a side that rounding leaves a hair
+  short of a half rounds up, and an 8-bit box too thin to round to a pixel leaves a trace, as at the other depths.
+  Not ported: the same rules where nothing is reduced (an enlargement, a turn at 100 %, Bilinear), whose edges still fade
+  out over the kernel (#3773, #3867), and the trimming of a turned result to its rounded columns (#17885).
 * **CPU under `.auto` for some models:** filters that read native CMYK/Lab channels jointly (Smart
   Blur on CMYK+A, Diffuse/Wind/Facet/Extrude on CMYK, Oil Paint on CMYK+A, Color Halftone /
   Mezzotint on Lab, NTSC Colors, Color to Alpha on CMYK+A, Reduce Noise on CMYK, Lighting Effects).

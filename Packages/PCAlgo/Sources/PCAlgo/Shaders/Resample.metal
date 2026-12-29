@@ -241,14 +241,27 @@ inline float4 pca_rs_bilinear(pca_in src, constant pca_frame& f, int2 lo, int2 h
 struct pca_rs_warp_params {
     int2 rect_lo; // source rectangle sampled
     int2 rect_hi;
-    int interp;   // 0 nearest, 1 bilinear, 2 bicubic
-    int pad0;
-    int pad1;
-    int pad2;
+    int interp;    // 0 nearest, 1 bilinear, 2 bicubic
+    int edge;      // TransformKit.Edge: 0 fade, 1 cover, 2 hard
+    float2 extent; // a destination pixel's extent in source pixels
 };
 
+/// A tap of the warp: past the rectangle nothing, or its edge pixel again.
+inline float4 pca_rs_tap(pca_in src, constant pca_frame& f, constant pca_rs_warp_params& p, int2 q) {
+    return pca_rs_at(src, f, p.rect_lo, p.rect_hi, p.edge != 0 ? clamp(q, p.rect_lo, p.rect_hi - 1) : q);
+}
+
+/// How much of a destination pixel the source covers along one axis (`TransformKit.covered`): `u` is
+/// the pixel's centre less a half, `lo` and `hi` a half less the source's two sides.
+inline float pca_rs_covered(ulong u, float extent, ulong lo, ulong hi) {
+    float a = pca_rs_d_to_float(pca_rs_d_add(u, lo));
+    float b = -pca_rs_d_to_float(pca_rs_d_add(u, hi));
+    return clamp(min(a, b) / extent + 0.5f, 0.0f, 1.0f);
+}
+
 /// Inverse-mapped sampling of one destination pixel (photocraft `transform::warp`'s tile loop):
-/// `m` is the inverse homography, f64 bit patterns, evaluated in emulated f64.
+/// `m` is the inverse homography, then a half less the outline's sides (x0, y0, x1, y1), as f64 bit
+/// patterns, evaluated in emulated f64.
 kernel void pca_rs_warp(constant pca_frame& f [[buffer(0)]], constant pca_rs_warp_params& p [[buffer(1)]],
                         constant ulong* m [[buffer(2)]], pca_in src [[texture(0)]], pca_out dst [[texture(1)]],
                         uint2 gid [[thread_position_in_grid]]) {
@@ -261,15 +274,17 @@ kernel void pca_rs_warp(constant pca_frame& f [[buffer(0)]], constant pca_rs_war
     ulong v = pca_rs_d_add(pca_rs_d_div(pca_rs_d_row(m, 3, x, y), w), mhalf);
     long ku = pca_rs_d_key(u), kv = pca_rs_d_key(v);
     bool nonfinite = ((u >> 52) & 0x7fful) == 0x7fful || ((v >> 52) & 0x7fful) == 0x7fful;
-    if (nonfinite || ku < pca_rs_d_key(pca_rs_d_from_long(long(p.rect_lo.x) - 1, 0)) || kv < pca_rs_d_key(pca_rs_d_from_long(long(p.rect_lo.y) - 1, 0)) ||
-        ku > pca_rs_d_key(pca_rs_d_from_long(long(p.rect_hi.x), 0)) || kv > pca_rs_d_key(pca_rs_d_from_long(long(p.rect_hi.y), 0))) {
+    bool beyond = ku < pca_rs_d_key(pca_rs_d_from_long(long(p.rect_lo.x) - 1, 0)) || kv < pca_rs_d_key(pca_rs_d_from_long(long(p.rect_lo.y) - 1, 0)) ||
+        ku > pca_rs_d_key(pca_rs_d_from_long(long(p.rect_hi.x), 0)) || kv > pca_rs_d_key(pca_rs_d_from_long(long(p.rect_hi.y), 0));
+    // A hard outline's destination is exactly what it fills.
+    if (nonfinite || (beyond && p.edge != 2)) {
         dst.write(float4(0.0f), gid);
         return;
     }
     float4 acc = float4(0.0f);
     if (p.interp == 0) {
         int ix = pca_rs_d_floor_int(pca_rs_d_add(u, dhalf)), iy = pca_rs_d_floor_int(pca_rs_d_add(v, dhalf));
-        acc = pca_rs_at(src, f, p.rect_lo, p.rect_hi, int2(ix, iy));
+        acc = pca_rs_tap(src, f, p, int2(ix, iy));
     } else {
         int ix = pca_rs_d_floor_int(u), iy = pca_rs_d_floor_int(v);
         float fx = pca_rs_d_to_float(pca_rs_d_add(u, pca_rs_d_from_long(-long(ix), 0)));
@@ -281,11 +296,12 @@ kernel void pca_rs_warp(constant pca_frame& f [[buffer(0)]], constant pca_rs_war
             for (int j = 0; j < 4; j++) {
                 for (int i = 0; i < 4; i++) {
                     float k = wx[i] * wy[j];
-                    acc += pca_rs_at(src, f, p.rect_lo, p.rect_hi, int2(ix - 1 + i, iy - 1 + j)) * k;
+                    acc += pca_rs_tap(src, f, p, int2(ix - 1 + i, iy - 1 + j)) * k;
                 }
             }
         }
     }
+    if (p.edge == 1) acc *= pca_rs_covered(u, p.extent.x, m[9], m[11]) * pca_rs_covered(v, p.extent.y, m[10], m[12]);
     float al = clamp(acc.w, 0.0f, 1.0f);
     if (!(al > 0.0f)) {
         dst.write(float4(0.0f), gid);

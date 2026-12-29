@@ -72,7 +72,7 @@ import PCDocument
         let s = Self.pattern(), r = s.contentBounds
         let h = Homography([0.2, 0, 0, 0, 1, 0, 0, 0, 1]), clip = PixelRect(x0: 0, y0: 0, x1: 80, y1: 300)
         let crop = Transform.warpSurfaceClippedForCrop(s, srcRect: r, h: h, clip: clip, on: .cpu)
-        #expect(crop.readRegion(clip) == TransformKit.warpSurface(s, srcRect: r, h: h, interp: .bicubic, clip: clip, crop: true, backend: .cpu).readRegion(clip))
+        #expect(crop.readRegion(clip) == TransformKit.warpSurface(s, srcRect: r, h: h, interp: .bicubic, clip: clip, mode: .crop, backend: .cpu).readRegion(clip))
         #expect(crop.readRegion(clip) != Transform.warpSurfaceClipped(s, srcRect: r, h: h, clip: clip, on: .cpu).readRegion(clip))
     }
 

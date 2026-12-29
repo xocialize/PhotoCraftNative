@@ -66,8 +66,7 @@ import PCFoundation
     /// The reporter's Distort. Its long left side magnifies the source across x, so the black
     /// border should stay about as crisp as a direct (Bilinear) sample. One factor for the whole
     /// warp, taken at the centre where the source shrinks, blurred it into a wide ramp that only
-    /// darkened to 0.34 and softened the outline to a 41 px alpha ramp. The outline fades over the
-    /// source's own edge pixel, as every enlarged edge here does, so it too is as crisp as Bilinear's.
+    /// darkened to 0.34 and softened the outline to a 41 px alpha ramp.
     @Test(arguments: [Backend.cpu, .auto])
     func theWideSideOfADistortIsSharp(_ backend: Backend) {
         let card = Self.testCard(), r = PixelRect(x: 0, y: 0, width: 1000, height: 750)
@@ -76,17 +75,18 @@ import PCFoundation
         for v0 in [80.0, 375, 680] {
             let (xd, yd) = h.apply(0, v0)
             let y = Int(yd.rounded(.down)), x0 = Int(xd.rounded(.down)), xs = (x0 - 10)..<(x0 + 400)
-            let red = PD.row(bic, y, xs), alpha = PD.row(bic, y, xs, channel: 3), direct = PD.row(bil, y, xs, channel: 3)
+            let red = PD.row(bic, y, xs), alpha = PD.row(bic, y, xs, channel: 3)
             let xe = Self.crossing(inv, y, xs, 4)
             let wb = Self.edgeWidth(red, xs.lowerBound, xe), wl = Self.edgeWidth(PD.row(bil, y, xs), xs.lowerBound, xe)
             let outline = Self.crossing(inv, y, xs, 0)
             // The border's darkest value, over the pixels inside the outline: a transparent pixel's
             // colour reads 0 and says nothing.
             let darkest = red.indices.filter { (0..<45).contains(Double(xs.lowerBound + $0) - outline) && alpha[$0] > 0.5 }.map { red[$0] }.min() ?? 1
-            func ramp(_ a: [Float]) -> Int { a.indices.filter { abs(Double(xs.lowerBound + $0) - outline) < 40 && a[$0] > 0.05 && a[$0] < 0.95 }.count }
+            let ramp = alpha.indices.filter { abs(Double(xs.lowerBound + $0) - outline) < 40 && alpha[$0] > 0.05 && alpha[$0] < 0.95 }.count
+            let within = alpha[Int((outline + 3).rounded(.down)) - xs.lowerBound]
             #expect(wb <= 1.25 * wl, "v = \(v0): border 10-90 width \(wb) px, Bilinear \(wl)")
             #expect(darkest <= 0.05, "v = \(v0): the border only darkens to \(darkest)")
-            #expect(ramp(alpha) <= ramp(direct), "v = \(v0): alpha ramp \(ramp(alpha)) px, Bilinear \(ramp(direct))")
+            #expect(ramp <= 3 && within >= 0.98, "v = \(v0): alpha ramp \(ramp) px, \(within) 3 px inside")
         }
     }
 
@@ -199,7 +199,12 @@ import PCFoundation
         for (col, quads) in [([3.5, -0.25, 12, 1] as [Float], [Self.wedge, Self.trapezoid]), ([0.5, 0.5, 0.5, 0.4], [Self.q6, Self.trapezoid])] {
             var s = Surface(format: PixelFormat(mode: .rgb, sample: .f32, alpha: true))
             s.fill(r, with: col)
-            for (i, q) in quads.enumerated() { Self.expectFlat(Self.warp(s, r, Self.map(q, 400, 300)), col, "\(col) \(i)", within: 1e-4) }
+            for (i, q) in quads.enumerated() {
+                let o = Self.warp(s, r, Self.map(q, 400, 300))
+                Self.expectFlat(o, col, "\(col) \(i)", within: 1e-4)
+                let px = o.readRegion(o.contentBounds), most = stride(from: 3, to: px.count, by: 4).map { px[$0] }.max() ?? 0
+                #expect(most <= col[3] + 1e-5, "\(col) \(i): alpha \(most), past the layer's own")
+            }
         }
     }
 
@@ -351,8 +356,8 @@ import PCFoundation
         }
     }
 
-    /// The bound that spares an enlarging map its plan holds only where no source point is reduced, and
-    /// does hold for an ordinary enlargement.
+    /// The bound that hands an enlarging map to the direct sampler holds only where no point that
+    /// samples, up to 1 px off the source, is reduced, and does hold for an ordinary enlargement.
     @Test func theBoundOnAnEnlargingMapIsSafe() {
         let r = PixelRect(x: 0, y: 0, width: 2000, height: 1500)
         var held = 0
@@ -361,8 +366,8 @@ import PCFoundation
                 let h = PD.map(2000, 1500, q(2000 * scale, 1500 * scale))
                 guard let map = TransformKit.PerPixel(srcRect: r, h: h, clip: nil), map.enlarges() else { continue }
                 held += 1
-                for v in stride(from: -100.0, through: 1600, by: 50) {
-                    for u in stride(from: -100.0, through: 2100, by: 50) {
+                for v in stride(from: -1.0, through: 1501, by: 1502.0 / 30) {
+                    for u in stride(from: -1.0, through: 2001, by: 2002.0 / 40) {
                         let least = TransformKit.stretches(h.jacobian(u, v)).least
                         #expect(least >= 1 - 1e-9, "×\(scale) at (\(u), \(v)): \(least)")
                     }
