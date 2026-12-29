@@ -875,7 +875,11 @@ final class PlanEmitter {
             return
         }
         guard renderContent(l) else { return }
-        ops.append(.clipped(layerBlend(l)))
+        if !l.advanced.transparencyShapes && PSBlend.fillIsSpecial(blendMode(l)) {
+            ops.append(.clippedShapeless(layerBlend(l), mask: maskSpec(l)))
+        } else {
+            ops.append(.clipped(layerBlend(l)))
+        }
     }
 
     /// `advanced::composite_clipped_individually`: Blend Clipped Layers as Group off.

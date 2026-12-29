@@ -374,6 +374,7 @@ public final class MetalCompositor: @unchecked Sendable {
             case .popGroup(.isolated(let m)): mask(m)
             case .popGroup(.passThrough(_, let m)): mask(m)
             case .adjustMix(let a): mask(a.mask)
+            case .clippedShapeless(_, let m): mask(m)
             default: break
             }
         }
@@ -453,6 +454,7 @@ public final class MetalCompositor: @unchecked Sendable {
             case .pushMaskShape(let m): try needMask(m)
             case .mask(let m): try needMask(m)
             case .adjustMix(let a): try needMask(a.mask)
+            case .clippedShapeless(_, let m): try needMask(m)
             case .popGroup(.isolated(let m)): try needMask(m)
             case .popGroup(.passThrough(_, let m)): try needMask(m)
             default: break
@@ -716,6 +718,13 @@ struct CellRun {
             let src = pop(), base = pop()
             var o = baseOp(); o.mode = lb.mode.rawValue; o.opacity = lb.opacity; o.fill = lb.fill; o.gamma = lb.textGamma
             push(try run("pcr_atop", o, [Slot.a: base.texture, Slot.b: src.texture]))
+            release(src, base)
+        case let .clippedShapeless(lb, m):
+            let src = pop(), base = pop()
+            var o = baseOp(); o.mode = lb.mode.rawValue; o.opacity = lb.opacity; o.fill = lb.fill; o.gamma = lb.textGamma
+            var tex: [Int: any MTLTexture] = [Slot.a: base.texture, Slot.b: src.texture]
+            if let m { try bindMask(m, &o, &tex) }
+            push(try run("pcr_atop_shapeless", o, tex))
             release(src, base)
         case .adjust:
             guard let adj = prepared.adjustments[index] else { return }

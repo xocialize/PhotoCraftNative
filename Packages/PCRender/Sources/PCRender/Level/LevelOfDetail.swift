@@ -122,6 +122,7 @@ extension DrawOp {
         case .restrictTo(let r): return .restrictTo(LevelOfDetail.layout(r, level: l))
         case .composite(var b): b.textGamma = 1; return .composite(b)
         case .clipped(var b): b.textGamma = 1; return .clipped(b)
+        case .clippedShapeless(var b, let m): b.textGamma = 1; return .clippedShapeless(b, mask: m?.atLevel(l))
         default: return self
         }
     }

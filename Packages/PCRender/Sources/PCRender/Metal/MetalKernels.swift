@@ -164,7 +164,7 @@ public enum AccumulatorPrecision: Sendable, Hashable {
     static func amplifies(_ plan: RenderPlan) -> Bool {
         for op in plan.ops {
             switch op {
-            case .composite(let b), .clipped(let b): if amplifies(b.mode) { return true }
+            case .composite(let b), .clipped(let b), .clippedShapeless(let b, _): if amplifies(b.mode) { return true }
             case .adjustMix(let a): if amplifies(a.mode) { return true }
             case .adjust, .filter, .backdropFilter, .quantize: return true
             case .effect(let spec, _):

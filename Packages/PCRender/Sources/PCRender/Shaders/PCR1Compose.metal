@@ -87,8 +87,29 @@ kernel void pcr_atop(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1)]],
     if (!pcr_coords(op, gid, t, d)) return;
     float4 base = a.read(t);
     if (base.a <= 0.0f) { out.write(base, t); return; }
+    // Below 100 % Fill the special eight blend it as they do unclipped (photocraft #15696).
+    if (op.fill < 1.0f && pcr_fill_is_special(op.mode)) {
+        float4 f = pcr_composite_fill(op.mode, float4(base.rgb, 1.0f), b.read(t), op.opacity, op.fill, op.gamma,
+                                      (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+        out.write(float4(f.rgb, base.a), t);
+        return;
+    }
     float4 r = pcr_composite_gamma(op.mode, float4(base.rgb, 1.0f), b.read(t), op.opacity * op.fill, op.gamma,
                                    (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+    out.write(float4(r.rgb, base.a), t);
+}
+
+/// `Compose.atopShapeless`: the masks cover, B's own alpha blends as Fill (photocraft #24130).
+kernel void pcr_atop_shapeless(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1)]], PCR_IN mtex [[texture(4)]],
+                               PCR_IN vtex [[texture(5)]], PCR_OUT out [[texture(7)]]) {
+    uint2 t; int2 d;
+    if (!pcr_coords(op, gid, t, d)) return;
+    float4 base = a.read(t), s = b.read(t);
+    if (base.a <= 0.0f || s.a <= 0.0f) { out.write(base, t); return; }
+    float cover = max(pcr_mask(op, mtex, vtex, d), s.a);
+    float own = clamp(s.a / cover, 0.0f, 1.0f);
+    float4 r = pcr_composite_fill(op.mode, float4(base.rgb, 1.0f), float4(s.rgb, cover), op.opacity, clamp(op.fill, 0.0f, 1.0f) * own, op.gamma,
+                                  (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
     out.write(float4(r.rgb, base.a), t);
 }
 

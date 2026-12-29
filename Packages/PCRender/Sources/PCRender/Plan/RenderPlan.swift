@@ -253,6 +253,9 @@ public enum DrawOp: Hashable, Sendable {
     case beginClipBase
     /// [base, src] → [src composited atop base, keeping its alpha] (`composite_atop`).
     case clipped(LayerBlend)
+    /// `clipped` for a layer in one of the special eight with Transparency Shapes Layer off: `mask`, which src's
+    /// alpha already holds, is the coverage, and the rest of that alpha blends as Fill (photocraft #24130).
+    case clippedShapeless(LayerBlend, mask: MaskSpec?)
     /// [x] → [x adjusted] (`adjust::apply_in`; transparent pixels untouched).
     case adjust(Adjustment)
     /// [x] → [x filtered]: a filter adjustment on the buffer itself (Grain and Add Noise read each
@@ -335,7 +338,7 @@ public struct RenderPlan: Hashable, Sendable {
             switch op {
             case .pushGroup(.isolated), .pushTransparent, .drawTiles, .fill, .pushMaskShape, .pushGroup(.passThrough), .pick, .pushFloor: depth += 1
             case .backdropFilter(let b): depth += b.pushesBackdrop ? 2 : 1
-            case .popGroup(.passThrough), .drop, .remove, .composite, .clipped, .adjustMix, .effect, .restrictTo: depth -= 1
+            case .popGroup(.passThrough), .drop, .remove, .composite, .clipped, .clippedShapeless, .adjustMix, .effect, .restrictTo: depth -= 1
             case .finishLayer(let f): depth -= f.hasOwn ? 2 : 1
             case .knockoutBegin: depth += 1
             case .knockoutEnd: depth -= 3
@@ -365,7 +368,7 @@ public struct RenderPlan: Hashable, Sendable {
             case .mask, .adjust, .filter, .quantize: try need(1, i)
             case .backdropFilter(let b): depth += b.pushesBackdrop ? 2 : 1
             case .beginClipBase: try need(1, i)
-            case .composite, .clipped, .adjustMix, .effect, .restrictTo: try need(2, i); depth -= 1
+            case .composite, .clipped, .clippedShapeless, .adjustMix, .effect, .restrictTo: try need(2, i); depth -= 1
             case .finishLayer(let f): try need(f.hasOwn ? 3 : 2, i); depth -= f.hasOwn ? 2 : 1
             case .saveFloor: try need(1, i); floors += 1
             case .pushFloor: if floors == 0 { throw .noFloor(op: i) }; depth += 1

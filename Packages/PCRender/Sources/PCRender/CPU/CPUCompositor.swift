@@ -156,6 +156,7 @@ public final class CPUCompositor: @unchecked Sendable {
             case .pushMaskShape(let m): try needMask(m)
             case .mask(let m): try needMask(m)
             case .adjustMix(let a): try needMask(a.mask)
+            case .clippedShapeless(_, let m): try needMask(m)
             case .popGroup(.isolated(let m)): try needMask(m)
             case .popGroup(.passThrough(_, let m)): try needMask(m)
             default: break
@@ -347,6 +348,10 @@ public final class CPUCompositor: @unchecked Sendable {
             case .clipped(let lb):
                 let src = pop()
                 Compose.atop(&stack[stack.count - 1], src, lb, space)
+            case let .clippedShapeless(lb, m):
+                let src = pop()
+                let mv = try maskValues(m)
+                Compose.atopShapeless(&stack[stack.count - 1], src, lb, mv, space)
             case .adjust:
                 prepared.adjustments[index]?.apply(to: &stack[stack.count - 1])
             case .filter(let spec):
@@ -485,13 +490,32 @@ enum Compose {
         }
     }
 
-    /// `composite_atop` (no effects): blend as if the base were opaque, keep the base's alpha.
+    /// `composite_atop` (no effects): blend as if the base were opaque, keep the base's alpha. Below 100 % Fill the
+    /// special eight blend it as they do unclipped (photocraft #15696).
     static func atop(_ base: inout RGBABuffer, _ src: RGBABuffer, _ lb: LayerBlend, _ space: BlendSpace) {
+        let special = lb.fill < 1 && PSBlend.fillIsSpecial(lb.mode)
         let opacity = lb.opacity * lb.fill
         for i in base.px.indices {
             let p = base.px[i]
             if p.w <= 0 { continue }
-            let r = PSBlend.compositeGamma(lb.mode, SIMD4(p.x, p.y, p.z, 1), src.px[i], opacity, lb.textGamma, space)
+            let b = SIMD4(p.x, p.y, p.z, 1)
+            let r = special ? PSBlend.compositeFill(lb.mode, b, src.px[i], opacity: lb.opacity, fill: lb.fill, gamma: lb.textGamma, space)
+                : PSBlend.compositeGamma(lb.mode, b, src.px[i], opacity, lb.textGamma, space)
+            base.px[i] = SIMD4(r.x, r.y, r.z, p.w)
+        }
+    }
+
+    /// `atop` with Transparency Shapes Layer off: src's alpha is its own × the masks. The masks alone cover, and its
+    /// own blends as Fill (photocraft #24130).
+    static func atopShapeless(_ base: inout RGBABuffer, _ src: RGBABuffer, _ lb: LayerBlend, _ mask: [Float]?, _ space: BlendSpace) {
+        let fill = min(max(lb.fill, 0), 1)
+        for i in base.px.indices {
+            let p = base.px[i], s = src.px[i]
+            if p.w <= 0 || s.w <= 0 { continue }
+            let cover = max(mask?[i] ?? 1, s.w)
+            let own = min(max(s.w / cover, 0), 1)
+            let r = PSBlend.compositeFill(lb.mode, SIMD4(p.x, p.y, p.z, 1), SIMD4(s.x, s.y, s.z, cover), opacity: lb.opacity, fill: fill * own,
+                                          gamma: lb.textGamma, space)
             base.px[i] = SIMD4(r.x, r.y, r.z, p.w)
         }
     }
