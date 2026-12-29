@@ -130,22 +130,25 @@ inline float3 pcr_hsl_to_rgb(float h, float s, float l) {
 
 inline float pcr_lighten(float v, float l) { return l > 0.0f ? v + (1.0f - v) * l : v * (1.0f + l); }
 
-inline float3 pcr_hue_saturation(float3 c, float hue, float s, float l, bool colorize) {
-    if (colorize) {
-        float ll = pcr_rgb_to_hsl(c).z;
-        return pcr_hsl_to_rgb(pcr_rem_euclid(hue, 360.0f) / 360.0f, min(fabs(s), 1.0f), pcr_lighten(ll, l));
-    }
-    float3 lc = float3(pcr_lighten(c.r, l), pcr_lighten(c.g, l), pcr_lighten(c.b, l));
-    float3 hsl = pcr_rgb_to_hsl(lc);
-    float hh = pcr_rem_euclid(hsl.x + hue / 360.0f, 1.0f);
-    float ss = clamp(s > 0.0f ? hsl.y / max(1.0f - s, 1.0f / 512.0f) : hsl.y * (1.0f + s), 0.0f, 1.0f);
-    return pcr_hsl_to_rgb(hh, ss, hsl.z);
-}
-
 inline float3 pcr_range_lightness(float3 c, float l0) {
     float l = clamp(l0, -1.0f, 1.0f);
     float target = l > 0.0f ? max(max(c.r, c.g), c.b) : min(min(c.r, c.g), c.b);
     return c + (float3(target) - c) * fabs(l);
+}
+
+inline float pcr_scale_saturation(float v, float by) { return by > 0.0f ? v / max(1.0f - by, 1.0f / 512.0f) : v * (1.0f + by); }
+
+// `range`: the colour ranges' saturation and lightness (`AdjustMath.hueSaturation`).
+inline float3 pcr_hue_saturation(float3 c, float hue, float s, float2 range, float l, bool colorize) {
+    if (colorize) {
+        float ll = pcr_rgb_to_hsl(c).z;
+        return pcr_hsl_to_rgb(pcr_rem_euclid(hue, 360.0f) / 360.0f, min(fabs(s), 1.0f), pcr_lighten(ll, l));
+    }
+    float3 lc = pcr_range_lightness(float3(pcr_lighten(c.r, l), pcr_lighten(c.g, l), pcr_lighten(c.b, l)), range.y);
+    float3 hsl = pcr_rgb_to_hsl(lc);
+    float hh = pcr_rem_euclid(hsl.x + hue / 360.0f, 1.0f);
+    float ss = clamp(pcr_scale_saturation(pcr_scale_saturation(hsl.y, s), range.x), 0.0f, 1.0f);
+    return pcr_hsl_to_rgb(hh, ss, hsl.z);
 }
 
 inline float pcr_hsv_hue(float3 c, float mx, float mn) {
@@ -367,8 +370,7 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
                 ds = pcr_lut(lut + PCR_LUTN, PCR_LUTN, h0);
                 dl = pcr_lut(lut + 2 * PCR_LUTN, PCR_LUTN, h0);
             }
-            float3 out = pcr_hue_saturation(c, p0.x + dh, clamp(p0.y + ds, -1.0f, 1.0f), clamp(p0.z, -1.0f, 1.0f), p0.w > 0.5f);
-            return pcr_range_lightness(out, dl);
+            return pcr_hue_saturation(c, p0.x + dh, clamp(p0.y, -1.0f, 1.0f), float2(clamp(ds, -1.0f, 1.0f), dl), clamp(p0.z, -1.0f, 1.0f), p0.w > 0.5f);
         }
         case 12: {
             float g = p0.z, hi = p0.w;

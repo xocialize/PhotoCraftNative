@@ -815,20 +815,49 @@ public enum AdjustMath {
 
     // MARK: Hue / Saturation
 
-    /// Range edits as three hue-indexed tables (shift°, saturation, lightness fractions).
-    public static func hueRangeTables(_ ranges: [HueRange]) -> [[Float]] {
+    /// Range edits as three hue-indexed tables (shift°, saturation, lightness fractions). Ranges add up where
+    /// they overlap, saturations as the changes they make to the saturation's factor: two ranges over the same
+    /// hues at +89 and −92 scale a dull blue about 8 times, where adding the amounts gave −3. The sum is stored
+    /// as the one saturation with that factor; 32-bit documents add the amounts (photocraft `hue_range_tables`, #14741).
+    public static func hueRangeTables(_ ranges: [HueRange], _ depth: SampleType?) -> [[Float]] {
         var rows = [[Float]](repeating: [Float](repeating: 0, count: lutSize), count: 3)
         let active = ranges.filter { !$0.isNeutral }
         for k in 0..<lutSize {
             let deg = Float(k) / Float(lutSize - 1) * 360
-            var acc = SIMD3<Float>.zero
+            var (hue, light, sum) = (Float(0), Float(0), Float(0))
+            var factor = 1.0
+            // The one range that changes saturation here, when it covers the hue fully.
+            var saturating = 0
+            var full: Float?
             for r in active {
                 let w = r.weight(deg)
-                acc += SIMD3(w * r.hue, w * r.saturation / 100, w * r.lightness / 100)
+                if !(w > 0) { continue }
+                hue += w * r.hue
+                light += w * r.lightness / 100
+                if r.saturation == 0 { continue }
+                let s = min(max(r.saturation / 100, -1), 1)
+                sum += w * r.saturation / 100
+                factor += saturationFactorChange(Double(s), Double(w))
+                saturating += 1
+                full = w >= 1 ? s : nil
             }
-            rows[0][k] = acc.x; rows[1][k] = acc.y; rows[2][k] = acc.z
+            rows[0][k] = hue
+            if depth == .f32 { rows[1][k] = sum } else if saturating == 1, let full { rows[1][k] = full } else {
+                rows[1][k] = Float(factor > 1 ? 1 - 1 / factor : factor - 1)
+            }
+            rows[2][k] = light
         }
         return rows
+    }
+
+    /// What a range of saturation `s` (−1…1) adds to the saturation's factor where it covers a hue by `w`.
+    /// +100 counts as 512 times where it covers fully, as a master does, and as 128 times in its fade; past
+    /// 0.9 coverage the limit eases from one to the other, so there is no step at the range's full edge.
+    static func saturationFactorChange(_ s: Double, _ w: Double) -> Double {
+        if !(s > 0) { return w * s }
+        func factor(_ limit: Double) -> Double { 1 / max(1 - s, 1 / limit) }
+        let ease = max((w - 0.9) / (1 - 0.9), 0)
+        return w * (factor(128) - 1) + ease * (factor(512) - factor(128))
     }
 
     public static func rgbToHSL(_ c: SIMD3<Float>) -> SIMD3<Float> {
@@ -856,17 +885,21 @@ public enum AdjustMath {
         return SIMD3(f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0))
     }
 
-    /// One Hue/Saturation evaluation: hue shift in degrees, saturation and lightness in −1…1.
-    public static func hueSaturation(_ c: SIMD3<Float>, _ hue: Float, _ s: Float, _ l: Float, _ colorize: Bool) -> SIMD3<Float> {
+    /// One Hue/Saturation evaluation: hue shift in degrees, saturation and lightness in −1…1. `range` is the
+    /// colour ranges' saturation and lightness at the pixel's hue: that saturation scales the pixel's again
+    /// after the master's, so their factors multiply, and that lightness follows the master Lightness, before
+    /// the hue and saturation change (photocraft `hue_saturation_in`, #14741). Colorize ignores both.
+    public static func hueSaturation(_ c: SIMD3<Float>, _ hue: Float, _ s: Float, range: SIMD2<Float> = .zero, _ l: Float, _ colorize: Bool) -> SIMD3<Float> {
         func lighten(_ v: Float) -> Float { l > 0 ? v + (1 - v) * l : v * (1 + l) }
         if colorize {
             let ll = rgbToHSL(c).z
             return hslToRGB(remEuclid(hue, 360) / 360, min(abs(s), 1), lighten(ll))
         }
-        let lc = SIMD3(lighten(c.x), lighten(c.y), lighten(c.z))
+        func scale(_ v: Float, _ by: Float) -> Float { by > 0 ? v / max(1 - by, 1.0 / 512.0) : v * (1 + by) }
+        let lc = rangeLightness(SIMD3(lighten(c.x), lighten(c.y), lighten(c.z)), range.y)
         let hsl = rgbToHSL(lc)
         let hh = remEuclid(hsl.x + hue / 360, 1)
-        let ss = min(max(s > 0 ? hsl.y / max(1 - s, 1.0 / 512.0) : hsl.y * (1 + s), 0), 1)
+        let ss = min(max(scale(scale(hsl.y, s), range.x), 0), 1)
         return hslToRGB(hh, ss, hsl.z)
     }
 
@@ -1202,7 +1235,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
             lightModes = SIMD4(stages.map { Int32($0.mode.rawValue) })
         case .hueSaturation(let hs):
             let (colorize, ranges) = (hs.colorize, hs.ranges)
-            if !colorize && ranges.contains(where: { !$0.isNeutral }) { luts = AdjustMath.hueRangeTables(ranges) }
+            if !colorize && ranges.contains(where: { !$0.isNeutral }) { luts = AdjustMath.hueRangeTables(ranges, depth) }
         case .photoFilter(let pf):
             let (color, density, preserve) = (pf.color, pf.density, pf.preserveLuminosity)
             let linearDoc = depth == .f32
@@ -1359,8 +1392,8 @@ public struct PreparedAdjustment: @unchecked Sendable {
                     ds = AdjustMath.lut(tables[1], h0)
                     dl = AdjustMath.lut(tables[2], h0)
                 }
-                let out = AdjustMath.hueSaturation(c, hue + dh, min(max(saturation / 100 + ds, -1), 1), min(max(lightness / 100, -1), 1), colorize)
-                return AdjustMath.rangeLightness(out, dl)
+                return AdjustMath.hueSaturation(c, hue + dh, min(max(saturation / 100, -1), 1), range: SIMD2(min(max(ds, -1), 1), dl),
+                                                min(max(lightness / 100, -1), 1), colorize)
             }
         case .vibrance(let vb):
             let (vibrance, saturation) = (vb.vibrance, vb.saturation)
