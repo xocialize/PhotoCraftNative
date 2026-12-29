@@ -249,10 +249,16 @@ public struct PathWalker: Sendable {
     }
 
     public mutating func push(_ p: StrokePoint, stepLen: (StrokePoint) -> Double, out: (StepInput) -> Void) {
+        push(p, stepLenAfter: { q, _ in stepLen(q) }, out: out)
+    }
+
+    /// `push`, with a step length that also takes the index of the step before the gap, the first one's being zero
+    /// (Size Fade; photocraft #17311).
+    mutating func push(_ p: StrokePoint, stepLenAfter stepLen: (StrokePoint, UInt64) -> Double, out: (StepInput) -> Void) {
         guard let a = last else {
             last = p
             pendingFirst = p
-            nextAt = stepLen(p)
+            nextAt = stepLen(p, 0)
             return
         }
         let dx = p.x - a.x, dy = p.y - a.y
@@ -288,13 +294,13 @@ public struct PathWalker: Sendable {
                     while nextAt <= len + 1e-9 && emitted < maxDistanceStepsPerSegment && step < maxStepsPerStroke {
                         let q = lerpPoint(a, p, minR(nextAt / len, 1))
                         emit(q, out)
-                        nextAt += maxR(stepLen(q), 0.25)
+                        nextAt += maxR(stepLen(q, step - min(step, 1)), 0.25)
                         emitted += 1
                     }
                     // Cut short: the rest of the segment is skipped and spacing restarts at its end; only when the cap
                     // held back a step still due, so a segment that ends right at the cap keeps its carry-over.
                     let cutShort = emitted == maxDistanceStepsPerSegment && nextAt <= len + 1e-9
-                    nextAt = cutShort ? maxR(stepLen(p), 0.25) : nextAt - len
+                    nextAt = cutShort ? maxR(stepLen(p, step - min(step, 1)), 0.25) : nextAt - len
                 }
             }
         }
@@ -446,10 +452,17 @@ public struct DabBuilder: Sendable {
         self.seed = brush.seed
     }
 
-    public func stepLen(_ p: StrokePoint) -> Double {
-        let s = StepInput(point: p, direction: 0, initialDirection: 0, step: 0)
+    public func stepLen(_ p: StrokePoint) -> Double { stepLen(p, after: 0) }
+
+    /// Distance after the dab of step `step` at `p`: its diameter before jitter, Size Fade included, times the spacing.
+    /// A flattened tip is spaced by its short axis, whichever way it points, so its dabs still overlap (photocraft
+    /// #17310). The Block's square ignores roundness, and so does Spacing unchecked, which falls back to distance where
+    /// a segment has no usable timestamps.
+    func stepLen(_ p: StrokePoint, after step: UInt64) -> Double {
+        let s = StepInput(point: p, direction: 0, initialDirection: 0, step: step)
         let d = maxR(baseDiameter(brush, s), 1)
-        return maxR(Double(d * maxR(brush.spacing, 0.01)), 0.5)
+        let across = !brush.spacingEnabled || (brush.aliased && brush.square) ? d : d * clampR(brush.roundness, 0.01, 1)
+        return maxR(Double(across * maxR(brush.spacing, 0.01)), 0.5)
     }
 
     public mutating func build(_ s: StepInput, _ out: inout [Dab]) {
@@ -466,6 +479,9 @@ public struct DabBuilder: Sendable {
             count = 1
         }
         let baseD = baseDiameter(b, s)
+        // A Size Fade that reaches zero ends the stroke; pressure, jitter and other fades keep their floors (photocraft
+        // #17312).
+        if sd.enabled, sd.size.control == .fade, sd.size.minimum <= 0, baseD <= 0 { return }
         for _ in 0..<count {
             let i = nextIndex
             nextIndex += 1
@@ -650,7 +666,7 @@ public struct DabGenerator: Sendable {
         for p0 in pts {
             let p = applyPose(b.brush, p0)
             steps.removeAll(keepingCapacity: true)
-            walker.push(p, stepLen: { b.stepLen($0) }, out: { steps.append($0) })
+            walker.push(p, stepLenAfter: { b.stepLen($0, after: $1) }, out: { steps.append($0) })
             for s in steps { builder.build(s, &dabs) }
             if dualWalker != nil, let db = self.dual {
                 steps.removeAll(keepingCapacity: true)
