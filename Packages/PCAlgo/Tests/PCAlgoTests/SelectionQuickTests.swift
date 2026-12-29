@@ -411,7 +411,7 @@ enum QuickTest {
         #expect(QuickSelection.workingStep(900, 300) == 2 && QuickSelection.workingStep(5000, 3500) == 2)
         let r = QuickTest.qs(QuickTest.square(640, 200, QuickTest.red, QuickTest.blue), [SIMD2(320, 320)], 30)
         let row = (216..<223).map { UInt8((r.at(Int32($0), 320) * 255).rounded()) }
-        #expect(row == [0, 0, 0, 64, 191, 255, 255])
+        #expect(row == [0, 0, 0, 0, 191, 255, 255])
     }
 
     /// photocraft `quick_select_click_in_a_flat_area_selects_about_the_brush`.

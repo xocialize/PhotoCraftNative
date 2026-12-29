@@ -9,9 +9,11 @@
 //   w(D) = FLOOR + 1/(1 + (D/SIGMA)^K)
 //
 // with constants fitted to Photoshop's masks; documents above 512 × 512 work at exactly half
-// resolution (mask scaled up bilinearly); large windows are cut coarse to fine in a band
-// (Lombaert et al., ICCV 2005). The max-flow is sequential (MaxFlow.swift): CPU only; the per-pixel
-// preprocessing (distance transform) is the selection EDT.
+// resolution, and the mask is scaled up bilinearly inside the selected working pixels only, so a
+// hard edge ends where the shape does (32-bit documents, not measured, keep a ring of 25 % outside
+// it); large windows are cut coarse to fine in a band (Lombaert et al., ICCV 2005). The max-flow is
+// sequential (MaxFlow.swift): CPU only; the per-pixel preprocessing (distance transform) is the
+// selection EDT.
 
 import Foundation
 import PCFoundation
@@ -291,7 +293,20 @@ public enum QuickSelection {
         public var growFrac: Float = 0.103003
         /// Larger working windows are cut coarse to fine.
         public var directPx: Int = 300_000
+        /// Whether the half-resolution result is scaled up inside its selected working pixels only,
+        /// so a hard edge's soft rim lies inside the shape and nothing outside it is selected (8-
+        /// and 16-bit documents, photocraft #12920). Off, the plain bilinear scale-up also spreads
+        /// 25 % onto the pixels just outside (32-bit documents, not measured).
+        public var rimInside = true
         public init() {}
+
+        /// The fit for a document of 32-bit (`float`) or 8- and 16-bit samples: only the edge's
+        /// scale-up differs (photocraft `Tuning::for_depth`).
+        public static func forDepth(float: Bool) -> Tuning {
+            var t = Tuning()
+            t.rimInside = !float
+            return t
+        }
     }
 
     /// The working step for a w × h document: the whole document up to 512 × 512, half above.
@@ -350,7 +365,7 @@ public enum QuickSelection {
                 margin = margin.multipliedReportingOverflow(by: 2).overflow ? Int32.max : margin * 2
                 continue
             }
-            let mask = upsample(low, lw: lw, lh: lh, step: Int(step), w: window.width, h: window.height)
+            let mask = upsample(low, lw: lw, lh: lh, step: Int(step), w: window.width, h: window.height, rimInside: t.rimInside)
             return trimRegion(SelectionRegion(bbox: window, mask: mask))
         }
     }
@@ -436,9 +451,12 @@ public enum QuickSelection {
         return m
     }
 
-    /// Bilinear upsampling (pixel centres aligned, edges clamped) of a working-resolution
-    /// selection to 8-bit coverage, as Photoshop scales its half-resolution result.
-    public static func upsample(_ low: [Bool], lw: Int, lh: Int, step: Int, w: Int, h: Int) -> [UInt8] {
+    /// Upsampling of a working-resolution selection to 8-bit coverage, as Photoshop scales its
+    /// half-resolution result: bilinear (pixel centres aligned, edges clamped) inside the selected
+    /// working pixels, and nothing in the unselected ones. So the soft rim of an edge lies inside the
+    /// shape (75 % on its edge pixels, 56 % at a corner) and no ring of 25 % lies outside it
+    /// (photocraft #12920). Without `rimInside` it is bilinear everywhere.
+    public static func upsample(_ low: [Bool], lw: Int, lh: Int, step: Int, w: Int, h: Int, rimInside: Bool = true) -> [UInt8] {
         if step == 1 { return low.map { $0 ? 255 : 0 } }
         @inline(__always) func at(_ x: Int, _ y: Int) -> Float { low[min(max(y, 0), lh - 1) * lw + min(max(x, 0), lw - 1)] ? 1 : 0 }
         let s = Float(step)
@@ -447,6 +465,8 @@ public enum QuickSelection {
             let fy = (Float(y) + 0.5) / s - 0.5
             let iy = Int(fy.rounded(.down)), ty = fy - fy.rounded(.down)
             for x in 0..<w {
+                // The working pixel this pixel lies in (`low` covers w × h in `step` cells).
+                if rimInside && !low[min(y / step, lh - 1) * lw + min(x / step, lw - 1)] { continue }
                 let fx = (Float(x) + 0.5) / s - 0.5
                 let ix = Int(fx.rounded(.down)), tx = fx - fx.rounded(.down)
                 let v = (at(ix, iy) * (1 - tx) + at(ix + 1, iy) * tx) * (1 - ty) + (at(ix, iy + 1) * (1 - tx) + at(ix + 1, iy + 1) * tx) * ty

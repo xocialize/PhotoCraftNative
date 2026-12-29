@@ -108,7 +108,9 @@ enum SmartSelectCommands: CommandModule {
         let enhanceEdge = b(p, "enhanceEdge", false)
         let region = try withSampler(s, b(p, "sampleAllLayers", false)) { smp, doc -> SelectionRegion? in
             let canvas = doc.bounds
-            guard let r = QuickSelection.quickSelect(smp, canvas: canvas, points: pts, size: size) else { return nil }
+            // A 32-bit document keeps the plain bilinear edge (photocraft #12920 measured the others only).
+            let tuning = QuickSelection.Tuning.forDepth(float: doc.depth == .f32)
+            guard let r = QuickSelection.quickSelect(smp, canvas: canvas, points: pts, size: size, tuning: tuning) else { return nil }
             return enhanceEdge ? Matting.refineMask(smp, mask: Matting.regionReader(r), content: r.bbox, canvas: canvas, enhance) : r
         }
         return try apply(s, "Quick Selection", region, m)
