@@ -54,6 +54,19 @@ enum RetouchCommands: CommandModule {
 
     // MARK: Brush
 
+    /// The jitter seed of a retouching stroke: `p`'s `seed`, else derived from its first valid point, the one `parseBrush`
+    /// keeps. The base brush's stored seed would scatter and jitter every stroke alike, so a second pass over an area
+    /// would select the very same pixels. The first point is all a live stroke has when it begins, so it and its commit
+    /// agree (photocraft #23964).
+    static func strokeSeed(_ p: JSONValue) -> UInt64 {
+        if let seed = p["seed"]?.uint64Value { return seed }
+        for v in p["points"]?.arrayValue ?? [] {
+            guard let a = v.arrayValue, a.count >= 2, let x = a[0].doubleValue, let y = a[1].doubleValue else { continue }
+            return PaintRNG.seed(fromBytes: Array(JSONValue.array([.number(x), .number(y)]).serialized().utf8))
+        }
+        return PaintRNG.seed(fromBytes: [])
+    }
+
     /// The brush a retouching stroke paints with: the tool's brush (`base`, its tip, hardness and
     /// shape dynamics) with the shared params of `p` applied.
     static func strokeBrush(_ base: BrushSettings, _ p: JSONValue) -> BrushSettings {
@@ -69,6 +82,7 @@ enum RetouchCommands: CommandModule {
         // 0 (photocraft #11887). Without it the stroke smooths as the tool brush does.
         if p["smoothing"] != nil { b.smoothing.amount = pct("smoothing", 0, 0, 100) }
         b.erase = false
+        b.seed = strokeSeed(p)
         return b
     }
 
@@ -105,14 +119,20 @@ enum RetouchCommands: CommandModule {
         }
     }
 
+    /// Whether a stroke of `cmd` with this brush takes its points' times: Smudge with Brush Settings › Spacing off, whose
+    /// dabs are paced by the pointer's speed like the Brush's (photocraft #23527). Every other retouching stroke is laid
+    /// by distance along its path.
+    static func timedPoints(_ cmd: String, _ brush: BrushSettings) -> Bool { cmd == "paint.smudge" && !brush.spacingEnabled }
+
     /// Parse the shared brush params into a stroke on a layer (nil when an alpha channel or the
     /// Quick Mask is targeted).
     static func parseBrush(_ s: Session, _ p: JSONValue, _ cmd: String) throws -> (Stroke, LayerId?) {
         guard let arr = p["points"]?.arrayValue else { throw bad(cmd, "missing `points`") }
+        let timed = timedPoints(cmd, s.tools.brush)
         let pts: [StrokePoint] = arr.compactMap { v in
             guard let a = v.arrayValue, a.count >= 2, let x = a[0].doubleValue, let y = a[1].doubleValue else { return nil }
             let pressure = a.count > 2 ? (a[2].doubleValue ?? 1) : 1
-            return StrokePoint(x, y, Float(pressure))
+            return StrokePoint(x: x, y: y, pressure: Float(pressure), time: timed && a.count > 6 ? (a[6].doubleValue ?? 0) : 0)
         }
         if pts.isEmpty { throw bad(cmd, "`points` is empty") }
         try checkCoords(pts, cmd)
@@ -215,7 +235,9 @@ enum RetouchCommands: CommandModule {
             let src = rect.offsetBy(dx: off.0, dy: off.1)
             // `offsetBy` saturates at the Int32 edges, so a far source (issue #1111) yields a window
             // smaller than `rect`; relabelling that as `rect` would index past the sampled pixels.
-            if src.width != rect.width || src.height != rect.height {
+            // The offset itself saturates there too, and then says nothing about the real source.
+            let saturated = [off.0, off.1].contains { $0 == .min || $0 == .max }
+            if saturated || src.width != rect.width || src.height != rect.height {
                 throw bad(cmd, "source offset [\(off.0), \(off.1)] is too far: the sample window leaves the coordinate range")
             }
             var r = try sampler.sample(src)
@@ -311,13 +333,30 @@ enum RetouchCommands: CommandModule {
         let renderer = s.services.renderer
         let dmg = try runStroke(s, "Healing Brush", id, p) { pre, surf, sel, lock in
             let (bounds, cov0) = try coverage(cmd, stroke)
-            let (g, cov) = Retouch.padCoverage(bounds, cov0, 2)
+            let (padded, padding) = Retouch.padCoverage(bounds, cov0, 2)
+            // Heal only on the canvas, as Patch and Spot Healing do: the solve then has a free boundary at its edge, where
+            // the empty pixels beyond it pulled the dab towards black (photocraft #33229).
+            let (g, cov) = Retouch.clipCoverage(padded, padding, to: pre.bounds)
+            if g.isEmpty { return .empty }
             let fmt = surf.format
-            let src = try cloneSample(Sampler(renderer: renderer, pre: pre, id: id, surf: surf, which: which), g, map, cmd)
+            var src = try cloneSample(Sampler(renderer: renderer, pre: pre, id: id, surf: surf, which: which), g, map, cmd)
             // The destination the texture is fitted to: the layer itself, or what the user sees when
             // sampling several layers (so healing onto an empty layer matches the composite).
             let dst = which == .current ? Region.read(surf, g) : try compositeRegion(renderer, pre, id, which, g, fmt)
-            let healed = healRegion(fmt, src, dst, cov.map { $0 > 0 })
+            // Pixels without a source (past the canvas edge, or transparent) bound the solve and stay unpainted. They take
+            // the destination's colour, so the source isn't pulled towards an empty pixel where it ends (photocraft #33232).
+            var mask = cov.map { $0 > 0 }
+            var sourceless: [Int] = []
+            let n = fmt.channels
+            if let a = alphaIndex(fmt) {
+                for i in mask.indices where src.data[i * n + a] <= 0 {
+                    mask[i] = false
+                    sourceless.append(i)
+                    for c in 0..<a { src.data[i * n + c] = dst.data[i * n + c] }
+                }
+            }
+            var healed = healRegion(fmt, src, dst, mask)
+            for i in sourceless { for c in 0..<n { healed.data[i * n + c] = 0 } }
             return Retouch.applyCoverage(&surf, rect: g, cov: cov, opacity: stroke.brush.opacity, selection: sel, lockTransparency: lock,
                                          paint: healed, blend: mode)
         }
@@ -640,7 +679,7 @@ enum RetouchCommands: CommandModule {
 
     /// The brush every retouching command shares, plus the tool's own params.
     static func brushParams(_ extra: String) -> String {
-        #"{"points":[[x,y,pressure?],…],"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=tool smoothing,"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
+        #"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?],…] (only Smudge with Spacing off uses the times),"seed":int? (jitter; from the first point by default),"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=tool smoothing,"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
             + extra + "}"
     }
 

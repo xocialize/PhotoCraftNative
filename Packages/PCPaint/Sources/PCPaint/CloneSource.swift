@@ -174,6 +174,18 @@ extension Retouch {
         return (g, out)
     }
 
+    /// The part of the coverage map of `rect` that lies in `to`.
+    public static func clipCoverage(_ rect: PixelRect, _ cov: [Float], to: PixelRect) -> (PixelRect, [Float]) {
+        let r = rect.intersect(to)
+        if r.isEmpty { return (.empty, []) }
+        if r == rect { return (rect, cov) }
+        let w = rect.width, left = Int(r.x0 - rect.x0), top = Int(r.y0 - rect.y0)
+        var out: [Float] = []
+        out.reserveCapacity(r.area)
+        for y in top..<(top + r.height) { out += cov[(y * w + left)..<(y * w + left + r.width)] }
+        return (r, out)
+    }
+
     /// A seamless-clone solver: `(width, height, channels, source, destination, mask) → pixels`,
     /// photocraft-algo's `poisson::seamless_clone` (PCAlgo provides it).
     public typealias SeamlessClone = (Int, Int, Int, [Float], [Float], [Bool]) -> [Float]

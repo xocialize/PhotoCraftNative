@@ -40,6 +40,8 @@ public struct LiveRetouchStroke {
     var extent = PointBounds()
     let reach: Double
     let room: UInt64
+    /// Whether the command takes its points' times (`RetouchCommands.timedPoints`).
+    let timed: Bool
     var kind: Kind
     let cmyk: (any CMYKConverter)?
     /// Where Clone Stamp's composite sampler leaves the error it met (its push can't throw).
@@ -103,7 +105,7 @@ public struct LiveRetouchStroke {
                                       selection: sel, lockTransparency: lock))
             }
             var live = LiveRetouchStroke(doc: doc, cmd: cmd, params: p, layer: id, base: (st.doc.id, st.revision), reach: reach, room: room,
-                                         kind: kind, cmyk: cmyk, sampleFailure: sampleFailure)
+                                         timed: RetouchCommands.timedPoints(cmd, stroke.brush), kind: kind, cmyk: cmyk, sampleFailure: sampleFailure)
             _ = try live.pushInSpace(stroke.points)
             return live
         }
@@ -135,8 +137,8 @@ public struct LiveRetouchStroke {
     }
 
     private mutating func pushInSpace(_ pts0: [StrokePoint]) throws -> PixelRect {
-        // As the command parses them: position and pressure.
-        let pts = pts0.map { StrokePoint($0.x, $0.y, $0.pressure) }
+        // As the command parses them: position and pressure, and the time where it takes one.
+        let pts = pts0.map { StrokePoint(x: $0.x, y: $0.y, pressure: $0.pressure, time: timed ? $0.time : 0) }
         try RetouchCommands.checkCoords(pts, cmd)
         var grown = extent
         grown.add(pts)
