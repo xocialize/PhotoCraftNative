@@ -847,6 +847,12 @@ final class PlanEmitter {
 
     /// `composite_atop_any`.
     func atopAny(_ l: Layer) {
+        if case .group(let g) = l.content, LayerGeometry.clippedGroupPassesThrough(l, mode: mode) {
+            ops.append(.pushGroup(.clippedPassThrough))
+            stack(g.children[...], scope: .isolated)
+            ops.append(.popGroup(.clippedPassThrough(opacity: l.opacity, mask: maskSpec(l))))
+            return
+        }
         if case .adjustment(let adj) = l.content {
             // Clipped, a blur keeps its base's coverage (atop): it never spreads past the base's
             // outline, and its colours come from the base's own pixels.

@@ -372,7 +372,7 @@ public final class MetalCompositor: @unchecked Sendable {
             case .pushMaskShape(let m): mask(m)
             case .mask(let m): mask(m)
             case .popGroup(.isolated(let m)): mask(m)
-            case .popGroup(.passThrough(_, let m)): mask(m)
+            case .popGroup(.passThrough(_, let m)), .popGroup(.clippedPassThrough(_, let m)): mask(m)
             case .adjustMix(let a): mask(a.mask)
             case .clippedShapeless(_, let m): mask(m)
             default: break
@@ -456,7 +456,7 @@ public final class MetalCompositor: @unchecked Sendable {
             case .adjustMix(let a): try needMask(a.mask)
             case .clippedShapeless(_, let m): try needMask(m)
             case .popGroup(.isolated(let m)): try needMask(m)
-            case .popGroup(.passThrough(_, let m)): try needMask(m)
+            case .popGroup(.passThrough(_, let m)), .popGroup(.clippedPassThrough(_, let m)): try needMask(m)
             default: break
             }
         }
@@ -661,6 +661,8 @@ struct CellRun {
             let top = stack[stack.count - 1]
             top.refs += 1
             stack.append(top)
+        case .pushGroup(.clippedPassThrough):
+            push(try run("pcr_fx_opaque", baseOp(), [Slot.b: stack[stack.count - 1].texture]))
         case .pick(let n):
             let s = stack[stack.count - 1 - n]
             s.refs += 1
@@ -680,6 +682,13 @@ struct CellRun {
             try bindMask(m, &o, &tex)
             push(try run("pcr_pass_mix", o, tex))
             release(before, after)
+        case let .popGroup(.clippedPassThrough(opacity, m)):
+            let after = pop(), base = pop()
+            var o = baseOp(); o.opacity = opacity
+            var tex: [Int: any MTLTexture] = [Slot.a: base.texture, Slot.b: after.texture]
+            if let m { try bindMask(m, &o, &tex) }
+            push(try run("pcr_clipped_mix", o, tex))
+            release(base, after)
         case .drop:
             release(pop())
         case .swap:

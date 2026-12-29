@@ -158,7 +158,7 @@ public final class CPUCompositor: @unchecked Sendable {
             case .adjustMix(let a): try needMask(a.mask)
             case .clippedShapeless(_, let m): try needMask(m)
             case .popGroup(.isolated(let m)): try needMask(m)
-            case .popGroup(.passThrough(_, let m)): try needMask(m)
+            case .popGroup(.passThrough(_, let m)), .popGroup(.clippedPassThrough(_, let m)): try needMask(m)
             default: break
             }
         }
@@ -302,6 +302,10 @@ public final class CPUCompositor: @unchecked Sendable {
                 stack.append(RGBABuffer(transparent: rect))
             case .pushGroup(.passThrough):
                 stack.append(stack[stack.count - 1])
+            case .pushGroup(.clippedPassThrough):
+                var opaque = stack[stack.count - 1]
+                for i in opaque.px.indices { opaque.px[i].w = 1 }
+                stack.append(opaque)
             case .popGroup(.isolated(let m)):
                 try applyMask(&stack[stack.count - 1], m)
             case let .popGroup(.passThrough(opacity, m)):
@@ -317,6 +321,10 @@ public final class CPUCompositor: @unchecked Sendable {
                     out.px[i] = alpha > 0 ? SIMD4((SIMD3(a.x, a.y, a.z) * wa + SIMD3(b.x, b.y, b.z) * wb) / alpha, alpha) : .zero
                 }
                 stack.append(out)
+            case let .popGroup(.clippedPassThrough(opacity, m)):
+                let after = pop()
+                let mv = try maskValues(m)
+                Compose.clippedMix(&stack[stack.count - 1], after, opacity: opacity, mv)
             case .pick(let n):
                 stack.append(stack[stack.count - 1 - n])
             case .drop:
@@ -517,6 +525,18 @@ enum Compose {
             let r = PSBlend.compositeFill(lb.mode, SIMD4(p.x, p.y, p.z, 1), SIMD4(s.x, s.y, s.z, cover), opacity: lb.opacity, fill: fill * own,
                                           gamma: lb.textGamma, space)
             base.px[i] = SIMD4(r.x, r.y, r.z, p.w)
+        }
+    }
+
+    /// What a clipped pass-through group's children made of the opaque base, mixed back inside the base's alpha.
+    /// Its own alpha weighs in, so a child's knockout leaves the base showing; `p·(1 − k) + o·k` keeps a small
+    /// result over a huge 32-bit base (photocraft #12612).
+    static func clippedMix(_ base: inout RGBABuffer, _ after: RGBABuffer, opacity: Float, _ mask: [Float]?) {
+        for i in base.px.indices {
+            let p = base.px[i], o = after.px[i]
+            let k = opacity * (mask?[i] ?? 1) * min(max(o.w, 0), 1)
+            if p.w <= 0 || k <= 0 { continue }
+            base.px[i] = SIMD4(SIMD3(p.x, p.y, p.z) * (1 - k) + SIMD3(o.x, o.y, o.z) * k, p.w)
         }
     }
 

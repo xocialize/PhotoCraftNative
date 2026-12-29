@@ -155,6 +155,17 @@ kernel void pcr_pass_mix(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1
     out.write(alpha > 0.0f ? float4((pa.rgb * wa + pb.rgb * wb) / alpha, alpha) : float4(0.0f), t);
 }
 
+/// `Compose.clippedMix`: a clipped pass-through group's result B mixed back into its base A inside A's alpha.
+kernel void pcr_clipped_mix(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1)]], PCR_IN mtex [[texture(4)]],
+                            PCR_IN vtex [[texture(5)]], PCR_OUT out [[texture(7)]]) {
+    uint2 t; int2 d;
+    if (!pcr_coords(op, gid, t, d)) return;
+    float4 p = a.read(t), o = b.read(t);
+    float k = op.opacity * pcr_mask(op, mtex, vtex, d) * clamp(o.a, 0.0f, 1.0f);
+    if (p.a <= 0.0f || k <= 0.0f) { out.write(p, t); return; }
+    out.write(float4(p.rgb * (1.0f - k) + o.rgb * k, p.a), t);
+}
+
 inline float pcr_ramp(float lo, float hi, float x) {
     if (hi <= lo) return x >= lo ? 1.0f : 0.0f;
     return clamp((x - lo + 1.0f) / (hi - lo + 1.0f), 0.0f, 1.0f);

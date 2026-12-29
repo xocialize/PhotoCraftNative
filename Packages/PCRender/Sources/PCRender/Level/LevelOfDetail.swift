@@ -110,6 +110,7 @@ extension DrawOp {
         case .mask(let m): return .mask(m.atLevel(l))
         case .popGroup(.isolated(let m)): return .popGroup(.isolated(mask: m?.atLevel(l)))
         case let .popGroup(.passThrough(o, m)): return .popGroup(.passThrough(opacity: o, mask: m?.atLevel(l)))
+        case let .popGroup(.clippedPassThrough(o, m)): return .popGroup(.clippedPassThrough(opacity: o, mask: m?.atLevel(l)))
         case .adjustMix(var a):
             a.mask = a.mask?.atLevel(l)
             return .adjustMix(a)

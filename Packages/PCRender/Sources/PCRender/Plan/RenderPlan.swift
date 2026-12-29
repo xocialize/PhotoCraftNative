@@ -208,6 +208,8 @@ public enum GroupKind: Hashable, Sendable {
     case isolated
     /// Children composite onto (a copy of) the backdrop itself.
     case passThrough
+    /// Children composite onto a copy of the clipping base made opaque.
+    case clippedPassThrough
 }
 
 public enum PopGroup: Hashable, Sendable {
@@ -215,13 +217,16 @@ public enum PopGroup: Hashable, Sendable {
     case isolated(mask: MaskSpec?)
     /// [before, after] → `after` mixed back toward `before` by opacity × mask (premultiplied).
     case passThrough(opacity: Float, mask: MaskSpec?)
+    /// [base, after] → `base` with its colour mixed toward `after`'s by opacity × mask × after's alpha, keeping its
+    /// own alpha (a pass-through group of adjustments clipped to the base, photocraft #12612).
+    case clippedPassThrough(opacity: Float, mask: MaskSpec?)
 }
 
 /// One instruction. Stack effects are written `[inputs] → [outputs]`, top last; every buffer covers
 /// the render region.
 public enum DrawOp: Hashable, Sendable {
     // Groups and buffers
-    /// `.isolated`: [] → [transparent]; `.passThrough`: [b] → [b, b].
+    /// `.isolated`: [] → [transparent]; `.passThrough`: [b] → [b, b]; `.clippedPassThrough`: [b] → [b, b with alpha 1].
     case pushGroup(GroupKind)
     /// See `PopGroup`.
     case popGroup(PopGroup)
@@ -336,9 +341,11 @@ public struct RenderPlan: Hashable, Sendable {
         var depth = 0, floors = 0
         for op in ops {
             switch op {
-            case .pushGroup(.isolated), .pushTransparent, .drawTiles, .fill, .pushMaskShape, .pushGroup(.passThrough), .pick, .pushFloor: depth += 1
+            case .pushGroup(.isolated), .pushTransparent, .drawTiles, .fill, .pushMaskShape, .pushGroup(.passThrough), .pushGroup(.clippedPassThrough), .pick, .pushFloor:
+                depth += 1
             case .backdropFilter(let b): depth += b.pushesBackdrop ? 2 : 1
-            case .popGroup(.passThrough), .drop, .remove, .composite, .clipped, .clippedShapeless, .adjustMix, .effect, .restrictTo: depth -= 1
+            case .popGroup(.passThrough), .popGroup(.clippedPassThrough), .drop, .remove, .composite, .clipped, .clippedShapeless, .adjustMix, .effect,
+                 .restrictTo: depth -= 1
             case .finishLayer(let f): depth -= f.hasOwn ? 2 : 1
             case .knockoutBegin: depth += 1
             case .knockoutEnd: depth -= 3
@@ -358,9 +365,9 @@ public struct RenderPlan: Hashable, Sendable {
         for (i, op) in ops.enumerated() {
             switch op {
             case .pushGroup(.isolated), .pushTransparent, .drawTiles, .fill, .pushMaskShape: depth += 1
-            case .pushGroup(.passThrough): try need(1, i); depth += 1
+            case .pushGroup(.passThrough), .pushGroup(.clippedPassThrough): try need(1, i); depth += 1
             case .popGroup(.isolated): try need(1, i)
-            case .popGroup(.passThrough): try need(2, i); depth -= 1
+            case .popGroup(.passThrough), .popGroup(.clippedPassThrough): try need(2, i); depth -= 1
             case .pick(let n): try need(n + 1, i); depth += 1
             case .drop: try need(1, i); depth -= 1
             case .swap: try need(2, i)

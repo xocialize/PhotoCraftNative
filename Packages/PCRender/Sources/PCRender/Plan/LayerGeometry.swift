@@ -191,6 +191,25 @@ public enum LayerGeometry {
         return !l.advanced.blendClipped && clipped.contains { $0.visible }
     }
 
+    /// `clipped_group_passes_through`: a clipped pass-through group whose adjustment layers act on the clipping base
+    /// beneath it; rendered isolated they would have nothing to adjust (photocraft #12612). What isolates an
+    /// unclipped pass-through group (Fill below 100 %, effects, Blend If, an artboard, a Frame) isolates this one too, and so
+    /// does a visible filter layer inside, which filters only the group's own layers.
+    public static func clippedGroupPassesThrough(_ l: Layer, mode: ColorMode) -> Bool {
+        func holds(_ layers: [Layer], _ wanted: (Adjustment) -> Bool) -> Bool {
+            layers.contains { c in
+                if !c.visible { return false }
+                switch c.content {
+                case .adjustment(let a): return wanted(a)
+                case .group(let g): return c.blend == .passThrough && holds(g.children, wanted)
+                default: return false
+                }
+            }
+        }
+        guard case .group(let g) = l.content, g.artboard == nil, l.frame == nil, l.blend == .passThrough, l.fillOpacity >= 1 else { return false }
+        return !hasEffects(l) && !blendIfActive(l, mode: mode) && holds(g.children) { $0.asFilter == nil } && !holds(g.children) { $0.asFilter != nil }
+    }
+
     /// `advanced::needs_floor`.
     public static func needsFloor(_ layers: ArraySlice<Layer>) -> Bool {
         layers.contains { $0.visible && !$0.clipped && $0.advanced.knockout == .shallow }
