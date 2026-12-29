@@ -86,8 +86,11 @@ import PCFoundation
                         }
                     }
                     let got = DT.px(d, 3, 3, name: "\(mode) \(depth) shapeless mask \(masked)")
-                    let want = PSBlend.compositeFill(mode, SIMD4(b, 1), SIMD4(t, masked ? reveal : 1), opacity: opacity, fill: fill * alpha, gamma: 1,
-                                                     BlendSpace(lab: false, hdr: depth == .f32, native: .none, ps8: depth == .u8))
+                    let space = BlendSpace(lab: false, hdr: depth == .f32, native: .none, ps8: depth == .u8)
+                    // Difference in 16-bit RGB takes Fill as opacity, and the layer's own alpha with it.
+                    let want = PSBlend.fillJoinsBlend(mode, space)
+                        ? PSBlend.compositeFill(mode, SIMD4(b, 1), SIMD4(t, masked ? reveal : 1), opacity: opacity, fill: fill * alpha, gamma: 1, space)
+                        : PSBlend.composite(mode, SIMD4(b, 1), SIMD4(t, (masked ? reveal : 1) * alpha), opacity * fill, space)
                     // The stored alpha is rounded to the depth.
                     #expect(DT.close4(got, want, 1.0 / 255), "\(depth) \(mode) mask \(masked): \(got) vs \(want)")
                 }

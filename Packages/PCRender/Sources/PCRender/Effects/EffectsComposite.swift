@@ -10,8 +10,7 @@
 // 4. the shape's coverage mixes 1 with 3; emboss styles shade the result; layer opacity mixes all of it with the backdrop.
 //
 // photocraft merges the layer before its interior effects too (`premerges_layer`), but into the backdrop with its
-// shadows and glows, and not when the effects are grouped. A Normal layer whose effects don't blend with what shows
-// through it gives the same picture composited the plain way, effects first (`EffectsSpec.mergesFirst`).
+// shadows and glows, not for every Normal layer, and not when the effects are grouped.
 
 import Foundation
 import PCDocument
@@ -80,35 +79,6 @@ public struct EffectsSpec: Sendable, Hashable {
 
     /// Linked patterns tile from the effects reference point (else the layer's top-left).
     var anchor: SIMD2<Double> { effects.reference ?? SIMD2(Double(bounds.x0), Double(bounds.y0)) }
-
-    /// Whether the layer is blended with the backdrop before its interior effects are painted: in any mode but Normal,
-    /// and in Normal where the backdrop shows through the layer (`seeThrough`) to an effect that blends with it.
-    /// Otherwise painting them on the layer's own pixels gives the same picture. Dissolve picks whole pixels of the layer.
-    func mergesFirst(seeThrough: Bool, bevelPaint: [EffectMath.BevelPaint]) -> Bool {
-        switch blend {
-        case .normal, .passThrough, .dissolve: seeThrough && paintsInAnotherMode(bevelPaint)
-        default: true
-        }
-    }
-
-    /// An effect painted over the layer (not one grouped with its pixels) blends in a mode other than Normal.
-    private func paintsInAnotherMode(_ bevelPaint: [EffectMath.BevelPaint]) -> Bool {
-        for (i, e) in effects.items.filter(\.isEnabled).enumerated() {
-            let other: Bool = switch e {
-            case .patternOverlay(let o): !blendInterior && o.common.blend != .normal
-            case .gradientOverlay(let o): !blendInterior && o.common.blend != .normal
-            case .colorOverlay(let o): !blendInterior && o.common.blend != .normal
-            case .satin(let s): !blendInterior && s.common.blend != .normal
-            case .innerGlow(let g): !blendInterior && g.common.blend != .normal
-            case .innerShadow(let s): s.common.blend != .normal
-            case .stroke(let s): EffectMath.strokeWidths(s).inner > 0 && s.common.blend != .normal
-            case .bevelEmboss(let b): bevelPaint.indices.contains(i) && bevelPaint[i] == .inner && (b.highlight.blend != .normal || b.shadow.blend != .normal)
-            case .dropShadow, .outerGlow: false
-            }
-            if other { return true }
-        }
-        return false
-    }
 
     /// `distant`'s places among the enabled effects.
     var distantItems: [Int] { distant.map(\.item) }
@@ -204,28 +174,6 @@ enum EffectsCPU {
         paint(&dst, strength, { i in ramp.sample(1 - min(max(m[i], 0), 1)) }, g.common.blend, g.common.opacity, space)
     }
 
-    /// How much of a drop shadow / outer glow shows beneath a layer of shape coverage `a` at fill
-    /// opacity `fill`: `(1 − a) / (1 − fill·a)`. The shape hides it whole where the layer is
-    /// see-through (ps-corpus fill-vs-opacity: at 40 % fill the shadow is gone under the layer;
-    /// photocraft's `1 − a·(1 − fill)` left 40 % of it, 32 levels), and at 100 % fill an
-    /// anti-aliased edge isn't attenuated twice. Only for a layer composited over them; one merged into the
-    /// backdrop first is mixed with them by its shape, which comes to the same.
-    @inline(__always) static func knockout(_ a0: Float, _ fill0: Float) -> Float {
-        let a = min(max(a0, 0), 1), f = min(max(fill0, 0), 1)
-        let d = 1 - f * a
-        return d <= 1e-6 ? 1 : (1 - a) / d
-    }
-
-    /// An outside stroke's share of an edge pixel the outline covers `cov` of, beneath a layer of alpha `l`.
-    /// Nothing of a pixel the shape covers whole: photocraft painted the stroke beneath an opaque
-    /// interior (invisible in Normal, but a Soft Light layer then blends with the stroke there:
-    /// ps-corpus combined-rgb-16, 206 levels).
-    @inline(__always) static func outlineShare(_ cov: Float, _ l: Float) -> Float {
-        let outside = max(1 - min(max(cov, 0), 1), 0)
-        let rest = 1 - min(max(l, 0), 1)
-        return rest <= 1e-6 ? (outside > 0 ? 1 : 0) : min(outside / rest, 1)
-    }
-
     /// `composite_with_effects_prepared`: `content` (the layer's pixels over the backdrop's rect,
     /// masked, clipped layers applied) plus its effects into `backdrop`.
     static func composite(_ spec: EffectsSpec, content: RGBABuffer, backdrop: inout RGBABuffer, maps: FxMaps, distant: [Int: DistantShadowMap] = [:],
@@ -256,35 +204,26 @@ enum EffectsCPU {
         let rev = Array(items.enumerated().reversed())
         let fill = spec.fillOpacity
         let mode: BlendMode = spec.blend == .passThrough ? .normal : spec.blend
-        let merges = spec.mergesFirst(seeThrough: fill < 1 || relative, bevelPaint: maps.bevelPaint)
         // What the layer blends with: the backdrop, and the shadows it doesn't knock out.
         var beneath = backdrop
         func inside(_ a: Float) -> Bool { a > insideEps }
 
         for (i, e) in rev {
             if case .dropShadow(let s) = e {
-                var m: [Float]
+                let m: [Float]
                 if !maps.per[i].isEmpty {
                     m = fx(i, 0)
                 } else if let d = distant[i], !d.rect.intersect(big).isEmpty {
                     m = FxMaps.cropVec(d.v, over: d.rect, to: big, fill: 0)
                 } else { continue }
-                if merges && !s.knocksOut { paintColor(&beneath, m, s.color.rgb, s.common.blend, s.common.opacity, space) }
-                if !merges && s.knocksOut { for k in 0..<n { m[k] *= knockout(shape[k], fill) } }
+                if !s.knocksOut { paintColor(&beneath, m, s.color.rgb, s.common.blend, s.common.opacity, space) }
                 paintColor(&work, m, s.color.rgb, s.common.blend, s.common.opacity, space)
             }
         }
         for (i, e) in rev {
-            if case .outerGlow(let g) = e {
-                var m = fx(i, 0)
-                if !merges { for k in 0..<n { m[k] *= knockout(shape[k], fill) } }
-                paintGlow(&work, m, g, sb, anchor, patterns, space)
-            }
+            if case .outerGlow(let g) = e { paintGlow(&work, fx(i, 0), g, sb, anchor, patterns, space) }
         }
 
-        let grouped = spec.blendInterior && (merges || fill < 1)
-        // Merged first, Fill is the merge's: the special eight take it inside their blend.
-        let contentFill: Float = grouped || merges ? 1 : fill
         // Transparency Shapes Layer off with Blend Interior Effects as Group: the grouped interior
         // effects are drawn atop the content, its transparency still hides them (ps-corpus
         // advanced-flags: no overlay where the layer is empty; photocraft paints them across the
@@ -292,9 +231,8 @@ enum EffectsCPU {
         let clipInterior = spec.shapeless && spec.blendInterior && vectorStroke == nil
         func relAlpha(_ k: Int) -> Float { min(kmask(k) * content.px[k].w / shape[k], 1) }
         var lay = RGBABuffer(rect: big, px: (0..<n).map { k in
-            let p = content.px[k], a = shape[k]
-            let alpha: Float = !inside(a) ? 0 : (relative && !clipInterior ? contentFill * relAlpha(k) : contentFill)
-            return SIMD4(p.x, p.y, p.z, alpha)
+            let p = content.px[k]
+            return SIMD4(p.x, p.y, p.z, !inside(shape[k]) ? 0 : relative && !clipInterior ? relAlpha(k) : 1)
         })
         func rel(_ m: [Float]) -> [Float] { (0..<n).map { inside(shape[$0]) ? min(m[$0] / shape[$0], 1) : 0 } }
         let full = shape.map { inside($0) ? Float(1) : 0 }
@@ -321,34 +259,26 @@ enum EffectsCPU {
                 if case .innerGlow(let g) = e { paintGlow(&lay, rel(fx(i, 0)), g, sb, anchor, patterns, space) }
             }
         }
-        if grouped || !merges { paintGroup() }
+        if spec.blendInterior { paintGroup() }
         if clipInterior { for k in 0..<n where inside(shape[k]) { lay.px[k].w *= relAlpha(k) } }
-        if merges {
-            // Where Fill joins the blend (the special eight), so does the content's own transparency with Transparency Shapes Layer off.
-            let joins = PSBlend.fillJoinsBlend(mode, space)
-            for k in 0..<n where inside(shape[k]) {
-                var l = lay.px[k], f = joins ? fill : 1
-                if joins && spec.shapeless && l.w > 0 { f *= l.w; l.w = 1 }
-                lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: joins ? 1 : min(max(fill, 0), 1), fill: f, gamma: spec.textGamma, space)
-            }
-            if !grouped { paintGroup() }
-        } else if grouped {
-            for k in 0..<n { lay.px[k].w *= max(fill, 0) }
+        // The layer's own pixels blended with the backdrop at its Fill. Where Fill joins the blend (the special eight), so does
+        // the content's own transparency with Transparency Shapes Layer off.
+        let joins = PSBlend.fillJoinsBlend(mode, space)
+        for k in 0..<n where inside(shape[k]) {
+            var l = lay.px[k], f = joins ? fill : 1
+            if joins && spec.shapeless && l.w > 0 { f *= l.w; l.w = 1 }
+            lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: joins ? 1 : min(max(fill, 0), 1), fill: f, gamma: spec.textGamma, space)
         }
+        if !spec.blendInterior { paintGroup() }
         for (i, e) in rev {
             if case .innerShadow(let s) = e { paintColor(&lay, rel(fx(i, 0)), s.color.rgb, s.common.blend, s.common.opacity, space) }
         }
         if let vs = vectorStroke {
             for k in 0..<n {
                 let s = vs.stroke.px[k], a = shape[k]
+                // The stroke keeps out of Fill, and blends with the backdrop in the layer's mode, not with the effects under it.
                 if s.w > 0 && inside(a) {
-                    // The stroke keeps out of Fill, and blends with the backdrop in the layer's mode, not with the effects under it.
-                    let share = min(kmask(k) * s.w / a, 1)
-                    if merges {
-                        lay.px[k] = PSBlend.mixPremul(lay.px[k], PSBlend.composite(mode, beneath.px[k], SIMD4(s.x, s.y, s.z, 1), 1, space), share)
-                    } else {
-                        lay.px[k] = PSBlend.composite(.normal, lay.px[k], SIMD4(s.x, s.y, s.z, share), 1, space)
-                    }
+                    lay.px[k] = PSBlend.mixPremul(lay.px[k], PSBlend.composite(mode, beneath.px[k], SIMD4(s.x, s.y, s.z, 1), 1, space), min(kmask(k) * s.w / a, 1))
                 }
             }
         }
@@ -370,22 +300,14 @@ enum EffectsCPU {
                 paintColor(&lay, rel(fx(i, 1)), b.shadowColor.rgb, b.shadow.blend, b.shadow.opacity, space)
             }
         }
-        if !merges { for k in 0..<n { lay.px[k].w *= min(shape[k], 1) } }
         let vdout: [Float]? = (spec.vectorShape && !strokes.isEmpty) ? maps.vdout.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
         // Strokes at least `EffectMath.strokeChamferMax` wide read the exact distance (photocraft #3646).
         let doutExact: [Float]? = maps.doutExact.map { maps.cropVec($0, to: big, fill: farDistance) }
         let vdoutExact: [Float]? = spec.vectorShape ? maps.vdoutExact.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
-        // Outside strokes. A pixel the shape covers by `a` splits: the stroke takes the rest of it
-        // (1 − a, its band and opacity) over the exterior result, and the layer takes `a`, blended
-        // against the exterior result without the stroke (ps-corpus combined-rgb-16: a Soft
-        // Light layer under a gradient mask, 0.18 levels mean in the masked interior; photocraft
-        // puts the stroke beneath the layer, which then blends with it, and only at the shape's
-        // edge). A filled shape's outline, an outer bevel and type (its gamma-blended edges over
-        // the stroke, ps-corpus text-effects) keep the stroke beneath a layer that isn't merged first.
-        let outer = strokes.contains(where: { EffectMath.strokeWidths($0).outer > 0 })
-        let split = !merges && outer && !maps.outline && !maps.bevelPaint.contains(.outer) && spec.textGamma == 1
-        let pre = work
-        if outer {
+        // Outside strokes, over the shadows and glows. Under the shape they cover the pixel whole, and the shape's coverage
+        // then leaves them the rest of it; a shape layer's never reach inside its outline.
+        if strokes.contains(where: { EffectMath.strokeWidths($0).outer > 0 }) {
+            let pre = work
             var acc = [SIMD4<Float>](repeating: .zero, count: n)
             var cover = [Float](repeating: 0, count: n)
             for st in strokes {
@@ -395,22 +317,7 @@ enum EffectsCPU {
                 var share = [Float](repeating: 0, count: n)
                 for k in 0..<n {
                     let band = min(max(outW + 0.5 - d[k], 0), 1)
-                    let kk: Float
-                    if maps.outline {
-                        kk = merges ? band : band * outlineShare(shape[k], lay.px[k].w)
-                    } else if inside(shape[k]) {
-                        if spec.vectorShape {
-                            kk = 0
-                        } else if split || merges {
-                            kk = 1
-                        } else {
-                            let c = min(max(lay.px[k].w, 0), 1)
-                            let outside = 1 - min(max(shape[k], 0), 1)
-                            kk = c >= 1 ? (outside > 0 ? 1 : 0) : min(max(outside / (1 - c), 0), 1)
-                        }
-                    } else {
-                        kk = band
-                    }
+                    let kk: Float = maps.outline || !inside(shape[k]) ? band : spec.vectorShape ? 0 : 1
                     share[k] = kk * st.common.opacity * (1 - cover[k])
                     cover[k] += share[k]
                 }
@@ -439,24 +346,8 @@ enum EffectsCPU {
                 paintColor(&work, fx(i, 1), b.shadowColor.rgb, b.shadow.blend, b.shadow.opacity, space)
             }
         }
-        if merges {
-            for k in 0..<n where inside(shape[k]) {
-                work.px[k] = PSBlend.mixPremulGamma(work.px[k], lay.px[k], min(shape[k], 1), spec.textGamma)
-            }
-        } else if split {
-            for k in 0..<n {
-                let a = min(max(shape[k], 0), 1)
-                guard a > 0 else { continue }
-                var l = lay.px[k]
-                l.w = min(l.w / a, 1)
-                let blended = l.w > 0 ? PSBlend.compositeGamma(mode, pre.px[k], l, 1, spec.textGamma, space) : pre.px[k]
-                work.px[k] = PSBlend.mixPremul(work.px[k], blended, a)
-            }
-        } else {
-            for k in 0..<n where lay.px[k].w > 0 {
-                work.px[k] = PSBlend.compositeGamma(mode, work.px[k], lay.px[k], 1, spec.textGamma, space)
-            }
-        }
+        // What the shape covers of each pixel is the layer.
+        for k in 0..<n where inside(shape[k]) { work.px[k] = PSBlend.mixPremulGamma(work.px[k], lay.px[k], min(shape[k], 1), spec.textGamma) }
         for (i, e) in rev {
             if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .both {
                 paintColor(&work, fx(i, 0), b.highlightColor.rgb, b.highlight.blend, b.highlight.opacity, space)

@@ -194,6 +194,26 @@ enum FxFixtures {
         ] {
             try check(label, FxFixtures.plan(spec), src)
         }
+        // Every switch in modes where Fill, the backdrop and the order matter.
+        for mode in [BlendMode.multiply, .color, .linearBurn, .difference, .hardMix] {
+            for (label, spec) in [
+                ("plain", FxFixtures.spec(items, blend: mode, fill: 0.5)),
+                ("interior-group", FxFixtures.spec(items, blend: mode, fill: 0.5, interior: true)),
+                ("shapeless", FxFixtures.spec(items, blend: mode, fill: 0.5, shapeless: true)),
+                ("shapeless-group", FxFixtures.spec(items, blend: mode, fill: 0.5, shapeless: true, interior: true)),
+                ("outline", FxFixtures.spec(items, blend: mode, vectorShape: true, outline: true)),
+                ("vector-stroke", FxFixtures.spec(items, blend: mode, fill: 0.5, vectorShape: true, vectorStroke: true)),
+                ("shadow-kept", FxFixtures.spec([FxFixtures.shadow(false, knocks: false), FxFixtures.glow(false)], blend: mode, fill: 0.5)),
+            ] {
+                var spec = spec
+                for gamma: Float in [1, 1.45] {
+                    spec.textGamma = gamma; spec.raster = gamma == 1
+                    try check("\(mode) \(label) gamma \(gamma)", FxFixtures.plan(spec), src)
+                    try check("\(mode) \(label) gamma \(gamma) atop, 16-bit",
+                              FxFixtures.plan(spec, atop: true, ctx: RenderContext(canvas: FxFixtures.canvas, depth: .u16)), src)
+                }
+            }
+        }
         try check("atop", FxFixtures.plan(FxFixtures.spec(items, opacity: 0.85), atop: true), src)
         try check("lab", FxFixtures.plan(FxFixtures.spec(items), ctx: RenderContext(canvas: FxFixtures.canvas, mode: .lab)), src)
         try check("hdr", FxFixtures.plan(FxFixtures.spec(items), ctx: RenderContext(canvas: FxFixtures.canvas, depth: .f32)), src)
@@ -271,11 +291,6 @@ enum FxFixtures {
         let l = EffectMath.rangedLUT(.linear, 0.5)!
         #expect(abs(EffectMath.lutAt(l, 0.25) - 0.5) < 1e-3 && EffectMath.lutAt(l, 0.6) == 1)
         #expect(EffectMath.rangedLUT(.linear, 1) == nil)
-    }
-
-    @Test func outlineShare() {
-        #expect(EffectsCPU.outlineShare(0.58, 1) == 1)
-        #expect(abs(EffectsCPU.outlineShare(0.5, 0) - 0.5) < 1e-6)
     }
 
     @Test func marginCoversEveryEffect() {

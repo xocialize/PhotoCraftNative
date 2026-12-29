@@ -172,14 +172,4 @@ struct DocumentShapeTests {
             #expect(abs(actual - expected) < 1e-6, "\(depth): got \(actual), expected \(expected)")
         }
     }
-
-    @Test func outlineShareTreatsStrokeAndShapeAsDisjointAreas() {
-        #expect(EffectsCPU.outlineShare(0, 0) == 1)
-        #expect(EffectsCPU.outlineShare(1, 0.3) == 0)
-        let (cov, l): (Float, Float) = (0.6, 0.6)
-        let s = EffectsCPU.outlineShare(cov, l)
-        #expect(abs(s + l * (1 - s) - min(1 - cov + l, 1)) < 1e-6)
-        #expect(abs(EffectsCPU.outlineShare(0.6, 0) - 0.4) < 1e-6)
-        #expect(EffectsCPU.outlineShare(0.5, 1) == 1)
-    }
 }

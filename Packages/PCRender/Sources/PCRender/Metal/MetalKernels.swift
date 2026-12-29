@@ -46,9 +46,9 @@ struct PCROp {
     static let flagBlendIf: UInt32 = 1024, flagRGBMode: UInt32 = 2048, flagClipAlpha: UInt32 = 4096, flagDither: UInt32 = 8192
     static let flagQuant: UInt32 = 16384
     // Effect flags (PCR5Effects.metal)
-    static let fxKnock: UInt32 = 1 << 16, fxShapeless: UInt32 = 1 << 17, fxOutline: UInt32 = 1 << 18, fxVStroke: UInt32 = 1 << 19
-    static let fxRelative: UInt32 = 1 << 20, fxShapeAlpha: UInt32 = 1 << 21, fxFirst: UInt32 = 1 << 22, fxVector: UInt32 = 1 << 23
-    static let fxNoPaint: UInt32 = 1 << 24, fxSplit: UInt32 = 1 << 28, fxMerged: UInt32 = 1 << 29
+    static let fxShapeless: UInt32 = 1 << 17, fxOutline: UInt32 = 1 << 18, fxVStroke: UInt32 = 1 << 19
+    static let fxRelative: UInt32 = 1 << 20, fxFirst: UInt32 = 1 << 22, fxVector: UInt32 = 1 << 23
+    static let fxNoPaint: UInt32 = 1 << 24
     // Native blend spaces (PCR0Common.metal `pcr_sp`).
     static let flagNativeLab: UInt32 = 1 << 25, flagKPlane: UInt32 = 1 << 26, flagPS8: UInt32 = 1 << 27
     /// Adjust mix: the result's coverage mixes too (`AdjustMix.coverage`).
