@@ -390,8 +390,13 @@ final class PlanEmitter {
 
     func blendMode(_ l: Layer) -> BlendMode { l.blend == .passThrough ? .normal : l.blend }
 
+    var blendSpace: BlendSpace { RenderContext(canvas: canvas, mode: mode, depth: depth, native: native).space }
+
     func layerBlend(_ l: Layer) -> LayerBlend {
-        LayerBlend(blendMode(l), opacity: l.opacity, fill: l.fillOpacity, textGamma: LayerGeometry.textGamma(l, gamma: textGamma))
+        let m = blendMode(l), gamma = LayerGeometry.textGamma(l, gamma: textGamma)
+        // Special in general, but not in this document: Fill is more opacity.
+        if PSBlend.fillIsSpecial(m) && !PSBlend.fillJoinsBlend(m, blendSpace) { return LayerBlend(m, opacity: l.opacity * l.fillOpacity, textGamma: gamma) }
+        return LayerBlend(m, opacity: l.opacity, fill: l.fillOpacity, textGamma: gamma)
     }
 
     // MARK: Root and stacks
@@ -650,11 +655,6 @@ final class PlanEmitter {
         l.fillOpacity < 1 && PSBlend.fillIsSpecial(blendMode(l)) ? (l.opacity, l.fillOpacity) : (l.opacity * l.fillOpacity, 1)
     }
 
-    /// A group with layers clipped to it that holds a visible adjustment layer (photocraft #5272).
-    static func clipBaseAdjusts(_ g: LayerGroup, _ clipped: ArraySlice<Layer>) -> Bool {
-        clipped.contains { $0.visible } && g.children.contains { c in
-            if case .adjustment = c.content { return c.visible }
-            return false
     /// A stroked shape below 100 % Fill: Photoshop keeps the stroke out of Fill (Fixtures/ps-measure/M4-effects), so its two
     /// parts composite as they do beneath layer effects, whether or not it has any.
     static func strokeOutsideFill(_ l: Layer) -> Bool {
@@ -662,6 +662,11 @@ final class PlanEmitter {
         return s.stroke != nil
     }
 
+    /// A group with layers clipped to it that holds a visible adjustment layer (photocraft #5272).
+    static func clipBaseAdjusts(_ g: LayerGroup, _ clipped: ArraySlice<Layer>) -> Bool {
+        clipped.contains { $0.visible } && g.children.contains { c in
+            if case .adjustment = c.content { return c.visible }
+            return false
         }
     }
 
@@ -969,7 +974,7 @@ final class PlanEmitter {
             return
         }
         guard renderContent(l) else { return }
-        if !l.advanced.transparencyShapes && PSBlend.fillIsSpecial(blendMode(l)) {
+        if !l.advanced.transparencyShapes && PSBlend.fillJoinsBlend(blendMode(l), blendSpace) {
             ops.append(.clippedShapeless(layerBlend(l), mask: maskSpec(l)))
         } else {
             ops.append(.clipped(layerBlend(l)))

@@ -778,9 +778,13 @@ extension CellRun {
         if let b = beneath {
             var o = baseOp(clip)
             o.mode = mode.rawValue
-            o.fill = fill
             o.gamma = spec.textGamma
-            if spec.shapeless { o.flags |= PCROp.fxShapeless }
+            if PSBlend.fillJoinsBlend(mode, plan.context.space) {
+                o.fill = fill
+                if spec.shapeless { o.flags |= PCROp.fxShapeless }
+            } else {
+                o.opacity = min(max(fill, 0), 1)
+            }
             let out = fresh()
             k.dispatch(enc, try k.pipeline("pcr_fx_premerge"), op: o, grid: grid(o), textures: [Slot.a: b, Slot.c: shape, Slot.d: l, Slot.out: out])
             recycle(l)

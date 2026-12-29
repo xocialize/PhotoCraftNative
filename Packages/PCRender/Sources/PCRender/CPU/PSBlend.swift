@@ -378,6 +378,12 @@ public enum PSBlend {
         return out
     }
 
+    /// `fillIsSpecial` for a layer in a document of `space`: in a 16-bit RGB one Difference takes Fill as opacity
+    /// (Photoshop 28.1, within half an 8-bit level at 75, 50 and 25 %: Fixtures/ps-measure/M4-effects).
+    @inline(__always) public static func fillJoinsBlend(_ mode: BlendMode, _ space: BlendSpace) -> Bool {
+        fillIsSpecial(mode) && !(mode == .difference && !space.ps8 && !space.hdr && !space.lab && space.native == .none)
+    }
+
     /// `composite_gamma` for a layer with separate `opacity` and `fill` (`psblend::composite_fill`).
     public static func compositeFill(_ mode: BlendMode, _ backdrop: SIMD4<Float>, _ source: SIMD4<Float>, opacity: Float,
                                      fill: Float, gamma: Float, _ space: BlendSpace) -> SIMD4<Float> {

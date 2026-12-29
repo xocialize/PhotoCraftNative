@@ -151,7 +151,7 @@ kernel void pcr_fx_scale_alpha(constant PCROp& op [[buffer(0)]], uint2 gid [[thr
 }
 
 /// The layer 3 blended with the backdrop 0 in its mode at its Fill, before its interior effects (`EffectsSpec.mergesFirst`).
-/// With PCR_FX_SHAPELESS its own transparency joins Fill in the special eight.
+/// Fill is `op.fill` where it joins the blend (then, with PCR_FX_SHAPELESS, so does the layer's own transparency), else `op.opacity`.
 kernel void pcr_fx_premerge(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_position_in_grid]], texture2d<float, access::read> beneath [[texture(0)]],
                             texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> lay [[texture(3)]],
                             texture2d<float, access::write> out [[texture(7)]]) {
@@ -160,8 +160,8 @@ kernel void pcr_fx_premerge(constant PCROp& op [[buffer(0)]], uint2 gid [[thread
     float4 l = lay.read(t);
     if (shape.read(t).r > PCR_INSIDE_EPS) {
         float f = op.fill;
-        if ((op.flags & PCR_FX_SHAPELESS) != 0u && l.a > 0.0f && pcr_fill_is_special(op.mode)) { f *= l.a; l.a = 1.0f; }
-        l = pcr_composite_fill(op.mode, beneath.read(t), l, 1.0f, f, op.gamma, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+        if ((op.flags & PCR_FX_SHAPELESS) != 0u && l.a > 0.0f) { f *= l.a; l.a = 1.0f; }
+        l = pcr_composite_fill(op.mode, beneath.read(t), l, op.opacity, f, op.gamma, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
     }
     out.write(l, t);
 }

@@ -322,12 +322,12 @@ enum EffectsCPU {
         if grouped || !merges { paintGroup() }
         if clipInterior { for k in 0..<n where inside(shape[k]) { lay.px[k].w *= relAlpha(k) } }
         if merges {
-            // Transparency Shapes Layer off: the content's own transparency joins Fill in the special eight.
-            let alphaIsFill = spec.shapeless && PSBlend.fillIsSpecial(mode)
+            // Where Fill joins the blend (the special eight), so does the content's own transparency with Transparency Shapes Layer off.
+            let joins = PSBlend.fillJoinsBlend(mode, space)
             for k in 0..<n where inside(shape[k]) {
-                var l = lay.px[k], f = fill
-                if alphaIsFill && l.w > 0 { f *= l.w; l.w = 1 }
-                lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: 1, fill: f, gamma: spec.textGamma, space)
+                var l = lay.px[k], f = joins ? fill : 1
+                if joins && spec.shapeless && l.w > 0 { f *= l.w; l.w = 1 }
+                lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: joins ? 1 : min(max(fill, 0), 1), fill: f, gamma: spec.textGamma, space)
             }
             if !grouped { paintGroup() }
         } else if grouped {
