@@ -163,6 +163,15 @@ import PCFoundation
         }
     }
 
+    /// A stroke whose pattern the document hasn't got leaves the layer as it is.
+    @Test func aStrokeWithAMissingPatternDoesntEraseTheLayer() {
+        var d = Self.document(.u8, .multiply, fill: 1, grouped: false, overlay: nil)
+        let bare = DT.render(d, name: "no stroke")
+        d.layers[1].effects = Effects(enabled: true, items: [.stroke(StrokeFx(common: FxCommon(.normal, 1), size: 4, position: .inside,
+                                                                             paint: .pattern(.init(name: "Gone", id: "gone", scale: 1))))])
+        #expect(DT.maxDiff(DT.render(d, name: "missing pattern"), bare).d <= 1.0 / 255)
+    }
+
     /// A group takes an inside stroke as a pixel layer does.
     @Test func aGroupsHalfTransparentPartTakesAnInsideStrokeWhole() {
         var d = Self.document(.u8, .normal, fill: 1, grouped: false, overlay: nil)

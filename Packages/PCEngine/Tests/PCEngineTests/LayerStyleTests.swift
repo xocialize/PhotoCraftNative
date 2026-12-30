@@ -116,6 +116,16 @@ enum StyleTestSupport {
         #expect(sh.common.blend == .normal && sh.distance == 12)
     }
 
+    /// photocraft `stroke_overprint_is_a_param`.
+    @Test func strokeOverprintIsAParam() throws {
+        let s = try session()
+        for on in [true, false] {
+            try s.execute("layer.layerStyle.stroke", ["size": 4, "overprint": .bool(on)])
+            guard case .stroke(let st)? = T.effects(s).first else { Issue.record("no stroke"); return }
+            #expect(st.overprint == on)
+        }
+    }
+
     @Test func clearAndUndo() throws {
         let s = try session()
         try s.execute("layer.layerStyle.colorOverlay", ["color": "#ff0000"])

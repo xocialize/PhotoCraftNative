@@ -156,6 +156,7 @@ enum FxFixtures {
                 c.append(("stroke-\(pos.rawValue)-shapeBurst\(reverse ? "-reverse" : "")", [stroke(pos, .gradient(g), size: 9)]))
             }
             c.append(("stroke-\(pos.rawValue)-overprint", [stroke(pos, .gradient(gradient), size: 5, blend: .multiply, overprint: true)]))
+            c.append(("stroke-\(pos.rawValue)-missing-pattern", [stroke(pos, .pattern(.init(name: "Gone", id: "gone", scale: 1)), size: 3)]))
             c.append(("stroke-\(pos.rawValue)-pattern", [stroke(pos, .pattern(.init(name: "Checks", id: "pat-1", scale: 1)), size: 3)]))
         }
         c.append(("strokes-stacked", [stroke(.outside, .color(.rgb(0.1, 0.9, 0.3)), size: 3, blend: .multiply), stroke(.outside, .color(.rgb(1, 1, 1)), size: 7),

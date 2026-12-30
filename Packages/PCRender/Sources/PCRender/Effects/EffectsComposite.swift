@@ -153,6 +153,12 @@ enum EffectsCPU {
         }
     }
 
+    /// A pattern the document hasn't got (or an empty one): it paints nothing, and leaves the layer as it is.
+    static func missing(_ p: FxPaint, _ patterns: Patterns) -> Bool {
+        if case .pattern(let pr) = p { return patterns(pr.id, pr.name)?.isPaintable != true }
+        return false
+    }
+
     /// A stroke's paint where `m` covers. `edge(k)`: pixel `k`'s distance from the border a Shape Burst runs from.
     static func paintStroke(_ dst: inout RGBABuffer, _ m: [Float], _ st: StrokeFx, _ frame: PixelRect, _ anchor: SIMD2<Double>,
                             _ opacity: Float, _ patterns: Patterns, _ space: BlendSpace, edge: (Int) -> Float) {
@@ -295,7 +301,7 @@ enum EffectsCPU {
             if inW <= 0 { continue }
             let m = (0..<n).map { k -> Float in inside(shape[k]) ? min(max(inW + 0.5 - din[k], 0), 1) : 0 }
             let edge = { (k: Int) in st.position == .center ? inW - din[k] : din[k] }
-            if st.overprint {
+            if st.overprint || missing(st.paint, patterns) {
                 paintStroke(&lay, m, st, frame(st), anchor, st.common.opacity, patterns, space, edge: edge)
             } else {
                 // Without Overprint a stroke takes the layer's place: it blends with the backdrop.
