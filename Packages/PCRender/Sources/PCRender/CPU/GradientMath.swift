@@ -78,22 +78,11 @@ public enum GradientMath {
         return (Float(a2 * 180 / .pi), Float(scale2), offset + shift)
     }
 
-    /// Shape Burst's position against the distance from a stroke's outer border, at each half pixel of a 20 px stroke, in
-    /// 1/255 (photocraft #14999, measured there in Photoshop with a black-to-white stroke). Outside and Inside strokes
-    /// share it; it is slower than a straight ramp near the border and a little faster after the middle.
-    static let burstRun: [Float] = [0, 2, 6, 16, 27, 39, 53, 66, 79, 93, 106, 121, 136, 152, 168, 184, 200, 215, 230, 243]
-    /// The Center position's half: each side runs from its own border to the layer's edge.
-    static let burstCenter: [Float] = [0, 1, 5, 14, 24, 36, 48, 60, 74, 86]
-
-    /// Gradient position (0…1) of a Shape Burst stroke `e` px from its outer border (for a Center stroke, from the nearer of
-    /// its two), in a stroke `width` px wide (`effects::shape_burst_t`). The profile scales with the width.
+    /// Gradient position (0…1) of a Shape Burst stroke `e` px from its outer border, in a stroke `width` px wide: pixel k of w is at
+    /// k / (w + 1), of a Center stroke at k / (w + 2), straight across the layer's edge (measured in Photoshop 28.1, 1 to 20 px).
+    /// photocraft's table (#14999) is darker near the outer border, and runs a Center stroke up to the layer's edge and back.
     static func shapeBurstT(_ e: Float, width: Float, center: Bool) -> Float {
-        let table = center ? burstCenter : burstRun
-        let at = min(max(e / max(width, 1e-3) * 20, 0), 1e6) - 0.5
-        if at <= 0 { return 0 }
-        // Past the last measured pixel: on at the last slope.
-        let i = min(Int(at), table.count - 2)
-        return min(max((table[i] + (table[i + 1] - table[i]) * (at - Float(i))) / 255, 0), 1)
+        min(max((e + 0.5) / (width + (center ? 2 : 1)), 0), 1)
     }
 
     /// Colour + opacity stops sampled at `t` (`effects::sample_gradient`), colours as display RGB.

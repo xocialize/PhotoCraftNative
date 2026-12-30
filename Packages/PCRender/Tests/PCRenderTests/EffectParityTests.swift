@@ -161,6 +161,11 @@ enum FxFixtures {
         }
         c.append(("strokes-stacked", [stroke(.outside, .color(.rgb(0.1, 0.9, 0.3)), size: 3, blend: .multiply), stroke(.outside, .color(.rgb(1, 1, 1)), size: 7),
                                       stroke(.inside, .color(.rgb(0, 0, 0)), size: 2)]))
+        for overprint in [false, true] {
+            c.append(("strokes-mixed-overprint-\(overprint)", [stroke(.center, .color(.rgb(0.1, 0.9, 0.3)), size: 4, blend: .multiply, overprint: overprint),
+                                                              stroke(.outside, .gradient(gradient), size: 7), stroke(.outside, .pattern(.init(name: "Gone", id: "gone", scale: 1)), size: 5),
+                                                              stroke(.inside, .color(.rgb(0, 0, 0)), size: 6), shadow(false, distance: 5)]))
+        }
         c.append(("everything", [shadow(false), glow(false), shadow(true), glow(true), .satin(Satin(common: FxCommon(.multiply, 0.5), color: .black, angle: 19,
                                                                                                             distance: 5, size: 6)),
                                  .colorOverlay(.init(common: FxCommon(.softLight, 0.6), color: .rgb(0.9, 0.3, 0.2))),

@@ -47,8 +47,7 @@ struct PCROp {
     static let flagQuant: UInt32 = 16384, flagDissolved: UInt32 = 32768
     // Effect flags (PCR5Effects.metal)
     static let fxShapeless: UInt32 = 1 << 17, fxOutline: UInt32 = 1 << 18, fxVStroke: UInt32 = 1 << 19
-    static let fxRelative: UInt32 = 1 << 20, fxReplace: UInt32 = 1 << 21, fxFirst: UInt32 = 1 << 22, fxVector: UInt32 = 1 << 23
-    static let fxNoPaint: UInt32 = 1 << 24
+    static let fxRelative: UInt32 = 1 << 20, fxReplace: UInt32 = 1 << 21, fxVector: UInt32 = 1 << 23
     // Native blend spaces (PCR0Common.metal `pcr_sp`).
     static let flagNativeLab: UInt32 = 1 << 25, flagKPlane: UInt32 = 1 << 26, flagPS8: UInt32 = 1 << 27
     /// Adjust mix: the result's coverage mixes too (`AdjustMix.coverage`).
@@ -57,7 +56,7 @@ struct PCROp {
 
 /// Bindings of the accumulator kernels.
 enum Slot {
-    static let a = 0, b = 1, c = 2, d = 3, mask = 4, vmask = 5, leaf = 6, out = 7, pattern = 8, out2 = 9, cover = 10
+    static let a = 0, b = 1, c = 2, d = 3, mask = 4, vmask = 5, leaf = 6, out = 7, pattern = 8
 }
 
 /// Compiled kernels, dummies for unbound slots and pipeline lookup.

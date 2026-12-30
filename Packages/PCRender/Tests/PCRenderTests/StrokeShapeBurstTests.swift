@@ -1,5 +1,5 @@
 // Port of photocraft-compose (crates/compose/src/effects/stroke_shape_burst_tests.rs, #14999), MIT OR Apache-2.0,
-// © ArtCraft Team and the PhotoCraft contributors. The numbers are photocraft's, sampled from Photoshop. `DT.render`
+// © ArtCraft Team and the PhotoCraft contributors. The numbers are Photoshop 28.1's (batch M6). `DT.render`
 // also checks the GPU against the CPU reference on every render.
 
 import Foundation
@@ -33,7 +33,7 @@ import PCFoundation
         #expect(got.count == want.count && zip(got, want).allSatisfy { abs($0 - $1) <= 4 }, "\(what): \(got), expected \(want)", sourceLocation: sourceLocation)
     }
 
-    static let rising = [0, 6, 27, 53, 79, 106, 136, 168, 200, 230], falling = [243, 215, 184, 152, 121, 93, 66, 39, 16, 2]
+    static let rising = [13, 37, 61, 86, 110, 134, 158, 183, 207, 231], falling = [243, 219, 195, 171, 146, 122, 98, 73, 49, 25]
 
     /// Black at the outer edge, light next to the shape, on all four sides.
     @Test func outsideRunsTowardsTheShape() {
@@ -45,11 +45,11 @@ import PCFoundation
     }
 
     @Test func insideStartsAtTheLayersEdge() {
-        Self.near(Self.column(Self.fixture(.inside, .shapeBurst), 200, stride(from: 75, to: 94, by: 2)), [0, 6, 26, 51, 78, 105, 134, 167, 199, 229], "top band")
+        Self.near(Self.column(Self.fixture(.inside, .shapeBurst), 200, stride(from: 75, to: 94, by: 2)), [12, 36, 60, 84, 109, 133, 157, 182, 206, 230], "top band")
     }
 
-    @Test func centerRisesToTheEdgeAndFallsBack() {
-        Self.near(Self.column(Self.fixture(.center, .shapeBurst), 200, stride(from: 65, to: 84, by: 2)), [0, 5, 24, 48, 74, 86, 60, 36, 14, 1], "top band")
+    @Test func centerRunsStraightAcrossTheEdge() {
+        Self.near(Self.column(Self.fixture(.center, .shapeBurst), 200, stride(from: 65, to: 84, by: 2)), [12, 35, 58, 82, 105, 128, 151, 174, 198, 221], "top band")
     }
 
     @Test func itFollowsTheOutlineUnlikeLinear() {

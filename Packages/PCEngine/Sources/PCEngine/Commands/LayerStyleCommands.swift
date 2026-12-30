@@ -689,7 +689,7 @@ public enum LayerStyleCommands: CommandModule {
             styleCommand("innerGlow", "Inner Glow…",
                          ##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##),
             styleCommand("stroke", "Stroke…",
-                         ##"{"size":px=3,"position":"outside|inside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"opacity":0..100,"blend":str,"overprint":bool=false (inside the layer: blend with it; otherwise the stroke replaces it),"add":bool}"##),
+                         ##"{"size":px=3,"position":"outside|inside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"opacity":0..100,"blend":str,"overprint":bool=false (blend with the layer and the strokes underneath; otherwise the stroke replaces them; one stroke with it counts for all),"add":bool}"##),
             styleCommand("colorOverlay", "Color Overlay…", ##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
             styleCommand("gradientOverlay", "Gradient Overlay…",
                          ##"{"from":"#rrggbb","to":"#rrggbb","style":"linear|radial|angle|reflected|diamond","angle":deg=90,"scale":10..150=100,"reverse":bool,"opacity":0..100,"blend":str,"add":bool}"##),

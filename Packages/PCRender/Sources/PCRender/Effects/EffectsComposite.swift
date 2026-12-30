@@ -159,7 +159,7 @@ enum EffectsCPU {
         return false
     }
 
-    /// A stroke's paint where `m` covers. `edge(k)`: pixel `k`'s distance from the border a Shape Burst runs from.
+    /// A stroke's paint where `m` covers. `edge(k)`: pixel `k`'s distance from the stroke's outer border, where a Shape Burst starts.
     static func paintStroke(_ dst: inout RGBABuffer, _ m: [Float], _ st: StrokeFx, _ frame: PixelRect, _ anchor: SIMD2<Double>,
                             _ opacity: Float, _ patterns: Patterns, _ space: BlendSpace, edge: (Int) -> Float) {
         guard let g = st.burst else { return paintFx(&dst, m, st.paint, frame, anchor, st.common.blend, opacity, patterns, space) }
@@ -296,15 +296,17 @@ enum EffectsCPU {
             din = maps.cropVec(a, to: big, fill: 0); dout = maps.cropVec(b, to: big, fill: farDistance)
         }
         func frame(_ st: StrokeFx) -> PixelRect { maps.strokeFrame(st) ?? sb }
-        for st in strokes.reversed() {
-            let inW = EffectMath.strokeWidths(st).inner
+        // Without Overprint a stroke takes the place of all it covers, the layer, its shadow and the strokes under it included: it blends
+        // with what lies beneath the layer. One stroke with Overprint makes them all blend with what they cover instead.
+        let overprint = strokes.contains(where: \.overprint)
+        for st in strokes.reversed() where !missing(st.paint, patterns) {
+            let (inW, outW) = EffectMath.strokeWidths(st)
             if inW <= 0 { continue }
             let m = (0..<n).map { k -> Float in inside(shape[k]) ? min(max(inW + 0.5 - din[k], 0), 1) : 0 }
-            let edge = { (k: Int) in st.position == .center ? inW - din[k] : din[k] }
-            if st.overprint || missing(st.paint, patterns) {
+            let edge = { (k: Int) in outW + din[k] }
+            if overprint {
                 paintStroke(&lay, m, st, frame(st), anchor, st.common.opacity, patterns, space, edge: edge)
             } else {
-                // Without Overprint a stroke takes the layer's place: it blends with the backdrop.
                 var over = beneath
                 paintStroke(&over, m.map { $0 > 0 ? 1 : 0 }, st, frame(st), anchor, st.common.opacity, patterns, space, edge: edge)
                 for k in 0..<n where m[k] > 0 { lay.px[k] = PSBlend.mixPremul(lay.px[k], over.px[k], m[k]) }
@@ -317,44 +319,21 @@ enum EffectsCPU {
             }
         }
         let vdout: [Float]? = (spec.vectorShape && !strokes.isEmpty) ? maps.vdout.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
-        // Strokes at least `EffectMath.strokeChamferMax` wide read the exact distance (photocraft #3646).
+        // Strokes wider than `EffectMath.strokeChamferMax` read the exact distance (photocraft #3646).
         let doutExact: [Float]? = maps.doutExact.map { maps.cropVec($0, to: big, fill: farDistance) }
         let vdoutExact: [Float]? = spec.vectorShape ? maps.vdoutExact.map { maps.cropVec($0, to: big, fill: farDistance) } : nil
-        // Outside strokes, over the shadows and glows. Under the shape they cover the pixel whole, and the shape's coverage
-        // then leaves them the rest of it; a shape layer's never reach inside its outline.
-        if strokes.contains(where: { EffectMath.strokeWidths($0).outer > 0 }) {
-            let pre = work
-            var acc = [SIMD4<Float>](repeating: .zero, count: n)
-            var cover = [Float](repeating: 0, count: n)
-            for st in strokes {
-                let outW = EffectMath.strokeWidths(st).outer
-                if outW <= 0 { continue }
-                let d = EffectMath.strokeOutsideExact(outW) ? (vdoutExact ?? doutExact ?? vdout ?? dout) : (vdout ?? dout)
-                var share = [Float](repeating: 0, count: n)
-                for k in 0..<n {
-                    let band = min(max(outW + 0.5 - d[k], 0), 1)
-                    let kk: Float = maps.outline || !inside(shape[k]) ? band : spec.vectorShape ? 0 : 1
-                    share[k] = kk * st.common.opacity * (1 - cover[k])
-                    cover[k] += share[k]
-                }
-                var blended = pre
-                let ones = share.map { $0 > 0 ? Float(1) : 0 }
-                paintStroke(&blended, ones, st, frame(st), anchor, 1, patterns, space) { outW - d[$0] }
-                for k in 0..<n where share[k] > 0 {
-                    let b = blended.px[k]
-                    acc[k] += share[k] * SIMD4(b.x * b.w, b.y * b.w, b.z * b.w, b.w)
-                }
+        // Outside strokes. Under the shape they cover the pixel whole, and the shape's coverage then leaves them the rest of it; a
+        // shape layer's never reach inside its outline.
+        for st in strokes.reversed() where !missing(st.paint, patterns) {
+            let outW = EffectMath.strokeWidths(st).outer
+            if outW <= 0 { continue }
+            let d = EffectMath.strokeOutsideExact(outW) ? (vdoutExact ?? doutExact ?? vdout ?? dout) : (vdout ?? dout)
+            let m = (0..<n).map { k -> Float in
+                maps.outline || !inside(shape[k]) ? min(max(outW + 0.5 - d[k], 0), 1) : spec.vectorShape ? 0 : 1
             }
-            for k in 0..<n {
-                let c = cover[k]
-                if c <= 0 { continue }
-                let p = work.px[k], a = acc[k]
-                let kk = 1 - min(c, 1)
-                let alpha = p.w * kk + a.w
-                if alpha > 0 {
-                    work.px[k] = SIMD4((p.x * p.w * kk + a.x) / alpha, (p.y * p.w * kk + a.y) / alpha, (p.z * p.w * kk + a.z) / alpha, min(alpha, 1))
-                }
-            }
+            var over = overprint ? work : beneath
+            paintStroke(&over, m.map { $0 > 0 ? 1 : 0 }, st, frame(st), anchor, st.common.opacity, patterns, space) { outW - d[$0] }
+            for k in 0..<n where m[k] > 0 { work.px[k] = PSBlend.mixPremul(work.px[k], over.px[k], m[k]) }
         }
         for (i, e) in rev {
             if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .outer {

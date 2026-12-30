@@ -3,16 +3,14 @@
 // Compositing a layer with its effects on accumulator textures. Textures: 0 the buffer being
 // painted (exterior W or layer L), 1 content / accumulated stroke colour, 2 the effect shape
 // (r32Float, chunk space), 3 the vector stroke / the layer L, 4–5 masks, 6 an effect map (region
-// space: `op.mapOrigin` / `op.mapSize`), 8 a pattern, 10 stroke coverage; out 7 (and 9).
+// space: `op.mapOrigin` / `op.mapSize`), 8 a pattern; out 7.
 
 constant uint PCR_FX_SHAPELESS = 1u << 17; // Transparency Shapes Layer off
 constant uint PCR_FX_OUTLINE = 1u << 18;   // filled-shape outline joins the shape
 constant uint PCR_FX_VSTROKE = 1u << 19;   // a vector stroke is bound (3)
 constant uint PCR_FX_RELATIVE = 1u << 20;  // layer alpha relative to the shape
 constant uint PCR_FX_REPLACE = 1u << 21;   // a stroke without Overprint: blended with the backdrop 1, in the layer's place
-constant uint PCR_FX_FIRST = 1u << 22;     // first outside stroke (nothing accumulated)
 constant uint PCR_FX_VECTOR = 1u << 23;    // shape layer: outside strokes never inside
-constant uint PCR_FX_NOPAINT = 1u << 24;   // missing pattern: the stroke keeps the result as is
 
 constant float PCR_INSIDE_EPS = 0.5f / 255.0f;
 
@@ -21,20 +19,13 @@ inline float pcr_map(constant PCROp& op, texture2d<float, access::read> map, int
     return pcr_inside(q, op.mapSize) ? map.read(uint2(q)).r : outside;
 }
 
-constant float PCR_BURST_RUN[20] = { 0, 2, 6, 16, 27, 39, 53, 66, 79, 93, 106, 121, 136, 152, 168, 184, 200, 215, 230, 243 };
-constant float PCR_BURST_CENTER[10] = { 0, 1, 5, 14, 24, 36, 48, 60, 74, 86 };
-
 /// `GradientMath.shapeBurstT`.
 inline float pcr_burst_t(float e, float width, bool center) {
-    float at = clamp(e / max(width, 1e-3f) * 20.0f, 0.0f, 1.0e6f) - 0.5f;
-    if (at <= 0.0f) return 0.0f;
-    int i = min(int(at), center ? 8 : 18);
-    float a = center ? PCR_BURST_CENTER[i] : PCR_BURST_RUN[i], b = center ? PCR_BURST_CENTER[i + 1] : PCR_BURST_RUN[i + 1];
-    return clamp((a + (b - a) * (at - float(i))) / 255.0f, 0.0f, 1.0f);
+    return clamp((e + 0.5f) / (width + (center ? 2.0f : 1.0f)), 0.0f, 1.0f);
 }
 
 /// The effect paint colour at document pixel `d`: aux.y = 0 colour, 1 gradient, 2 pattern, 4 a Shape Burst stroke `e` px
-/// from its border (p6.z its width, p6.w 1 for a Center stroke).
+/// from its outer border (p6.z its width, p6.w 1 for a Center stroke).
 inline float4 pcr_fx_color(constant PCROp& op, device const float4* stops, texture2d<float, access::read> pat, int2 d, float e) {
     int kind = op.aux.y;
     float px = float(d.x) + 0.5f, py = float(d.y) + 0.5f;
@@ -107,7 +98,7 @@ kernel void pcr_fx_paint(constant PCROp& op [[buffer(0)]], device const float4* 
         case 1: m = inside ? 1.0f : 0.0f; break;
         case 2: { float mm = pcr_map(op, map, d, op.p[3].w); m = inside ? min(mm / a, 1.0f) : 0.0f; break; }
         case 3: { float dv = pcr_map(op, map, d, 0.0f); m = inside ? clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f) : 0.0f;
-                  e = op.p[6].w > 0.0f ? op.p[3].y - dv : dv; break; }
+                  e = op.p[6].z - op.p[3].y + dv; break; }
         default: m = pcr_map(op, map, d, op.p[3].w); break;
     }
     bool lab = (op.flags & PCR_F_LAB) != 0u; uint hdr = pcr_sp(op);
@@ -178,50 +169,22 @@ kernel void pcr_fx_vstroke(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_
     out.write(p, t);
 }
 
-/// One outside stroke: its share (band of width p3.y × opacity not yet covered) of the stroke
-/// blended over the exterior result 0 at full coverage, accumulated premultiplied (1 → 7) with
-/// the coverage (10 → 9). 6 = the outside distance field. Under the shape it covers the pixel whole, but for a shape layer's.
-kernel void pcr_fx_stroke_acc(constant PCROp& op [[buffer(0)]], device const float4* stops [[buffer(1)]], uint2 gid [[thread_position_in_grid]],
-                              texture2d<float, access::read> base [[texture(0)]], texture2d<float, access::read> accIn [[texture(1)]],
-                              texture2d<float, access::read> shape [[texture(2)]],
-                              texture2d<float, access::read> map [[texture(6)]], texture2d<float, access::read> pat [[texture(8)]],
-                              texture2d<float, access::read> coverIn [[texture(10)]], texture2d<float, access::write> accOut [[texture(7)]],
-                              texture2d<float, access::write> coverOut [[texture(9)]]) {
-    uint2 t; int2 d;
-    if (!pcr_coords(op, gid, t, d)) return;
-    bool first = (op.flags & PCR_FX_FIRST) != 0u;
-    float cover = first ? 0.0f : coverIn.read(t).r;
-    float4 acc = first ? float4(0.0f) : accIn.read(t);
-    float a = shape.read(t).r;
-    float dv = pcr_map(op, map, d, 1.0e9f);
-    float band = clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f);
-    float kk = (op.flags & PCR_FX_OUTLINE) != 0u || a <= PCR_INSIDE_EPS ? band : (op.flags & PCR_FX_VECTOR) != 0u ? 0.0f : 1.0f;
-    float share = kk * op.opacity * (1.0f - cover);
-    if (share > 0.0f) {
-        float4 b = base.read(t);
-        if ((op.flags & PCR_FX_NOPAINT) == 0u) {
-            float4 c = pcr_fx_color(op, stops, pat, d, op.p[3].y - dv);
-            b = pcr_composite(op.mode, b, c, 1.0f, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
-        }
-        acc += share * pcr_premul(b);
-    }
-    accOut.write(acc, t);
-    coverOut.write(float4(cover + share, 0.0f, 0.0f, 1.0f), t);
-}
-
-/// Outside strokes resolved over the exterior result 0: 1 = accumulated colour, 10 = coverage.
-kernel void pcr_fx_stroke_resolve(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_position_in_grid]], texture2d<float, access::read> w0 [[texture(0)]],
-                                  texture2d<float, access::read> accIn [[texture(1)]], texture2d<float, access::read> coverIn [[texture(10)]],
-                                  texture2d<float, access::write> out [[texture(7)]]) {
+/// One outside stroke (band of width p3.y; 6 = the outside distance field), blended with 1 and mixed over the exterior result 0. Under the
+/// shape it covers the pixel whole, but for a shape layer's. 1 is the backdrop, or 0 itself with Overprint.
+kernel void pcr_fx_outside_stroke(constant PCROp& op [[buffer(0)]], device const float4* stops [[buffer(1)]], uint2 gid [[thread_position_in_grid]],
+                                  texture2d<float, access::read> w0 [[texture(0)]], texture2d<float, access::read> under [[texture(1)]],
+                                  texture2d<float, access::read> shape [[texture(2)]], texture2d<float, access::read> map [[texture(6)]],
+                                  texture2d<float, access::read> pat [[texture(8)]], texture2d<float, access::write> out [[texture(7)]]) {
     uint2 t; int2 d;
     if (!pcr_coords(op, gid, t, d)) return;
     float4 w = w0.read(t);
-    float c = coverIn.read(t).r;
-    if (c > 0.0f) {
-        float4 acc = accIn.read(t);
-        float k = 1.0f - min(c, 1.0f);
-        float alpha = w.a * k + acc.a;
-        if (alpha > 0.0f) w = float4((w.rgb * w.a * k + acc.rgb) / alpha, min(alpha, 1.0f));
+    float dv = pcr_map(op, map, d, 1.0e9f);
+    float m = (op.flags & PCR_FX_OUTLINE) != 0u || shape.read(t).r <= PCR_INSIDE_EPS ? clamp(op.p[3].y + 0.5f - dv, 0.0f, 1.0f)
+        : (op.flags & PCR_FX_VECTOR) != 0u ? 0.0f : 1.0f;
+    if (m > 0.0f) {
+        float4 c = pcr_fx_color(op, stops, pat, d, op.p[3].y - dv);
+        float4 over = pcr_composite(op.mode, under.read(t), float4(c.rgb, c.a * op.opacity), 1.0f, (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+        w = pcr_mix_premul(w, over, m);
     }
     out.write(w, t);
 }

@@ -137,16 +137,16 @@ public enum EffectMath {
     /// Satin Distance 0 draws as 1 px.
     public static func satinDistance(_ s: Satin) -> Float { max(s.distance, 1) }
 
-    /// (inside width, outside width) of a stroke.
-    /// Outside width from which a stroke's outer edge uses the exact Euclidean distance instead of the
-    /// 5 × 5 chamfer (photocraft #3646, `STROKE_CHAMFER_MAX`): the chamfer's level sets are octagons, off by
-    /// up to 0.027 · r px (0.48 at 18 px, the widest outside stroke Photoshop matches with it; 1.6 at 60,
-    /// where a wide stroke visibly facets). Narrower strokes keep the chamfer, whose edge Photoshop matches.
+    /// Outside width above which a stroke's outer edge uses the exact Euclidean distance instead of the
+    /// 5 × 5 chamfer (photocraft #3646, `STROKE_CHAMFER_MAX`, there from 20 px on): the chamfer's level sets are
+    /// octagons, off by up to 0.027 · r px (0.54 at 20 px, the widest outside stroke measured, which Photoshop draws
+    /// with it; 1.6 at 60, where a wide stroke visibly facets). Narrower strokes keep the chamfer.
     public static let strokeChamferMax: Float = 20
 
     /// Whether a stroke whose outside edge is `outW` px wide uses the exact distance (`strokeChamferMax`).
-    public static func strokeOutsideExact(_ outW: Float) -> Bool { outW >= strokeChamferMax }
+    public static func strokeOutsideExact(_ outW: Float) -> Bool { outW > strokeChamferMax }
 
+    /// (inside width, outside width) of a stroke.
     public static func strokeWidths(_ st: StrokeFx) -> (inner: Float, outer: Float) {
         switch st.position {
         case .outside: (0, st.size)
@@ -652,7 +652,7 @@ public final class FxMaps: @unchecked Sendable {
     let din: [Float]?
     let dout: [Float]?
     let vdout: [Float]?
-    /// The exact Euclidean outside distances, for strokes at least `EffectMath.strokeChamferMax` wide.
+    /// The exact Euclidean outside distances, for strokes wider than `EffectMath.strokeChamferMax`.
     let doutExact: [Float]?
     let vdoutExact: [Float]?
     let outline: Bool

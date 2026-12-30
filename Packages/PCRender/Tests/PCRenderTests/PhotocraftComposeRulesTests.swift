@@ -324,6 +324,6 @@ import PCFoundation
             lo = min(lo, r); hi = max(hi, r)
         }
         #expect(hi - lo <= 2, "the 60 px stroke boundary swings \(lo)…\(hi) px: a polygon, not a circle")
-        #expect(!EffectMath.strokeOutsideExact(18) && EffectMath.strokeOutsideExact(EffectMath.strokeChamferMax) && EffectMath.strokeOutsideExact(60))
+        #expect(!EffectMath.strokeOutsideExact(20) && EffectMath.strokeOutsideExact(21) && EffectMath.strokeOutsideExact(60))
     }
 }

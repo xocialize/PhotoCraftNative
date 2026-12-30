@@ -1,5 +1,5 @@
-// How a layer's blend mode, its Fill and its effects combine in Photoshop 28.1 (measurement batches M4 and M5,
-// Fixtures/ps-measure/M4-effects and M5-effects-more). A few of their cells, copied here; all of them are checked by
+// How a layer's blend mode, its Fill and its effects combine in Photoshop 28.1 (measurement batches M4, M5 and M6,
+// Fixtures/ps-measure/M4-effects, M5-effects-more and M6-strokes). A few of their cells, copied here; all of them are checked by
 // PCEngineTests' EffectOrderOracleTests where the fixtures are. New in the port; no photocraft counterpart.
 
 import Foundation
@@ -160,6 +160,38 @@ import PCFoundation
             var d = Self.document(.u8, .multiply, fill: 1, grouped: false, overlay: nil)
             d.layers[1].effects = Self.green(0.5, overprint: overprint)
             Self.expect(d, x: 40, photoshop, "overprint \(overprint)")
+        }
+    }
+
+    /// Two half-opaque strokes, red 3 px over green 8 px, both inside or both outside a layer. Without Overprint each takes the place of
+    /// what it covers, the other stroke included; one enabled stroke with it, whichever, and both blend with what they cover.
+    @Test(arguments: [StrokePosition.inside, .outside], [BlendMode.normal, .multiply])
+    func oneOverprintCountsForEveryStroke(_ position: StrokePosition, _ mode: BlendMode) {
+        func stroke(_ size: Float, _ color: SIMD3<Float>, overprint: Bool, enabled: Bool = true) -> Effect {
+            var s = StrokeFx(common: FxCommon(.normal, 0.5), size: size, position: position, paint: .color(.rgb(color.x / 255, color.y / 255, color.z / 255)))
+            s.overprint = overprint
+            s.common.enabled = enabled
+            return .stroke(s)
+        }
+        let (red, green) = (SIMD3<Float>(230, 25, 26), SIMD3<Float>(26, 204, 89))
+        let apart = [SIMD3<Float>(147, 57, 32), SIMD3(45, 147, 64)]
+        let together: [SIMD3<Float>] = switch (position, mode) {
+        case (.inside, .normal): [SIMD3(176, 93, 45), SIMD3(121, 160, 64)]
+        case (.inside, _): [SIMD3(135, 74, 37), SIMD3(40, 122, 48)]
+        default: [SIMD3(138, 86, 45), SIMD3(45, 147, 64)]
+        }
+        for (upper, lower, photoshop) in [(false, false, apart), (true, false, together), (false, true, together), (true, true, together)] {
+            var d = Document(name: "M6", size: PixelSize(width: 64, height: 64), mode: .rgb, depth: .u8)
+            d.layers = [DT.solidLayer("Backdrop", d.bounds, SIMD4(64.0 / 255, 89.0 / 255, 38.0 / 255, 1)),
+                        DT.solidLayer("Layer", DT.rect(16, 16, 48, 48), SIMD4(217.0 / 255, 115.0 / 255, 38.0 / 255, 1))]
+            d.layers[1].blend = mode
+            // The disabled one's Overprint doesn't count.
+            d.layers[1].effects = Effects(enabled: true, items: [stroke(3, red, overprint: upper), stroke(8, green, overprint: lower), stroke(5, green, overprint: true, enabled: false)])
+            let r = DT.render(d, name: "\(position) \(mode) \(upper) \(lower)")
+            for (x, want) in zip(position == .inside ? [Int32(17), 21] : [14, 10], photoshop) {
+                let p = r.get(x, 32) * 255
+                #expect(max(abs(p.x - want.x), abs(p.y - want.y), abs(p.z - want.z)) <= 2 && p.w == 255, "Overprint \(upper) over \(lower), x \(x): \(p), Photoshop \(want)")
+            }
         }
     }
 

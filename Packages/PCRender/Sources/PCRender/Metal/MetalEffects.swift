@@ -20,7 +20,7 @@ final class GPUFxMaps: @unchecked Sendable {
     let din: (any MTLTexture)?
     let dout: (any MTLTexture)?
     let vdout: (any MTLTexture)?
-    /// The exact outside distances for strokes at least `EffectMath.strokeChamferMax` wide.
+    /// The exact outside distances for strokes wider than `EffectMath.strokeChamferMax`.
     let doutExact: (any MTLTexture)?
     let vdoutExact: (any MTLTexture)?
     let outline: Bool
@@ -322,7 +322,7 @@ extension MetalCompositor {
             dout = try me.upload(fields[1])
             if vector { vdout = try me.upload(fields[2]) }
         }
-        // Strokes at least `EffectMath.strokeChamferMax` wide read the exact distance (photocraft #3646).
+        // Strokes wider than `EffectMath.strokeChamferMax` read the exact distance (photocraft #3646).
         var doutExact: (any MTLTexture)?, vdoutExact: (any MTLTexture)?
         let wide = items.contains { if case .stroke(let st) = $0 { return EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer) } else { return false } }
         if wide && !region.isEmpty {
@@ -795,10 +795,13 @@ extension CellRun {
         }
         let strokes: [StrokeFx] = items.compactMap { if case .stroke(let s) = $0 { s } else { nil } }
         func frame(_ st: StrokeFx) -> PixelRect { maps.strokeFrame(st) ?? sb }
+        // Without Overprint a stroke takes the place of all it covers and blends with what lies beneath the layer; one with it makes them
+        // all blend with what they cover (`EffectsCPU.composite`).
+        let overprint = strokes.contains(where: \.overprint)
         for st in strokes.reversed() {
             let inW = EffectMath.strokeWidths(st).inner
             guard inW > 0, let din = maps.din else { continue }
-            l = try paint(l, replacing: st.overprint ? nil : beneath, shape: shape, cov: .insideStroke(din, width: inW), src: strokeSource(st, frame: frame(st), anchor: anchor),
+            l = try paint(l, replacing: overprint ? nil : beneath, shape: shape, cov: .insideStroke(din, width: inW), src: strokeSource(st, frame: frame(st), anchor: anchor),
                           blend: st.common.blend, opacity: st.common.opacity, clip: clip, region: region)
         }
         for (i, e) in rev {
@@ -809,46 +812,28 @@ extension CellRun {
                               opacity: b.shadow.opacity, clip: clip, region: region)
             }
         }
-        if ownsBeneath { recycle(beneath) }
-
-        // Outside strokes, over the shadows and glows.
-        let outs = strokes.filter { EffectMath.strokeWidths($0).outer > 0 }
-        if !outs.isEmpty, let dout = (spec.vectorShape ? maps.vdout : nil) ?? maps.dout {
-            var acc: (any MTLTexture)?, cover: (any MTLTexture)?
-            for (n, st) in outs.enumerated() {
-                var o = baseOp(clip)
-                o.mode = st.common.blend.rawValue
-                o.opacity = st.common.opacity
-                o.p3.y = EffectMath.strokeWidths(st).outer
-                o.mapOrigin = SIMD2(region.x0, region.y0); o.mapSize = SIMD2(Int32(region.width), Int32(region.height))
-                if maps.outline { o.flags |= PCROp.fxOutline }
-                if spec.vectorShape { o.flags |= PCROp.fxVector }
-                if n == 0 { o.flags |= PCROp.fxFirst }
-                let src = strokeSource(st, frame: frame(st), anchor: anchor)
-                if case .none = src { o.flags |= PCROp.fxNoPaint }
-                let (buf, pat) = try setPaint(src, &o)
-                let accOut = fresh(), coverOut = fresh(.r32Float)
-                let exact = EffectMath.strokeOutsideExact(EffectMath.strokeWidths(st).outer)
-                let d = exact ? ((spec.vectorShape ? maps.vdoutExact : nil) ?? maps.doutExact ?? dout) : dout
-                var tex: [Int: any MTLTexture] = [Slot.a: w, Slot.c: shape, Slot.leaf: d, Slot.out: accOut, Slot.out2: coverOut]
-                if let acc { tex[Slot.b] = acc }
-                if let cover { tex[Slot.cover] = cover }
-                if let pat { tex[Slot.pattern] = pat }
-                k.dispatch(enc, try k.pipeline("pcr_fx_stroke_acc"), op: o, grid: grid(o), textures: tex, buffers: buf.map { [1: $0] } ?? [:])
-                if let acc { recycle(acc) }
-                if let cover { recycle(cover) }
-                acc = accOut; cover = coverOut
-            }
-            if let acc, let cover {
-                let o = baseOp(clip)
-                let out = fresh()
-                k.dispatch(enc, try k.pipeline("pcr_fx_stroke_resolve"), op: o, grid: grid(o),
-                           textures: [Slot.a: w, Slot.b: acc, Slot.cover: cover, Slot.out: out])
-                recycle(acc); recycle(cover)
-                recycle(w)
-                w = out
-            }
+        for st in strokes.reversed() {
+            let outW = EffectMath.strokeWidths(st).outer
+            guard outW > 0, let dout = (spec.vectorShape ? maps.vdout : nil) ?? maps.dout else { continue }
+            let src = strokeSource(st, frame: frame(st), anchor: anchor)
+            if case .none = src { continue }
+            var o = baseOp(clip)
+            o.mode = st.common.blend.rawValue
+            o.opacity = st.common.opacity
+            o.p3.y = outW
+            o.mapOrigin = SIMD2(region.x0, region.y0); o.mapSize = SIMD2(Int32(region.width), Int32(region.height))
+            if maps.outline { o.flags |= PCROp.fxOutline }
+            if spec.vectorShape { o.flags |= PCROp.fxVector }
+            let (buf, pat) = try setPaint(src, &o)
+            let d = EffectMath.strokeOutsideExact(outW) ? ((spec.vectorShape ? maps.vdoutExact : nil) ?? maps.doutExact ?? dout) : dout
+            let out = fresh()
+            var tex: [Int: any MTLTexture] = [Slot.a: w, Slot.b: overprint ? w : beneath, Slot.c: shape, Slot.leaf: d, Slot.out: out]
+            if let pat { tex[Slot.pattern] = pat }
+            k.dispatch(enc, try k.pipeline("pcr_fx_outside_stroke"), op: o, grid: grid(o), textures: tex, buffers: buf.map { [1: $0] } ?? [:])
+            recycle(w)
+            w = out
         }
+        if ownsBeneath { recycle(beneath) }
         for (i, e) in rev {
             if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .outer, !region.isEmpty {
                 w = try paint(w, shape: shape, cov: .map(maps.per[i][0], outside: 0), src: .color(b.highlightColor.rgb), blend: b.highlight.blend,

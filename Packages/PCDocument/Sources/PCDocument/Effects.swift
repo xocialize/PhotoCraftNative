@@ -281,8 +281,9 @@ public struct StrokeFx: Hashable, Sendable, Codable {
     public var size: Float
     public var position: StrokePosition
     public var paint: FxPaint
-    /// Overprint (photocraft `overprint`, PSD `overprint`): the part of the stroke inside the layer blends with the layer. Off, as in
-    /// files without the setting, it replaces the layer there and blends with what lies beneath.
+    /// Overprint (photocraft `overprint`, PSD `overprint`): the stroke blends with what it covers, the layer and the strokes under it.
+    /// Off, as in files without the setting, it takes their place and blends with what lies beneath the layer. One enabled stroke with it
+    /// counts for all of a layer's strokes.
     public var overprint = false
 
     public init(common: FxCommon, size: Float, position: StrokePosition, paint: FxPaint) {

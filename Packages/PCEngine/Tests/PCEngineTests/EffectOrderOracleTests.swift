@@ -1,6 +1,6 @@
-// Every cell of measurement batches M4 and M5 (a layer's blend mode, its Fill and its effects, made in Photoshop 28.1)
+// Every cell of measurement batches M4, M5 (a layer's blend mode, its Fill and its effects) and M6 (strokes), drawn by Photoshop 28.1,
 // against Photoshop's own picture, on the CPU and on Metal, with the app's rasterizer. The files are kept outside git:
-// `PCENGINE_M4_DIR` and `PCENGINE_M5_DIR`, default `<fixtures>/ps-measure/M4-effects` and `M5-effects-more`, `<fixtures>`
+// `PCENGINE_M4_DIR`, `PCENGINE_M5_DIR` and `PCENGINE_M6_DIR`, default `M4-effects`, `M5-effects-more` and `M6-strokes` in `<fixtures>/ps-measure`, `<fixtures>`
 // being `PHOTOCRAFT_FIXTURES` or the PhotoCraftNative-Fixtures folder beside the repository; without them these tests are
 // skipped.
 // New in the port; no photocraft counterpart.
@@ -23,6 +23,7 @@ import Testing
         return FileManager.default.fileExists(atPath: dir.appendingPathComponent("sheets.json").path) ? dir : nil
     }
     static let (directory, more) = (folder("PCENGINE_M4_DIR", "M4-effects"), folder("PCENGINE_M5_DIR", "M5-effects-more"))
+    static let strokes = folder("PCENGINE_M6_DIR", "M6-strokes")
 
     struct Sheet: Decodable {
         struct Cell: Decodable { var name: String }
@@ -32,7 +33,7 @@ import Testing
         guard let d = directory, let data = try? Data(contentsOf: d.appendingPathComponent("sheets.json")) else { return [:] }
         return (try? JSONDecoder().decode([String: Sheet].self, from: data)) ?? [:]
     }
-    static let (sheets, moreSheets) = (read(directory), read(more))
+    static let (sheets, moreSheets, strokeSheets) = (read(directory), read(more), read(strokes))
 
     /// Where this renderer is known to differ, and by how much at most, in 8-bit levels.
     static let known: [String: Float] = {
@@ -55,6 +56,8 @@ import Testing
                 for fill in ["f100", "f50"] { k["bevel8 \(mode) \(style) \(fill)"] = levels }
             }
         }
+        // Shape Burst: over half-transparent pixels, and beside a sharp colour stop.
+        for position in ["Inside", "Center", "Outside"] { k["burst half \(position) 10"] = 12; k["burst stops \(position) 10"] = 53 }
         return k
     }()
     static let compositor = PCRender.DocumentCompositor(rasterizer: PlatformRasterizer(), backend: .metal)
@@ -69,6 +72,11 @@ import Testing
     @Test(.enabled(if: more != nil, "Photoshop batch M5 not present (set PHOTOCRAFT_FIXTURES or PCENGINE_M5_DIR)"),
           arguments: moreSheets.keys.sorted())
     func matchesPhotoshopMore(_ name: String) throws { try check(name, Self.moreSheets, Self.more, 0 ..< 64) }
+
+    /// Several strokes on a layer, with and without Overprint, and Shape Burst strokes of every width.
+    @Test(.enabled(if: strokes != nil, "Photoshop batch M6 not present (set PHOTOCRAFT_FIXTURES or PCENGINE_M6_DIR)"),
+          arguments: strokeSheets.keys.sorted())
+    func matchesPhotoshopStrokes(_ name: String) throws { try check(name, Self.strokeSheets, Self.strokes, 0 ..< Int32(Self.strokeSheets[name]?.cell ?? 64)) }
 
     func check(_ name: String, _ sheets: [String: Sheet], _ directory: URL?, _ part: Range<Int32>) throws {
         let sheet = try #require(sheets[name])
