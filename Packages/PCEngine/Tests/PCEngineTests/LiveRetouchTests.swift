@@ -98,6 +98,31 @@ import Testing
         }
     }
 
+    /// As above without a radius of the brush's own: Photoshop's kernels, across the canvas's edge, and the Sponge's memory
+    /// of the pixels the stroke has been over, which drawing its tail must not touch.
+    @Test(arguments: [("paint.blur", "{}"), ("paint.sharpen", #"{"protectDetail":false}"#), ("paint.sharpen", #"{"protectDetail":true}"#),
+                      ("paint.sponge", #"{"mode":"desaturate","vibrance":true}"#), ("paint.sponge", #"{"mode":"saturate","vibrance":false}"#)])
+    func liveEqualsCommitWithPhotoshopsRules(_ cmd: String, _ extra: String) throws {
+        let extra = try JSONDecoder().decode(JSONValue.self, from: Data(extra.utf8))
+        // Back and forth over itself, off the canvas and back.
+        let pts = (0..<22).map { i in StrokePoint(40 + 46 * cos(Double(i) / 2.1), 20 + 26 * sin(Double(i) / 3.3), 1) }
+        for smoothing: Float in [0, 0.6] {
+            for depth in [8, 16] {
+                var p: JSONValue = ["points": Self.json(pts), "size": 26, "hardness": 40, "strength": 70]
+                for (k, v) in extra.objectValue ?? [:] { p = p.setting(k, v) }
+                let oneShot = try session(depth, smoothing: smoothing)
+                let before = layer(oneShot)
+                try oneShot.execute(cmd, p)
+                #expect(layer(oneShot) != before)
+                let s = try session(depth, smoothing: smoothing)
+                let id = s.active!.activeLayer!
+                var live = try LiveRetouchStroke.begin(s, cmd, p.setting("points", Self.json(Array(pts.prefix(1)))))
+                for pt in pts.dropFirst() { try live.push([pt]) }
+                #expect(layer(live.doc, id) == layer(oneShot), "\(cmd) \(extra) at \(depth) bits, smoothing \(smoothing)")
+            }
+        }
+    }
+
     /// A click (one point) shows its dab before the stroke ends; with Smoothing, the catch-up the commit adds shows
     /// while drawing and is taken back as the stroke goes on.
     @Test(arguments: ["paint.smudge", "paint.blur", "paint.cloneStamp"])

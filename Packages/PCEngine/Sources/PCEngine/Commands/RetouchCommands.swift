@@ -435,10 +435,11 @@ enum RetouchCommands: CommandModule {
         }
     }
 
-    /// Dodge and Burn: a stroke tones each pixel once, from its original colour, mixed in by the
-    /// stroke's coverage there (`toned` is the full-exposure colour). Dabs build up coverage as in
-    /// a brush stroke, capped at full coverage, so overlapping dabs and passes within one stroke
-    /// don't compound the tone curve, and a new stroke builds on the last.
+    /// Dodge and Burn on 32-bit pixels (`BuildUp` has the others): a stroke tones each pixel once,
+    /// from its original colour, mixed in by the stroke's coverage there (`toned` is the
+    /// full-exposure colour). Dabs build up coverage as in a brush stroke, capped at full coverage,
+    /// so overlapping dabs and passes within one stroke don't compound the tone curve, and a new
+    /// stroke builds on the last.
     static func toneStroke(_ fmt: PixelFormat, _ toned: @escaping (SIMD3<Float>) -> SIMD3<Float>) -> DabEffect {
         /// Side of the cells that remember, per touched pixel, the coverage applied so far and the
         /// original pixel (copied from the working pixels the first time a dab reaches it).
@@ -513,7 +514,8 @@ enum RetouchCommands: CommandModule {
     enum DabTool {
         case tone(burn: Bool, range: ToneRange, exposure: Float, protect: Bool)
         case sponge(saturate: Bool, vibrance: Bool)
-        case focus(sharpen: Bool, strength: Float, protect: Bool, sigma: Float)
+        /// `radius` is the command's own, or nil for Photoshop's kernels; `size` is the brush's.
+        case focus(sharpen: Bool, strength: Float, protect: Bool, radius: Float?, size: Float)
         case smudge(strength: Float, finger: SIMD4<Float>?, maxSize: Float)
 
         /// The tool for `cmd` and its history label.
@@ -534,10 +536,8 @@ enum RetouchCommands: CommandModule {
                 return (.sponge(saturate: saturate, vibrance: flag(p, "vibrance", true)), "Sponge Tool")
             case "paint.blur", "paint.sharpen":
                 let sharpen = cmd == "paint.sharpen"
-                // Radius: the Gaussian's σ. Without one, Blur's follows the brush and Sharpen's unsharp mask is 1 px.
-                let sigma = try focusRadius(p, cmd) ?? (sharpen ? 1 : clampR(stroke.brush.size * 0.03, 1, 4))
                 let tool = DabTool.focus(sharpen: sharpen, strength: clampR(num(p, "strength", 50), 1, 100) / 100, protect: flag(p, "protectDetail", true),
-                                         sigma: sigma)
+                                         radius: try focusRadius(p, cmd), size: stroke.brush.size)
                 return (tool, sharpen ? "Sharpen Tool" : "Blur Tool")
             case "paint.smudge":
                 let finger = flag(p, "fingerPainting", false) ? s.tools.foreground : nil
@@ -560,9 +560,29 @@ enum RetouchCommands: CommandModule {
         /// working copy ends, and a live stroke's growing copy gives the same pixels (AB-T-0299).
         var halo: Int32 {
             switch self {
-            case .focus(_, _, _, let sigma): Int32((sigma * 3).rounded(.up)) + 1
+            case let .focus(sharpen, _, protect, radius, size):
+                max(Int32((Self.sigma(sharpen: sharpen, radius, size) * 3).rounded(.up)), Int32(Self.kernel(sharpen: sharpen, protect: protect, size).reach)) + 1
             case .smudge(_, _, let maxSize): Int32((maxSize / 2).rounded(.up)) + 2
             default: 0
+            }
+        }
+
+        /// The Gaussian's σ where Blur and Sharpen use one: the command's radius, or on 32-bit pixels 3 % of the brush for
+        /// Blur and 1 px for Sharpen's unsharp mask.
+        static func sigma(sharpen: Bool, _ radius: Float?, _ size: Float) -> Float { radius ?? (sharpen ? 1 : clampR(size * 0.03, 1, 4)) }
+
+        /// Photoshop's kernel for a tip `diameter` pixels wide.
+        static func kernel(sharpen: Bool, protect: Bool, _ diameter: Float) -> Focus {
+            sharpen ? (protect ? .protected(diameter: diameter) : .sharpen) : .blur
+        }
+
+        /// Dodge's, Burn's or Sponge's memory at the start of a stroke in `fmt` (nil for the other tools, and on 32-bit
+        /// pixels).
+        func buildUp(_ fmt: PixelFormat) -> BuildUp? {
+            switch self {
+            case let .tone(burn, range, exposure, protect): BuildUp(.tone(burn: burn, range: range, protect: protect), exposure: exposure, fmt)
+            case let .sponge(saturate, vibrance): BuildUp(.sponge(saturate: saturate, vibrance: vibrance), exposure: 1, fmt)
+            default: nil
             }
         }
 
@@ -580,17 +600,24 @@ enum RetouchCommands: CommandModule {
             }
         }
 
-        /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing`.
-        func effect(_ fmt: PixelFormat, _ spacing: Float) -> DabEffect {
+        /// The per-dab effect on a working copy in `fmt`, for a brush of `spacing` on a document whose canvas is `canvas`.
+        func effect(_ fmt: PixelFormat, _ spacing: Float, canvas: PixelRect) -> DabEffect {
             let sp = spacing
+            if var memory = buildUp(fmt) { return { work, fp in memory.dab(&work, fp) } }
             switch self {
             case let .tone(burn, range, exposure, protect):
                 return toneStroke(fmt) { Kernels.dodgeBurn($0, exposure, range, burn, protect) }
             case let .sponge(saturate, vibrance):
                 // Flow is already in each dab's coverage; a full-flow pass moves colours half-way.
                 return { work, fp in colorDab(fmt, &work, fp, 0.5, sp) { Kernels.sponge($0, $1, saturate, vibrance) } }
-            case let .focus(sharpen, strength, protect, sigma):
+            case let .focus(sharpen, strength, protect, radius, size):
                 let a = alphaIndex(fmt)
+                if radius == nil && fmt.sample != .f32 {
+                    return { work, fp in
+                        focusDab(&work, fp, strength, alpha: a, canvas: canvas, Self.kernel(sharpen: sharpen, protect: protect, min(2 * fp.dab.radius, size)))
+                    }
+                }
+                let sigma = Self.sigma(sharpen: sharpen, radius, size)
                 return { work, fp in
                     let r = fp.rect.intersect(work.rect)
                     if r.isEmpty { return }
@@ -664,7 +691,7 @@ enum RetouchCommands: CommandModule {
         let dmg = try runStroke(s, label, id, p) { pre, surf, sel, lock in
             let fmt = surf.format
             try rejectHugeDabs(cmd, stroke, halo: tool.halo, fmt, planes: all ? 2 : 1)
-            let effect = tool.effect(fmt, stroke.brush.spacing)
+            let effect = tool.effect(fmt, stroke.brush.spacing, canvas: pre.bounds)
             var sampler: AllLayers? = all ? AllLayers(renderer: renderer, pre: pre, fmt: fmt) : nil
             let d = Retouch.applyDabStroke(&surf, stroke, selection: sel, lockTransparency: lock, halo: tool.halo) { work, fp in
                 if sampler != nil { sampler!.dab(&work, fp, effect) } else { effect(&work, fp) }
@@ -709,8 +736,8 @@ enum RetouchCommands: CommandModule {
             dab("paint.dodge", "Dodge", #","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true"#),
             dab("paint.burn", "Burn", #","range":"shadows|midtones|highlights"="midtones","exposure":1..100=50,"protectTones":bool=true"#),
             dab("paint.sponge", "Sponge", #","mode":"desaturate|saturate"="desaturate","vibrance":bool=true (flow = sponge strength)"#),
-            dab("paint.blur", "Blur", #","strength":1..100=50,"radius":0.1..100 px (the Gaussian's sigma)=3 % of size (1..4),"sampleAllLayers":bool=false"#),
-            dab("paint.sharpen", "Sharpen", #","strength":1..100=50,"radius":0.1..100 px (the unsharp mask's sigma)=1,"protectDetail":bool=true,"sampleAllLayers":bool=false"#),
+            dab("paint.blur", "Blur", #","strength":1..100=50,"radius":0.1..100 px (each dab a Gaussian blur of this sigma; without it Photoshop's, a 3 x 3 blur a dab),"sampleAllLayers":bool=false"#),
+            dab("paint.sharpen", "Sharpen", #","strength":1..100=50,"radius":0.1..100 px (each dab an unsharp mask of this sigma; without it Photoshop's sharpening),"protectDetail":bool=true,"sampleAllLayers":bool=false"#),
             dab("paint.smudge", "Smudge", #","strength":1..100=50,"fingerPainting":bool=false (starts with the foreground colour),"sampleAllLayers":bool=false"#),
             CommandSpec("paint.historyBrush", "History Brush",
                         params: brushParams(#","state":index (into history.entries; default 0 = the oldest held state, normally the Open snapshot)"#),

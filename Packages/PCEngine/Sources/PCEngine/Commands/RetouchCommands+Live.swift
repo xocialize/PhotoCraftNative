@@ -232,7 +232,8 @@ struct LiveDabs {
         let fmt: PixelFormat
         let ctx: BrushContext
         let halo: Int32
-        /// Blur's, Sharpen's or Sponge's per-dab edit (they keep nothing between dabs); Smudge keeps `Working.smudge`.
+        /// Blur's or Sharpen's per-dab edit (they keep nothing between dabs); Smudge keeps `Working.smudge`, and Sponge
+        /// `Working.buildUp` but for 32-bit pixels.
         let effect: RetouchCommands.DabEffect?
         let pre: Surface
         let preDoc: Document
@@ -254,7 +255,7 @@ struct LiveDabs {
                 if var v = st.visible {
                     // Sample All Layers: the effect runs on the composite, laid onto the layer under the dab.
                     st.visible = nil
-                    apply(&v, fp, &st.smudge)
+                    apply(&v, fp, &st.smudge, &st.buildUp)
                     let r = fp.rect.intersect(st.work.rect)
                     if !r.isEmpty {
                         for y in r.y0..<r.y1 {
@@ -266,14 +267,14 @@ struct LiveDabs {
                     }
                     st.visible = v
                 } else {
-                    apply(&st.work, fp, &st.smudge)
+                    apply(&st.work, fp, &st.smudge, &st.buildUp)
                 }
             }
             return b
         }
 
-        func apply(_ work: inout Region, _ fp: Footprint, _ smudge: inout Smudge?) {
-            if smudge != nil { smudge!.dab(&work, fp) } else { effect?(&work, fp) }
+        func apply(_ work: inout Region, _ fp: Footprint, _ smudge: inout Smudge?, _ buildUp: inout RetouchCommands.BuildUp?) {
+            if smudge != nil { smudge!.dab(&work, fp) } else if buildUp != nil { buildUp!.dab(&work, fp) } else { effect?(&work, fp) }
         }
 
         /// The pre-stroke pixels over `rect` mixed with `work`'s, at the stroke's opacity and the selection.
@@ -342,6 +343,7 @@ struct LiveDabs {
         var work: Region
         var visible: Region?
         var smudge: Smudge?
+        var buildUp: RetouchCommands.BuildUp?
         /// Dabs run so far (each footprint's index).
         var count = 0
     }
@@ -349,11 +351,12 @@ struct LiveDabs {
     init(_ cmd: String, tool: RetouchCommands.DabTool, brush: BrushSettings, pre: Surface, preDoc: Document, all: Bool, renderer: EngineRenderer,
          selection: Surface?, lockTransparency: Bool) {
         let fmt = pre.format
-        let smudge = tool.smudgeState(fmt)
-        cfg = Config(cmd: cmd, fmt: fmt, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil ? tool.effect(fmt, brush.spacing) : nil, pre: pre,
+        let smudge = tool.smudgeState(fmt), buildUp = tool.buildUp(fmt)
+        cfg = Config(cmd: cmd, fmt: fmt, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil && buildUp == nil ? tool.effect(fmt, brush.spacing, canvas: preDoc.bounds) : nil, pre: pre,
                      preDoc: preDoc, renderer: renderer, sel: selection, lock: lockTransparency, opacity: brush.opacity)
         gen = DabGenerator(brush: brush, zoom: 1)
-        state = Working(work: Region(rect: .empty, ch: fmt.channels), visible: all ? Region(rect: .empty, ch: fmt.channels) : nil, smudge: smudge)
+        state = Working(work: Region(rect: .empty, ch: fmt.channels), visible: all ? Region(rect: .empty, ch: fmt.channels) : nil, smudge: smudge,
+                        buildUp: buildUp)
     }
 
     /// Push points: the new dabs run on the working copy, and `surf` shows them, with what finishing would add.
@@ -375,7 +378,8 @@ struct LiveDabs {
         if !td.isEmpty {
             let need = cfg.reach(td)
             try cfg.grow(&state, need)
-            var t = Working(work: state.work.crop(need), visible: state.visible?.crop(need), smudge: state.smudge, count: state.count)
+            var t = Working(work: state.work.crop(need), visible: state.visible?.crop(need), smudge: state.smudge, buildUp: state.buildUp,
+                            count: state.count)
             tail = cfg.run(td, &t)
             cfg.mix(&surf, tail, t.work)
             dmg = dmg.union(tail)

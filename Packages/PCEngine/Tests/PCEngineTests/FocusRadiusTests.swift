@@ -1,5 +1,5 @@
 // paint.blur's and paint.sharpen's optional Radius (AB-T-0299 item 1): the Gaussian's sigma in pixels, whatever the
-// brush's size, as PixelAgencyEditor's Blur tool sets it. Without one, each keeps the sigma it had.
+// brush's size, as PixelAgencyEditor's Blur tool sets it. Without one, they work as Photoshop's.
 
 import Foundation
 import PCDocument
@@ -38,13 +38,17 @@ import Testing
         #expect(red(wide, 60) == 1 && red(wide, 20) == 0)
     }
 
-    @Test func withoutARadiusEachKeepsItsSigma() throws {
-        // Blur's sigma follows the brush: 3 % of 100 px.
-        #expect(try stroked("paint.blur", [:], size: 100) == stroked("paint.blur", ["radius": 3], size: 100))
-        #expect(try stroked("paint.blur", [:], size: 100) != stroked("paint.blur", ["radius": 1.5], size: 100))
-        // Sharpen's unsharp mask is 1 px.
-        #expect(try stroked("paint.sharpen", ["protectDetail": false]) == stroked("paint.sharpen", ["protectDetail": false, "radius": 1]))
-        #expect(try stroked("paint.sharpen", ["protectDetail": false]) != stroked("paint.sharpen", ["protectDetail": false, "radius": 4]))
+    @Test func withoutARadiusTheyWorkAsPhotoshops() throws {
+        // One dab blurs a black and white edge by one pixel, whatever the brush's size: 64 and 191 at full strength.
+        for size in [30.0, 100] {
+            let px = try stroked("paint.blur", ["points": [[40, 20]]], size: size)
+            #expect(abs(red(px, 39) * 255 - 64) <= 1 && abs(red(px, 40) * 255 - 191) <= 1 && red(px, 38) == 0 && red(px, 41) == 1)
+        }
+        // More dabs blur further, and a radius of the brush's own is another thing.
+        let stroke = try stroked("paint.blur", [:])
+        #expect(red(stroke, 38) > 0 && red(stroke, 41) < 1)
+        #expect(try stroke != stroked("paint.blur", ["radius": 1]))
+        #expect(try stroked("paint.sharpen", [:]) == stroked("paint.sharpen", ["protectDetail": true]))
     }
 
     @Test func aBadRadiusIsRefused() throws {

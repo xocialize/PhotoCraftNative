@@ -252,30 +252,73 @@ import Testing
             #expect(mid > 2 * max(shadow, 0), "depth \(depth): midtone +\(mid) shadow +\(shadow)")
             try s.execute("paint.burn", ["points": [[5, 15], [35, 15]], "size": 6, "hardness": 100, "exposure": 80])
             #expect(rgba(s, 20, 15).x < 0.45)
-            // Shadows range dodges the dark side more than the grey.
+            // Shadows range dodges the dark side by a larger share than the grey.
             try s.execute("paint.dodge", ["points": [[5, 3], [75, 3]], "size": 4, "hardness": 100, "range": "shadows"])
-            #expect(rgba(s, 60, 3).x - 0.08 > rgba(s, 20, 3).x - 0.5)
+            #expect(rgba(s, 60, 3).x / 0.08 > 1.2 && rgba(s, 60, 3).x / 0.08 > rgba(s, 20, 3).x / 0.5)
         }
         // Grayscale document too.
         let s = try session(20, 20, 8, "gray")
         try s.execute("paint.burn", ["points": [[10, 10]], "size": 6, "hardness": 100, "range": "highlights"])
-        #expect(rgba(s, 10, 10).x < 0.9)
+        #expect(abs(rgba(s, 10, 10).x * 255 - 230) <= 1, "white, one dab at Exposure 50")
         #expect(s.active!.doc.pixelFormat.mode == .grayscale)
     }
 
-    @Test func dodgeDoesNotCompoundWithinAStroke() throws {
-        // Going back over the same spot in one stroke tones it no further; a second stroke does.
-        func once(_ pts: JSONValue) throws -> (Float, Session) {
-            let s = try session(80, 20, 8, "rgb")
-            try paintLayer(s) { _, _ in SIMD4(0.5, 0.5, 0.5, 1) }
-            try s.execute("paint.dodge", ["points": pts, "size": 10, "hardness": 100])
-            return (rgba(s, 40, 10).x, s)
+    @Test func dodgeAndBurnBuildUpWithinAStroke() throws {
+        // Photoshop's numbers for grey 128 at the default settings: a click, a drag, eight passes. The dabs build up to
+        // what one click at Exposure 100 does and no further; a second stroke starts from the first one's result.
+        func toned(_ cmd: String, _ pts: JSONValue, _ depth: Int = 8, exposure: Int = 50) throws -> (Float, Session) {
+            let s = try session(80, 40, depth, "rgb")
+            try paintLayer(s) { _, _ in SIMD4(128 / 255, 128 / 255, 128 / 255, 1) }
+            try s.execute(cmd, ["points": pts, "size": 40, "hardness": 100, "spacing": 25, "exposure": .int(exposure)])
+            return (rgba(s, 40, 20).x * 255, s)
         }
-        let (single, s) = try once([[5, 10], [75, 10]])
-        let (scrubbed, _) = try once([[5, 10], [75, 10], [5, 10], [75, 10]])
-        #expect(single > 0.55 && abs(single - scrubbed) < 1 / 255, "\(single) \(scrubbed)")
-        try s.execute("paint.dodge", ["points": [[5, 10], [75, 10]], "size": 10, "hardness": 100])
-        #expect(rgba(s, 40, 10).x > single + 0.02)
+        let line: [JSONValue] = [[5, 20], [75, 20]], passes = JSONValue.array((0..<8).flatMap { $0 % 2 == 0 ? line : line.reversed() })
+        for (cmd, click, drag, eight) in [("paint.dodge", 145, 161, 163), ("paint.burn", 111, 96, 93)] as [(String, Float, Float, Float)] {
+            #expect(try abs(toned(cmd, [[40, 20]]).0 - click) <= 1)
+            let (once, s) = try toned(cmd, .array(line))
+            #expect(abs(once - drag) <= 1, "\(cmd): a drag \(once), Photoshop \(drag)")
+            #expect(try abs(toned(cmd, passes).0 - eight) <= 1 && abs(toned(cmd, passes, exposure: 100).0 - eight) <= 1)
+            try s.execute(cmd, ["points": .array(line), "size": 40, "hardness": 100, "spacing": 25])
+            #expect(abs(rgba(s, 40, 20).x * 255 - once) > 15)
+        }
+        // 32-bit pixels, where Photoshop wasn't measured, keep the earlier rule: one tone a stroke.
+        #expect(try abs(toned("paint.dodge", .array(line), 32).0 - toned("paint.dodge", passes, 32).0) < 0.01)
+    }
+
+    @Test func theSpongeIgnoresTheBrushsSpacing() throws {
+        // One dab does the same whatever the spacing, and four on a spot build up.
+        func sponged(_ pts: JSONValue, _ spacing: Int) throws -> SIMD4<Float> {
+            let s = try session(80, 40, 16, "rgb")
+            try paintLayer(s) { _, _ in SIMD4(0.8, 0.4, 0.3, 1) }
+            try s.execute("paint.sponge", ["points": pts, "size": 20, "hardness": 100, "vibrance": false, "spacing": .int(spacing)])
+            return rgba(s, 40, 20)
+        }
+        let click = try sponged([[40, 20]], 25)
+        #expect(try click == sponged([[40, 20]], 1) && click.x < 0.75)
+        #expect(try sponged([[5, 20], [75, 20]], 25).x < click.x - 0.05)
+    }
+
+    @Test func theSpongeChangesContrastInGrayscale() throws {
+        for (mode, dark, light) in [("desaturate", Float(72), Float(187)), ("saturate", 59, 199)] {
+            let s = try session(40, 20, 8, "gray")
+            try paintLayer(s) { x, _ in let v: Float = x < 20 ? 66 / 255 : 193 / 255; return SIMD4(v, v, v, 1) }
+            try s.execute("paint.sponge", ["points": [[20, 10]], "size": 60, "hardness": 100, "flow": 50, "mode": .string(mode)])
+            #expect(abs(rgba(s, 5, 10).x * 255 - dark) <= 1 && abs(rgba(s, 35, 10).x * 255 - light) <= 1, "\(mode)")
+        }
+    }
+
+    @Test func blurAndSharpenLeaveTheCanvasEdgeOpaque() throws {
+        // What lies beyond the canvas is transparent here; Photoshop repeats the edge instead.
+        for (cmd, extra) in [("paint.blur", JSONValue.object([:])), ("paint.sharpen", ["protectDetail": false]), ("paint.sharpen", ["protectDetail": true])] {
+            let s = try session(40, 20, 8, "rgb")
+            try paintLayer(s) { x, _ in x < 20 ? SIMD4(0.2, 0.4, 0.6, 1) : SIMD4(0.8, 0.6, 0.4, 1) }
+            try s.execute(cmd, (["points": [[0, 0], [40, 0]], "size": 30, "hardness": 100, "strength": 100] as JSONValue).merging(extra))
+            for x: Int32 in [0, 5, 39] {
+                let p = rgba(s, x, 0), want: SIMD4<Float> = x < 20 ? SIMD4(0.2, 0.4, 0.6, 1) : SIMD4(0.8, 0.6, 0.4, 1)
+                #expect(abs(p.w - 1) < 1e-4 && abs(p.x - want.x) <= 2 / 255, "\(cmd) at \(x): \(p)")
+            }
+            #expect(s.active!.doc.layer(s.active!.activeLayer!)!.surface!.rgba(x: 5, y: -3).w < 0.01, "\(cmd): nothing appears outside the canvas")
+        }
     }
 
     @Test func spongeReducesAndIncreasesSaturation() throws {
@@ -307,7 +350,7 @@ import Testing
             try s.execute("paint.blur", ["points": [[5, 15], [25, 15]], "size": 20, "hardness": 100, "strength": 100])
             #expect(variance(s, 10) < v0 * 0.5, "depth \(depth): \(v0) → \(variance(s, 10))")
             #expect(abs(variance(s, 45) - v0) < 1e-3, "outside untouched")
-            // Sharpen a low-contrast checkerboard: contrast grows; Protect Detail caps it at the local range.
+            // Sharpen a low-contrast checkerboard: contrast grows, and by much less with Protect Detail.
             let t = try session(60, 30, depth, "rgb")
             try paintLayer(t) { x, y in (x + y) % 2 == 0 ? SIMD4(0.45, 0.45, 0.45, 1) : SIMD4(0.55, 0.55, 0.55, 1) }
             let w0 = variance(t, 10)
@@ -316,7 +359,8 @@ import Testing
             try t.execute("paint.sharpen", ["points": [[35, 15], [55, 15]], "size": 20, "hardness": 100, "strength": 100, "spacing": 25])
             var hi: Float = 0
             for y: Int32 in 10..<20 { for x: Int32 in 40..<50 { hi = max(hi, rgba(t, x, y).x) } }
-            #expect(hi <= 0.55 + tol(depth), "protect detail: \(hi)")
+            #expect(hi > 0.55 + tol(depth) && hi < 0.65, "protect detail: \(hi)")
+            #expect(variance(t, 40) > w0 * 1.1 && variance(t, 40) < variance(t, 10) / 2, "\(variance(t, 40)) against \(variance(t, 10))")
         }
     }
 
