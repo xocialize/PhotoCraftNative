@@ -81,6 +81,22 @@ private func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 0xF
         #expect(effects.contains { $0.label == "Color Overlay" })
     }
 
+    /// Photoshop's Overprint box, written either way as Photoshop does; a file without the key has it off.
+    @Test func strokeOverprintRoundtrips() throws {
+        for on in [false, true] {
+            var s = StrokeFx(common: FxCommon(.multiply, 0.5), size: 4, position: .inside, paint: .color(.rgb(0, 1, 0)))
+            s.overprint = on
+            let data = EffectsMap.writeLfx2(true, [.stroke(s)])
+            let d = try #require(Blocks.parsePrefixVersioned(data, from: 4)), fx = try #require(Blocks.getDesc(d, "FrFX"))
+            guard case .boolean(on)? = fx["overprint"] else { Issue.record("wrote \(String(describing: fx["overprint"]))"); continue }
+            guard case .stroke(let back)? = try #require(EffectsMap.parseLfx2(data)).items.first else { Issue.record("no stroke"); continue }
+            #expect(back.overprint == on)
+        }
+        let bare = PSDDescriptor(classID: "null").with("FrFX", .descriptor(PSDDescriptor(classID: "FrFX").with("enab", .boolean(true))))
+        guard case .stroke(let s)? = try #require(EffectsMap.parseLfx2(lfx2(bare))).items.first else { Issue.record("no stroke"); return }
+        #expect(!s.overprint)
+    }
+
     @Test func multiInstancesUseMultiKeys() throws {
         let data = EffectsMap.writeLfx2(true, sampleEffects())
         let d = try #require(Blocks.parsePrefixVersioned(data, from: 4))

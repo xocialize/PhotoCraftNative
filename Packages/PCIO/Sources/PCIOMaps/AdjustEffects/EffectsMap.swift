@@ -242,7 +242,9 @@ extension EffectsMap {
         case "CtrF": position = .center
         default: position = .outside
         }
-        return StrokeFx(common: common(d, .normal, 1), size: f(d, "Sz  ", 3), position: position, paint: paint)
+        var s = StrokeFx(common: common(d, .normal, 1), size: f(d, "Sz  ", 3), position: position, paint: paint)
+        s.overprint = Blocks.boolOf(d, "overprint")
+        return s
     }
 
     private static func parseBevel(_ d: PSDDescriptor) -> Bevel {
@@ -419,7 +421,7 @@ extension EffectsMap {
                     .with("Ptrn", .descriptor(PSDDescriptor(classID: "Ptrn").with("Nm  ", Blocks.text(p.name)).with("Idnt", Blocks.text(p.id))))
                     .with("Scl ", unit("#Prc", p.scale * 100))
             }
-            return ("FrFX", d)
+            return ("FrFX", d.with("overprint", .boolean(s.overprint)))
         case let .colorOverlay(o):
             return ("SoFi", withCommon(PSDDescriptor(classID: "SoFi"), o.common).with("Clr ", .descriptor(Blocks.colorToDesc(o.color))))
         case let .gradientOverlay(o):
