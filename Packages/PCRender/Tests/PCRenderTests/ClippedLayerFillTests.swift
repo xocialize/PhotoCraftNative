@@ -51,7 +51,8 @@ import PCFoundation
                 $0.blend = mode; $0.fillOpacity = 0.4; $0.opacity = 0.7; $0.clipped = true
             }
             let got = DT.px(d, 3, 3, name: "\(mode) soft")
-            let want = PSBlend.compositeFill(mode, SIMD4(b, 1), SIMD4(t, 0.8), opacity: 0.7, fill: 0.4, gamma: 1, BlendSpace(lab: false, hdr: true))
+            let space = BlendSpace(lab: false, hdr: true), (opacity, fill) = PSBlend.opacityAndFill(mode, opacity: 0.7, fill: 0.4, space)
+            let want = PSBlend.compositeFill(mode, SIMD4(b, 1), SIMD4(t, 0.8), opacity: opacity, fill: fill, gamma: 1, space)
             #expect(DT.close4(got, SIMD4(want.x, want.y, want.z, 0.5), 1e-4), "\(mode): \(got) vs \(want)")
         }
     }
@@ -87,12 +88,17 @@ import PCFoundation
                     }
                     let got = DT.px(d, 3, 3, name: "\(mode) \(depth) shapeless mask \(masked)")
                     let space = BlendSpace(lab: false, hdr: depth == .f32, native: .none, ps8: depth == .u8)
-                    // Difference in 16-bit RGB takes Fill as opacity, and the layer's own alpha with it.
+                    // Difference beyond 8 bits takes Fill as opacity, and the layer's own alpha with it.
                     let want = PSBlend.fillJoinsBlend(mode, space)
                         ? PSBlend.compositeFill(mode, SIMD4(b, 1), SIMD4(t, masked ? reveal : 1), opacity: opacity, fill: fill * alpha, gamma: 1, space)
                         : PSBlend.composite(mode, SIMD4(b, 1), SIMD4(t, (masked ? reveal : 1) * alpha), opacity * fill, space)
                     // The stored alpha is rounded to the depth.
                     #expect(DT.close4(got, want, 1.0 / 255), "\(depth) \(mode) mask \(masked): \(got) vs \(want)")
+                    // The same layer over the same opaque base, not clipped to it (Photoshop: Fixtures/ps-measure/M5-effects-more).
+                    var free = d
+                    free.layers[1].clipped = false
+                    let over = DT.px(free, 3, 3, name: "\(mode) \(depth) unclipped mask \(masked)")
+                    #expect(DT.close4(over, want, 1.0 / 255), "\(depth) \(mode) mask \(masked), unclipped: \(over) vs \(want)")
                 }
             }
         }

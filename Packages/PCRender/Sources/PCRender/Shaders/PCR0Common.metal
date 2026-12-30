@@ -46,6 +46,7 @@ constant uint PCR_F_RGBMODE = 2048u;  // finish: RGB document (Gray + R, G, B ra
 constant uint PCR_F_CLIPALPHA = 4096u;// knockout: alpha can't grow
 constant uint PCR_F_DITHER = 8192u;   // gradient fill: dither
 constant uint PCR_F_QUANT = 16384u;   // gradient fill dither rounded to p[1].x steps
+constant uint PCR_F_DISSOLVED = 32768u;// knockout: a Dissolve layer, drawn in whole pixels
 constant uint PCR_F_NLAB = 1u << 25;  // native Lab buffers (L/100, (a+128)/255, (b+128)/255): Lab blend rules
 constant uint PCR_F_KPLANE = 1u << 26;// CMYK black plane (1 − K): non-separable modes keep base / take source K
 constant uint PCR_F_COVERAGE = 1u << 29; // adjust mix: the result's coverage mixes too (AdjustMix.coverage)
@@ -371,7 +372,8 @@ inline float3 pcr_blend_rgb_fill(uint mode, float3 cb, float3 cs, float fill, ui
     float n = 0.0f;
     if (mode == PC_COLOR_BURN || mode == PC_LINEAR_BURN) n = 1.0f;
     if (mode == PC_VIVID_LIGHT || mode == PC_LINEAR_LIGHT) n = 0.5f;
-    return pcr_blend_rgb(mode, cb, float3(n) + (cs - float3(n)) * f, sp);
+    float3 nn = (sp & PCR_SP_LAB) != 0u && n != 0.5f ? float3(n, 128.0f / 255.0f, 128.0f / 255.0f) : float3(n); // Lab: no colour on a and b
+    return pcr_blend_rgb(mode, cb, nn + (cs - nn) * f, sp);
 }
 
 inline float4 pcr_normal_rgb(float4 b, float4 s, float as, float ao) {
@@ -421,14 +423,15 @@ inline float4 pcr_composite_gamma(uint mode, float4 b, float4 s, float opacity, 
 
 /// `PSBlend.compositeFill`.
 inline float4 pcr_composite_fill(uint mode, float4 b, float4 s, float opacity, float fill, float gamma, bool lab, uint sp) {
-    if (fill >= 1.0f || !pcr_fill_is_special(mode)) return pcr_composite_gamma(mode, b, s, opacity * clamp(fill, 0.0f, 1.0f), gamma, lab, sp);
+    bool special = pcr_fill_is_special(mode);
+    if (fill >= 1.0f || (!special && (gamma == 1.0f || mode == PC_NORMAL || mode == PC_DISSOLVE))) return pcr_composite_gamma(mode, b, s, opacity * clamp(fill, 0.0f, 1.0f), gamma, lab, sp);
     float ab = b.a;
     float over = s.a * opacity;
     float alone = over * clamp(fill, 0.0f, 1.0f);
     if (over <= 0.0f) return b;
     float ao = ab + (1.0f - ab) * alone;
     if (ao <= 0.0f) return float4(0.0f);
-    float3 bl = pcr_blend_rgb_fill(mode, b.rgb, s.rgb, fill, sp);
+    float3 bl = special ? pcr_blend_rgb_fill(mode, b.rgb, s.rgb, fill, sp) : b.rgb + (pcr_blend_rgb(mode, b.rgb, s.rgb, sp) - b.rgb) * clamp(fill, 0.0f, 1.0f);
     float wb = ab * (1.0f - over) / ao, wbs = ab * over / ao, ws = (1.0f - ab) * alone / ao;
     float4 o = float4(0.0f, 0.0f, 0.0f, ao);
     for (int i = 0; i < 3; i++) {

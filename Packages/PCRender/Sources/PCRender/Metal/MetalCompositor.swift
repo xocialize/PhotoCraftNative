@@ -808,19 +808,21 @@ struct CellRun {
             stack.append(f)
         case .dropFloor:
             release(floors.removeLast())
-        case .knockoutBegin(let clipAlpha):
+        case let .knockoutBegin(clipAlpha, dissolved):
             let backdrop = pop(), shape = pop(), target = pop()
             var o = baseOp()
             if clipAlpha { o.flags |= PCROp.flagClipAlpha }
+            if dissolved { o.flags |= PCROp.flagDissolved }
             let knocked = try run("pcr_knockout_begin", o, [Slot.a: target.texture, Slot.b: shape.texture, Slot.c: backdrop.texture])
             release(target)
             stack.append(backdrop); stack.append(shape)
             let kt = StackTex(knocked); kt.refs = 2
             stack.append(kt); stack.append(kt)
-        case .knockoutEnd(let opacity):
+        case let .knockoutEnd(opacity, dissolved):
             let after = pop(), knocked = pop(), shape = pop(), before = pop()
-            if opacity >= 1 { stack.append(after); release(knocked, shape, before); return }
+            if opacity >= 1 && dissolved { stack.append(after); release(knocked, shape, before); return }
             var o = baseOp(); o.opacity = opacity
+            if dissolved { o.flags |= PCROp.flagDissolved }
             push(try run("pcr_knockout_end", o, [Slot.a: before.texture, Slot.b: shape.texture, Slot.c: knocked.texture, Slot.d: after.texture]))
             release(after, knocked, shape, before)
         case .mixBy(let kk):

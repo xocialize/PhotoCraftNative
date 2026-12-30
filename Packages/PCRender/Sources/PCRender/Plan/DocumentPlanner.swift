@@ -317,8 +317,10 @@ final class PlanEmitter {
     }
 
     /// A stroked shape's (fill, vector stroke, masks) leaves (`split_parts`).
+    /// A shape without a fill has one part: its stroke is the layer's content, to Fill, effects and clipped layers alike
+    /// (Fixtures/ps-measure/M5-effects-more).
     func splitParts(_ l: Layer) -> (fill: LeafID, stroke: LeafID, mask: MaskSpec?)? {
-        guard case .shape(let sh) = l.content, sh.stroke != nil else { return nil }
+        guard case .shape(let sh) = l.content, sh.stroke != nil, sh.fill != nil else { return nil }
         // What casts a distant shadow can lie off the area: that part alone.
         let part = shadowSource ? LayerGeometry.layerBounds(l, canvas: canvas, pixels: pixels).intersect(rect) : .empty
         let window = effectArea.intersect(part) != part
@@ -394,9 +396,8 @@ final class PlanEmitter {
 
     func layerBlend(_ l: Layer) -> LayerBlend {
         let m = blendMode(l), gamma = LayerGeometry.textGamma(l, gamma: textGamma)
-        // Special in general, but not in this document: Fill is more opacity.
-        if PSBlend.fillIsSpecial(m) && !PSBlend.fillJoinsBlend(m, blendSpace) { return LayerBlend(m, opacity: l.opacity * l.fillOpacity, textGamma: gamma) }
-        return LayerBlend(m, opacity: l.opacity, fill: l.fillOpacity, textGamma: gamma)
+        let (opacity, fill) = PSBlend.opacityAndFill(m, opacity: l.opacity, fill: l.fillOpacity, blendSpace)
+        return LayerBlend(m, opacity: opacity, fill: fill, textGamma: gamma)
     }
 
     // MARK: Root and stacks
@@ -616,9 +617,10 @@ final class PlanEmitter {
         pushTarget(target)
         knockoutShape(l)
         ops.append(.pick(2))
-        ops.append(.knockoutBegin(clipAlpha: clipAlpha))
+        let dissolved = l.blend == .dissolve
+        ops.append(.knockoutBegin(clipAlpha: clipAlpha, dissolved: dissolved))
         draw()
-        ops.append(.knockoutEnd(opacity: l.opacity))
+        ops.append(.knockoutEnd(opacity: l.opacity, dissolved: dissolved))
         ops.append(.remove(1))
     }
 
@@ -652,14 +654,20 @@ final class PlanEmitter {
     /// the special eight blend at Opacity with the result pulled toward the mode's neutral colour, as
     /// a pixel layer does; every other mode takes Fill as coverage.
     func adjustmentFill(_ l: Layer) -> (opacity: Float, fill: Float) {
-        l.fillOpacity < 1 && PSBlend.fillIsSpecial(blendMode(l)) ? (l.opacity, l.fillOpacity) : (l.opacity * l.fillOpacity, 1)
+        l.fillOpacity < 1 && PSBlend.fillJoinsBlend(blendMode(l), blendSpace) ? (l.opacity, l.fillOpacity) : (l.opacity * l.fillOpacity, 1)
     }
 
     /// A stroked shape below 100 % Fill: Photoshop keeps the stroke out of Fill (Fixtures/ps-measure/M4-effects), so its two
     /// parts composite as they do beneath layer effects, whether or not it has any.
     static func strokeOutsideFill(_ l: Layer) -> Bool {
         guard l.fillOpacity < 1, case .shape(let s) = l.content else { return false }
-        return s.stroke != nil
+        return s.stroke != nil && s.fill != nil
+    }
+
+    /// With Transparency Shapes Layer off, a mode that Fill joins blends the layer's own transparency as Fill, with or without
+    /// layer effects.
+    func blendsAlphaAsFill(_ l: Layer) -> Bool {
+        !l.advanced.transparencyShapes && PSBlend.fillJoinsBlend(blendMode(l), blendSpace)
     }
 
     /// A group with layers clipped to it that holds a visible adjustment layer (photocraft #5272).
@@ -676,7 +684,7 @@ final class PlanEmitter {
             return
         }
         let opacity = l.opacity * l.fillOpacity
-        let hasFx = LayerGeometry.hasEffects(l) || Self.strokeOutsideFill(l)
+        let hasFx = LayerGeometry.hasEffects(l) || Self.strokeOutsideFill(l) || blendsAlphaAsFill(l)
         // Below 100 % fill Photoshop renders a pass-through group isolated, and so it does for one that
         // is the base of a clipping group and holds an adjustment layer (photocraft #5272, psd-tools
         // passthrough_clipping_mask_adjustment: an Exposure inside leaves the layers beneath alone,
@@ -774,7 +782,10 @@ final class PlanEmitter {
                                vectorStroke: split?.stroke, vectorStrokeMask: split?.mask,
                                clip: LayerGeometry.transparentOutside(src, pixels: pixels) ? region : nil)
         spec.windowed = windowed
-        if case .raster = src.content { spec.raster = true }
+        switch src.content {
+        case .raster, .smart, .group: spec.raster = true
+        default: break
+        }
         let distant = distantWindows(src)
         if distant.isEmpty { return spec }
         spec.distant = distant.map { d in
@@ -975,7 +986,7 @@ final class PlanEmitter {
             return
         }
         guard renderContent(l) else { return }
-        if !l.advanced.transparencyShapes && PSBlend.fillJoinsBlend(blendMode(l), blendSpace) {
+        if blendsAlphaAsFill(l) {
             ops.append(.clippedShapeless(layerBlend(l), mask: maskSpec(l)))
         } else {
             ops.append(.clipped(layerBlend(l)))

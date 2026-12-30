@@ -67,18 +67,12 @@ kernel void pcr_composite(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(
     float4 s = b.read(t);
     if (s.a <= 0.0f) { out.write(bd, t); return; }
     bool lab = (op.flags & PCR_F_LAB) != 0u; uint hdr = pcr_sp(op);
-    bool special = op.fill < 1.0f && pcr_fill_is_special(op.mode);
-    if (special) {
-        out.write(pcr_composite_fill(op.mode, bd, s, op.opacity, op.fill, op.gamma, lab, hdr), t);
-        return;
-    }
-    float opacity = op.opacity * op.fill;
     if (op.mode == PC_DISSOLVE) {
         s.a = pcr_dissolve_draws(d, op.opacity, op.fill, s.a) ? 1.0f : 0.0f;
         out.write(pcr_composite(PC_NORMAL, bd, s, 1.0f, lab, hdr), t);
         return;
     }
-    out.write(pcr_composite_gamma(op.mode, bd, s, opacity, op.gamma, lab, hdr), t);
+    out.write(pcr_composite_fill(op.mode, bd, s, op.opacity, op.fill, op.gamma, lab, hdr), t);
 }
 
 /// `composite_atop`: B over the base A treated as opaque, keeping the base's alpha.
@@ -87,15 +81,9 @@ kernel void pcr_atop(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1)]],
     if (!pcr_coords(op, gid, t, d)) return;
     float4 base = a.read(t);
     if (base.a <= 0.0f) { out.write(base, t); return; }
-    // Below 100 % Fill the special eight blend it as they do unclipped (photocraft #15696).
-    if (op.fill < 1.0f && pcr_fill_is_special(op.mode)) {
-        float4 f = pcr_composite_fill(op.mode, float4(base.rgb, 1.0f), b.read(t), op.opacity, op.fill, op.gamma,
-                                      (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
-        out.write(float4(f.rgb, base.a), t);
-        return;
-    }
-    float4 r = pcr_composite_gamma(op.mode, float4(base.rgb, 1.0f), b.read(t), op.opacity * op.fill, op.gamma,
-                                   (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
+    // Below 100 % Fill it blends as it does unclipped (photocraft #15696).
+    float4 r = pcr_composite_fill(op.mode, float4(base.rgb, 1.0f), b.read(t), op.opacity, op.fill, op.gamma,
+                                  (op.flags & PCR_F_LAB) != 0u, pcr_sp(op));
     out.write(float4(r.rgb, base.a), t);
 }
 
@@ -241,20 +229,22 @@ kernel void pcr_knockout_begin(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[tex
     float k = b.read(t).a;
     if (k > 0.0f) {
         float al = p.a;
-        p = pcr_mix_clamped(p, a.read(t), min(k, 1.0f));
+        p = (op.flags & PCR_F_DISSOLVED) != 0u ? pcr_mix_clamped(p, a.read(t), min(k, 1.0f)) : a.read(t);
         if ((op.flags & PCR_F_CLIPALPHA) != 0u) p.a = min(p.a, al);
     }
     out.write(p, t);
 }
 
-/// Layer opacity of a knockout: D + (1 − o)(before A − knocked C) inside the shape B.
+/// A knockout's strength, k = the shape B's alpha × layer opacity: D + (1 − k)(before A − knocked C) inside the shape. A Dissolve
+/// layer's alpha is in C already.
 kernel void pcr_knockout_end(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_IN b [[texture(1)]], PCR_IN c [[texture(2)]],
                              PCR_IN dd [[texture(3)]], PCR_OUT out [[texture(7)]]) {
     uint2 t; int2 d;
     if (!pcr_coords(op, gid, t, d)) return;
     float4 p = dd.read(t);
-    if (b.read(t).a > 0.0f) {
-        float rest = 1.0f - clamp(op.opacity, 0.0f, 1.0f);
+    float k = b.read(t).a;
+    float rest = 1.0f - clamp(op.opacity, 0.0f, 1.0f) * ((op.flags & PCR_F_DISSOLVED) != 0u ? 1.0f : min(k, 1.0f));
+    if (k > 0.0f && rest > 0.0f) {
         float4 pm = pcr_premul(p) + rest * (pcr_premul(a.read(t)) - pcr_premul(c.read(t)));
         float al = clamp(pm.a, 0.0f, 1.0f);
         p = al > 0.0f ? float4(clamp(pm.rgb / al, float3(0.0f), float3(1.0f)), al) : float4(0.0f);

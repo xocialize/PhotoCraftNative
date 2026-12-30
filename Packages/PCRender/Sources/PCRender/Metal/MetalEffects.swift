@@ -599,8 +599,8 @@ extension CellRun {
     }
 
     /// One effect paint (`pcr_fx_paint`) into a fresh texture; releases `target`.
-    mutating func paint(_ target: any MTLTexture, shape: any MTLTexture, cov: Coverage, src: FxPaintSource, blend: BlendMode, opacity: Float,
-                        clip: PixelRect, region: PixelRect) throws -> any MTLTexture {
+    mutating func paint(_ target: any MTLTexture, replacing beneath: (any MTLTexture)? = nil, shape: any MTLTexture, cov: Coverage, src: FxPaintSource,
+                        blend: BlendMode, opacity: Float, clip: PixelRect, region: PixelRect) throws -> any MTLTexture {
         if case .none = src { return target }
         var o = baseOp(clip)
         o.mode = blend.rawValue
@@ -620,6 +620,7 @@ extension CellRun {
         tex[Slot.out] = out
         // pcr_fx_paint reads the shape from texture 2.
         tex[Slot.c] = shape
+        if let beneath { o.flags |= PCROp.fxReplace; tex[Slot.b] = beneath }
         k.dispatch(enc, try k.pipeline("pcr_fx_paint"), op: o, grid: grid(o), textures: tex, buffers: buf.map { [1: $0] } ?? [:])
         recycle(target)
         return out
@@ -767,12 +768,8 @@ extension CellRun {
             var o = baseOp(clip)
             o.mode = mode.rawValue
             o.gamma = spec.textGamma
-            if PSBlend.fillJoinsBlend(mode, plan.context.space) {
-                o.fill = fill
-                if spec.shapeless { o.flags |= PCROp.fxShapeless }
-            } else {
-                o.opacity = min(max(fill, 0), 1)
-            }
+            (o.opacity, o.fill) = PSBlend.opacityAndFill(mode, opacity: 1, fill: fill, plan.context.space)
+            if spec.shapeless && PSBlend.fillJoinsBlend(mode, plan.context.space) { o.flags |= PCROp.fxShapeless }
             let out = fresh()
             k.dispatch(enc, try k.pipeline("pcr_fx_premerge"), op: o, grid: grid(o), textures: [Slot.a: beneath, Slot.c: shape, Slot.d: l, Slot.out: out])
             recycle(l)
@@ -801,7 +798,7 @@ extension CellRun {
         for st in strokes.reversed() {
             let inW = EffectMath.strokeWidths(st).inner
             guard inW > 0, let din = maps.din else { continue }
-            l = try paint(l, shape: shape, cov: .insideStroke(din, width: inW), src: strokeSource(st, frame: frame(st), anchor: anchor),
+            l = try paint(l, replacing: st.overprint ? nil : beneath, shape: shape, cov: .insideStroke(din, width: inW), src: strokeSource(st, frame: frame(st), anchor: anchor),
                           blend: st.common.blend, opacity: st.common.opacity, clip: clip, region: region)
         }
         for (i, e) in rev {

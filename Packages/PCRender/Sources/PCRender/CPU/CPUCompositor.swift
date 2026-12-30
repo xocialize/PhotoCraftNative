@@ -418,24 +418,24 @@ public final class CPUCompositor: @unchecked Sendable {
                 stack.append(floors[floors.count - 1])
             case .dropFloor:
                 floors.removeLast()
-            case .knockoutBegin(let clipAlpha):
+            case let .knockoutBegin(clipAlpha, dissolved):
                 let backdrop = pop(), shape = pop(), target = pop()
                 var knocked = backdrop
                 for i in knocked.px.indices {
                     let k = shape.px[i].w
                     if k > 0 {
                         let a = knocked.px[i].w
-                        knocked.px[i] = PSBlend.mixClamped(knocked.px[i], target.px[i], min(k, 1))
+                        knocked.px[i] = dissolved ? PSBlend.mixClamped(knocked.px[i], target.px[i], min(k, 1)) : target.px[i]
                         if clipAlpha { knocked.px[i].w = min(knocked.px[i].w, a) }
                     }
                 }
                 stack.append(contentsOf: [backdrop, shape, knocked, knocked])
-            case .knockoutEnd(let opacity):
+            case let .knockoutEnd(opacity, dissolved):
                 var after = pop()
                 let knocked = pop(), shape = pop(), before = pop()
-                if opacity < 1 {
-                    let rest = 1 - min(max(opacity, 0), 1)
-                    for i in after.px.indices where shape.px[i].w > 0 {
+                for i in after.px.indices where shape.px[i].w > 0 {
+                    let rest = 1 - min(max(opacity, 0), 1) * (dissolved ? 1 : min(shape.px[i].w, 1))
+                    if rest > 0 {
                         let p = after.px[i], b = before.px[i], k = knocked.px[i]
                         var pm = SIMD4(p.x * p.w, p.y * p.w, p.z * p.w, p.w)
                         pm += rest * (SIMD4(b.x * b.w, b.y * b.w, b.z * b.w, b.w) - SIMD4(k.x * k.w, k.y * k.w, k.z * k.w, k.w))
@@ -480,8 +480,6 @@ enum Compose {
     /// `blend_into_fill` / `blend_into_g`, Dissolve included.
     static func blendIntoFill(_ backdrop: inout RGBABuffer, _ src: RGBABuffer, _ lb: LayerBlend, _ space: BlendSpace) {
         let rect = backdrop.rect, w = rect.width
-        let special = lb.fill < 1 && PSBlend.fillIsSpecial(lb.mode)
-        let opacity = special ? lb.opacity : lb.opacity * lb.fill
         backdrop.px.withUnsafeMutableBufferPointer { bp in
             src.px.withUnsafeBufferPointer { sp in
                 let (B, S) = (UnsafeSendable(bp), UnsafeSendable(sp))
@@ -491,15 +489,13 @@ enum Compose {
                         var s = S.value[i]
                         if s.w <= 0 { continue }
                         let b = B.value[i]
-                        if special {
-                            B.value[i] = PSBlend.compositeFill(lb.mode, b, s, opacity: lb.opacity, fill: lb.fill, gamma: lb.textGamma, space)
-                        } else if lb.mode == .dissolve {
+                        if lb.mode == .dissolve {
                             s.w = PSBlend.dissolveDraws(rect.x0 + Int32(x), rect.y0 + Int32(y), opacity: lb.opacity, fill: lb.fill, coverage: s.w) ? 1 : 0
                             B.value[i] = PSBlend.composite(.normal, b, s, 1, space)
                         } else if lb.mode == .normal && lb.textGamma == 1 && !space.lab {
-                            B.value[i] = PSBlend.compositeNormalRGB(b, s, opacity)
+                            B.value[i] = PSBlend.compositeNormalRGB(b, s, lb.opacity * lb.fill)
                         } else {
-                            B.value[i] = PSBlend.compositeGamma(lb.mode, b, s, opacity, lb.textGamma, space)
+                            B.value[i] = PSBlend.compositeFill(lb.mode, b, s, opacity: lb.opacity, fill: lb.fill, gamma: lb.textGamma, space)
                         }
                     }
                 }
@@ -510,14 +506,11 @@ enum Compose {
     /// `composite_atop` (no effects): blend as if the base were opaque, keep the base's alpha. Below 100 % Fill the
     /// special eight blend it as they do unclipped (photocraft #15696).
     static func atop(_ base: inout RGBABuffer, _ src: RGBABuffer, _ lb: LayerBlend, _ space: BlendSpace) {
-        let special = lb.fill < 1 && PSBlend.fillIsSpecial(lb.mode)
-        let opacity = lb.opacity * lb.fill
         for i in base.px.indices {
             let p = base.px[i]
             if p.w <= 0 { continue }
             let b = SIMD4(p.x, p.y, p.z, 1)
-            let r = special ? PSBlend.compositeFill(lb.mode, b, src.px[i], opacity: lb.opacity, fill: lb.fill, gamma: lb.textGamma, space)
-                : PSBlend.compositeGamma(lb.mode, b, src.px[i], opacity, lb.textGamma, space)
+            let r = PSBlend.compositeFill(lb.mode, b, src.px[i], opacity: lb.opacity, fill: lb.fill, gamma: lb.textGamma, space)
             base.px[i] = SIMD4(r.x, r.y, r.z, p.w)
         }
     }

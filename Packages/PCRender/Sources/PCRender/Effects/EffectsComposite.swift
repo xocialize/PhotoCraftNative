@@ -1,11 +1,12 @@
 // Port of photocraft-compose (crates/compose/src/effects.rs, `composite_with_effects`) and photocraft-gpu (plan.rs `effects`, compose.wgsl `fs_fx*`), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 //
-// Compositing a layer with its effects as Photoshop does (measured in Photoshop 28.1: Fixtures/ps-measure/M4-effects):
+// Compositing a layer with its effects as Photoshop does (measured in Photoshop 28.1: Fixtures/ps-measure/M4-effects, M5-effects-more):
 //
 // 1. outside the shape: the backdrop with the drop shadows, outer glows, outside strokes and the outer bevel;
 // 2. inside it: the layer's own pixels blended with the backdrop alone, in the layer's mode at its Fill;
 // 3. over that, in their own modes: pattern / gradient / colour overlays, satin, inner glows, inner shadows, a
-//    shape's stroke, inside strokes and the inner bevel. With Blend Interior Effects as Group the overlays, satin and
+//    shape's stroke, inside strokes and the inner bevel. An inside stroke without Overprint, the default, replaces what
+//    is under it and blends with the backdrop alone. With Blend Interior Effects as Group the overlays, satin and
 //    inner glows are painted into the layer's pixels before step 2 instead; the others are not;
 // 4. the shape's coverage mixes 1 with 3; emboss styles shade the result; layer opacity mixes all of it with the backdrop.
 //
@@ -46,7 +47,7 @@ public struct EffectsSpec: Sendable, Hashable {
     public var textGamma: Float
     /// A shape layer (outside strokes follow its outline, never its interior).
     public var vectorShape: Bool
-    /// A layer of pixels: its half-transparent parts take an inside stroke whole.
+    /// A layer of pixels, a smart object or a group: its half-transparent parts take an inside stroke whole.
     public var raster = false
     /// The shape joins a filled shape's outline (`effect_outline`).
     public var outline: Bool
@@ -264,10 +265,11 @@ enum EffectsCPU {
         // The layer's own pixels blended with the backdrop at its Fill. Where Fill joins the blend (the special eight), so does
         // the content's own transparency with Transparency Shapes Layer off.
         let joins = PSBlend.fillJoinsBlend(mode, space)
+        let (own, ownFill) = PSBlend.opacityAndFill(mode, opacity: 1, fill: fill, space)
         for k in 0..<n where inside(shape[k]) {
-            var l = lay.px[k], f = joins ? fill : 1
+            var l = lay.px[k], f = ownFill
             if joins && spec.shapeless && l.w > 0 { f *= l.w; l.w = 1 }
-            lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: joins ? 1 : min(max(fill, 0), 1), fill: f, gamma: spec.textGamma, space)
+            lay.px[k] = PSBlend.compositeFill(mode, beneath.px[k], l, opacity: own, fill: f, gamma: spec.textGamma, space)
         }
         if !spec.blendInterior { paintGroup() }
         for (i, e) in rev {
@@ -292,7 +294,15 @@ enum EffectsCPU {
             let inW = EffectMath.strokeWidths(st).inner
             if inW <= 0 { continue }
             let m = (0..<n).map { k -> Float in inside(shape[k]) ? min(max(inW + 0.5 - din[k], 0), 1) : 0 }
-            paintStroke(&lay, m, st, frame(st), anchor, st.common.opacity, patterns, space) { st.position == .center ? inW - din[$0] : din[$0] }
+            let edge = { (k: Int) in st.position == .center ? inW - din[k] : din[k] }
+            if st.overprint {
+                paintStroke(&lay, m, st, frame(st), anchor, st.common.opacity, patterns, space, edge: edge)
+            } else {
+                // Without Overprint a stroke takes the layer's place: it blends with the backdrop.
+                var over = beneath
+                paintStroke(&over, m.map { $0 > 0 ? 1 : 0 }, st, frame(st), anchor, st.common.opacity, patterns, space, edge: edge)
+                for k in 0..<n where m[k] > 0 { lay.px[k] = PSBlend.mixPremul(lay.px[k], over.px[k], m[k]) }
+            }
         }
         for (i, e) in rev {
             if case .bevelEmboss(let b) = e, maps.bevelPaint[i] == .inner {

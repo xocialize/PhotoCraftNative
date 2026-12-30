@@ -292,11 +292,15 @@ public enum PSBlend {
         }
     }
 
-    /// `blend_rgb` for a layer at `fill`: the special eight pull the source toward the mode's neutral.
+    /// `blend_rgb` for a layer at `fill`: the special eight pull the source toward the mode's neutral, which on Lab's a and b
+    /// is no colour (128) for the Burns and Dodges too (Fixtures/ps-measure/M5-effects-more).
     public static func blendRGBFill(_ mode: BlendMode, _ cb: SIMD3<Float>, _ cs: SIMD3<Float>, fill: Float, _ space: BlendSpace) -> SIMD3<Float> {
         let f = min(max(fill, 0), 1)
         if f >= 1 || !fillIsSpecial(mode) { return blend(mode, cb, cs, space) }
-        func toward(_ n: Float) -> SIMD3<Float> { SIMD3(repeating: n) + (cs - SIMD3(repeating: n)) * f }
+        func toward(_ n: Float) -> SIMD3<Float> {
+            let n = space.native == .lab && n != 0.5 ? SIMD3(n, 128 / 255, 128 / 255) : SIMD3(repeating: n)
+            return n + (cs - n) * f
+        }
         switch mode {
         case .hardMix:
             let v = (cb - f * (SIMD3<Float>(repeating: 1) - cs)) / (1 - f)
@@ -378,16 +382,24 @@ public enum PSBlend {
         return out
     }
 
-    /// `fillIsSpecial` for a layer in a document of `space`: in a 16-bit RGB one Difference takes Fill as opacity
-    /// (Photoshop 28.1, within half an 8-bit level at 75, 50 and 25 %: Fixtures/ps-measure/M4-effects).
+    /// `fillIsSpecial` for a layer in a document of `space`: Difference takes Fill as opacity but in 8-bit documents
+    /// (Photoshop 28.1 at 75, 50 and 25 %: Fixtures/ps-measure/M4-effects, M5-effects-more).
     @inline(__always) public static func fillJoinsBlend(_ mode: BlendMode, _ space: BlendSpace) -> Bool {
-        fillIsSpecial(mode) && !(mode == .difference && !space.ps8 && !space.hdr && !space.lab && space.native == .none)
+        mode == .difference ? space.ps8 : fillIsSpecial(mode)
     }
 
-    /// `composite_gamma` for a layer with separate `opacity` and `fill` (`psblend::composite_fill`).
+    /// What `compositeFill` takes for a layer's Opacity and Fill in a document of `space`: Fill is more opacity to a mode it is
+    /// special to elsewhere.
+    @inline(__always) public static func opacityAndFill(_ mode: BlendMode, opacity: Float, fill: Float, _ space: BlendSpace) -> (opacity: Float, fill: Float) {
+        fillIsSpecial(mode) && !fillJoinsBlend(mode, space) ? (opacity * min(max(fill, 0), 1), 1) : (opacity, fill)
+    }
+
+    /// `composite_gamma` for a layer with separate `opacity` and `fill` (`psblend::composite_fill`). Type takes its Fill plainly and
+    /// only its coverage in the text blending space, but in Normal mode, which mixes both there (Fixtures/ps-measure/M5-effects-more).
     public static func compositeFill(_ mode: BlendMode, _ backdrop: SIMD4<Float>, _ source: SIMD4<Float>, opacity: Float,
                                      fill: Float, gamma: Float, _ space: BlendSpace) -> SIMD4<Float> {
-        if fill >= 1 || !fillIsSpecial(mode) {
+        let special = fillIsSpecial(mode)
+        if fill >= 1 || (!special && (gamma == 1 || mode == .normal || mode == .dissolve)) {
             return compositeGamma(mode, backdrop, source, opacity * min(max(fill, 0), 1), gamma, space)
         }
         let ab = backdrop.w
@@ -398,7 +410,7 @@ public enum PSBlend {
         if ao <= 0 { return .zero }
         let cb = SIMD3(backdrop.x, backdrop.y, backdrop.z)
         let cs = SIMD3(source.x, source.y, source.z)
-        let b = blendRGBFill(mode, cb, cs, fill: fill, space)
+        let b = special ? blendRGBFill(mode, cb, cs, fill: fill, space) : cb + (blend(mode, cb, cs, space) - cb) * min(max(fill, 0), 1)
         let (wb, wbs, ws) = (ab * (1 - over) / ao, ab * over / ao, (1 - ab) * alone / ao)
         var out = SIMD4<Float>(0, 0, 0, ao)
         for i in 0..<3 {

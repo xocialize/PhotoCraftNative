@@ -1,5 +1,5 @@
-// How a layer's blend mode, its Fill and its effects combine in Photoshop 28.1 (measurement batch M4,
-// Fixtures/ps-measure/M4-effects). A few of its cells, copied here; every one of the 685 is checked by
+// How a layer's blend mode, its Fill and its effects combine in Photoshop 28.1 (measurement batches M4 and M5,
+// Fixtures/ps-measure/M4-effects and M5-effects-more). A few of their cells, copied here; all of them are checked by
 // PCEngineTests' EffectOrderOracleTests where the fixtures are. New in the port; no photocraft counterpart.
 
 import Foundation
@@ -130,5 +130,124 @@ import PCFoundation
         for x in 25..<28 { #expect(band(true, x) == 1, "x \(x)") }
         #expect(band(true, 24) == 0.5 && band(true, 23) == 0 && band(true, 16) == 0 && band(true, 5) == 1)
         #expect(band(false, 36) == 0 && band(false, 42) == 1)
+    }
+
+    // MARK: Batch M5
+
+    /// A column of the M4 document, stripe by stripe from `first`, against Photoshop's colours.
+    static func expect(_ d: Document, x: Int32, first: Int32 = 0, _ photoshop: [SIMD3<Float>], _ name: String, _ location: SourceLocation = #_sourceLocation) {
+        let r = DT.render(d, name: name)
+        for (i, want) in photoshop.enumerated() {
+            let y = first + Int32(i), p = r.get(x, y * 8 + 4) * 255
+            #expect(max(abs(p.x - want.x), abs(p.y - want.y), abs(p.z - want.z)) <= 2 && p.w == 255, "\(name), stripe \(y): \(p), Photoshop \(want)",
+                    sourceLocation: location)
+        }
+    }
+
+    static func green(_ opacity: Float, overprint: Bool = false) -> Effects {
+        var s = StrokeFx(common: FxCommon(.normal, opacity), size: 4, position: .inside, paint: .color(.rgb(30.0 / 255, 200.0 / 255, 90.0 / 255)))
+        s.overprint = overprint
+        return Effects(enabled: true, items: [.stroke(s)])
+    }
+
+    /// The half-transparent column lies wholly in the stroke. Without Overprint the stroke blends with the backdrop as if the
+    /// layer weren't there; with it, with the layer.
+    @Test func aStrokeWithoutOverprintTakesTheLayersPlace() {
+        for (overprint, photoshop) in [
+            (false, [SIMD3<Float>(8, 50, 23), SIMD3(52, 118, 53), SIMD3(103, 146, 118), SIMD3(157, 103, 60), SIMD3(75, 163, 187), SIMD3(198, 241, 213)]),
+            (true, [SIMD3(8, 50, 23), SIMD3(50, 106, 44), SIMD3(99, 129, 91), SIMD3(150, 94, 49), SIMD3(72, 143, 141), SIMD3(190, 207, 160)]),
+        ] {
+            var d = Self.document(.u8, .multiply, fill: 1, grouped: false, overlay: nil)
+            d.layers[1].effects = Self.green(0.5, overprint: overprint)
+            Self.expect(d, x: 40, photoshop, "overprint \(overprint)")
+        }
+    }
+
+    /// A group takes an inside stroke as a pixel layer does.
+    @Test func aGroupsHalfTransparentPartTakesAnInsideStrokeWhole() {
+        var d = Self.document(.u8, .normal, fill: 1, grouped: false, overlay: nil)
+        var g = Layer.group("group", [d.layers[1]])
+        g.blend = .normal
+        g.fillOpacity = 0.5
+        g.effects = Self.green(1)
+        d.layers[1] = g
+        Self.expect(d, x: 40, [SIMD3(15, 100, 45), SIMD3(45, 145, 65), SIMD3(79, 164, 109), SIMD3(115, 135, 70), SIMD3(60, 175, 155), SIMD3(142, 227, 172)], "stroke")
+    }
+
+    /// Without a fill the stroke is the shape's content: Fill, an overlay and clipped layers all reach it.
+    @Test func theStrokeOfAShapeWithoutAFillIsItsContent() {
+        func document(_ overlay: Bool, clipped: Bool) -> Document {
+            var d = DT.docWhite(48, 48)
+            let stroke = ShapeStroke(width: 4, paint: .solid(.rgb(20.0 / 255, 60.0 / 255, 200.0 / 255)), align: .inside)
+            var sh = ShapeLayer(path: DT.polygon([(8, 8), (40, 8), (40, 40), (8, 40)]), fill: nil, stroke: stroke)
+            sh.cache = DT.rasterizer.renderShape(sh, format: DT.rgba8, clip: d.bounds)
+            var l = Layer(name: "shape", content: .shape(sh))
+            l.fillOpacity = Self.half
+            if overlay { l.effects = Effects(enabled: true, items: [.colorOverlay(.init(common: FxCommon(.normal, 0.5), color: .rgb(200.0 / 255, 40.0 / 255, 160.0 / 255)))]) }
+            d.layers.append(l)
+            if clipped {
+                d.layers[1].fillOpacity = 1
+                var c = DT.solidLayer("clipped", d.bounds, SIMD4(240.0 / 255, 220.0 / 255, 60.0 / 255, 1))
+                c.clipped = true
+                d.layers.append(c)
+            }
+            return d
+        }
+        for (overlay, clipped, want) in [(false, false, SIMD4<Float>(137, 157, 227, 255)), (true, false, SIMD4(169, 98, 193, 255)), (false, true, SIMD4(240, 220, 60, 255))] {
+            let r = DT.render(document(overlay, clipped: clipped), name: "open shape, overlay \(overlay), clipped \(clipped)")
+            #expect(DT.close4(r.get(10, 24), want / 255, 1.5 / 255), "stroke \(r.get(10, 24) * 255)")
+            #expect(r.get(24, 24) == SIMD4(1, 1, 1, 1), "middle \(r.get(24, 24))")
+        }
+    }
+
+    /// A knockout reaches through half-transparent pixels as far as they cover, whatever the Fill.
+    @Test func aKnockoutReachesThroughByTheLayersCoverage() {
+        var d = Self.document(.u8, .normal, fill: 0.5, grouped: false, overlay: nil)
+        d.layers[0].locks.transparency = true
+        d.layers[0].locks.position = true
+        d.layers.insert(DT.solidLayer("over", d.bounds, SIMD4(240.0 / 255, 220.0 / 255, 60.0 / 255, 1)), at: 1)
+        d.layers[2].advanced.knockout = .deep
+        Self.expect(d, x: 40, first: 1, [SIMD3(190, 162, 50), SIMD3(207, 172, 72), SIMD3(225, 157, 52), SIMD3(197, 177, 95)], "half covered")
+        Self.expect(d, x: 8, first: 1, [SIMD3(140, 105, 40), SIMD3(174, 124, 84), SIMD3(210, 95, 45), SIMD3(155, 135, 130)], "covered")
+    }
+
+    /// With Transparency Shapes Layer off, a layer without effects blends its transparency as Fill in the special modes too.
+    @Test func withoutTransparencyShapingHalfCoverageIsHalfFill() {
+        for mode in [BlendMode.difference, .linearBurn, .colorDodge] {
+            var whole = Self.document(.u8, mode, fill: Self.half, grouped: false, overlay: nil), partial = Self.document(.u8, mode, fill: 1, grouped: false, overlay: nil)
+            whole.layers[1].advanced.transparencyShapes = false
+            partial.layers[1].advanced.transparencyShapes = false
+            let (w, p) = (DT.render(whole, name: "\(mode) half Fill"), DT.render(partial, name: "\(mode) half covered"))
+            for i in Int32(0)..<6 { #expect(DT.close4(w.get(8, i * 8 + 4), p.get(40, i * 8 + 4), 1.01 / 255), "\(mode), stripe \(i)") }
+        }
+    }
+
+    /// Type below 100 % Fill: a plain mix, not one in the text blending space, but in Normal mode.
+    @Test func typeTakesItsFillPlainly() {
+        let space = BlendSpace(lab: false, hdr: false, ps8: true)
+        for (back, want) in [(Self.stripes[2], SIMD3<Float>(119, 94, 74)), (Self.stripes[3], SIMD3(186, 51, 29)), (Self.stripes[4], SIMD3(84, 110, 127))] {
+            let p = PSBlend.compositeFill(.multiply, SIMD4(back / 255, 1), SIMD4(Self.a / 255, 1), opacity: 1, fill: 0.5, gamma: 1.45, space) * 255
+            #expect(max(abs(p.x - want.x), abs(p.y - want.y), abs(p.z - want.z)) <= 1, "\(p), Photoshop \(want)")
+        }
+        let (b, s) = (SIMD4(Self.stripes[1] / 255, 1), SIMD4(Self.a / 255, 1))
+        #expect(PSBlend.compositeFill(.normal, b, s, opacity: 1, fill: 0.5, gamma: 1.45, space) == PSBlend.compositeGamma(.normal, b, s, 0.5, 1.45, space))
+    }
+
+    /// Fill in Lab pulls a and b toward no colour: a vanishing layer leaves the backdrop's colours, not only its lightness.
+    @Test func inLabFillKeepsTheBackdropsColour() {
+        let lab = BlendSpace(lab: false, hdr: false, native: .lab, ps8: true), (b, s) = (SIMD3<Float>(0.4, 0.7, 0.3), SIMD3<Float>(0.6, 0.35, 0.8))
+        for mode in [BlendMode.linearBurn, .linearDodge] {
+            let none = PSBlend.blendRGBFill(mode, b, s, fill: 0, lab), half = PSBlend.blendRGBFill(mode, b, s, fill: 0.5, lab)
+            #expect(simd_reduce_max(abs(none - b)) < 1e-5, "\(mode): \(none)")
+            #expect(abs(half.y - (b.y + (s.y - 128 / 255) / 2)) < 1e-5 && abs(half.z - (b.z + (s.z - 128 / 255) / 2)) < 1e-5, "\(mode): \(half)")
+        }
+    }
+
+    /// Difference has Fill in its blend in 8-bit documents alone.
+    @Test func differenceTakesFillAsOpacityButIn8Bit() {
+        #expect(PSBlend.fillJoinsBlend(.difference, BlendSpace(lab: false, hdr: false, ps8: true)))
+        for space in [BlendSpace(lab: false, hdr: false, ps8: false), BlendSpace(lab: false, hdr: true, ps8: false)] {
+            #expect(!PSBlend.fillJoinsBlend(.difference, space) && PSBlend.fillJoinsBlend(.linearBurn, space))
+        }
     }
 }

@@ -9,6 +9,7 @@ constant uint PCR_FX_SHAPELESS = 1u << 17; // Transparency Shapes Layer off
 constant uint PCR_FX_OUTLINE = 1u << 18;   // filled-shape outline joins the shape
 constant uint PCR_FX_VSTROKE = 1u << 19;   // a vector stroke is bound (3)
 constant uint PCR_FX_RELATIVE = 1u << 20;  // layer alpha relative to the shape
+constant uint PCR_FX_REPLACE = 1u << 21;   // a stroke without Overprint: blended with the backdrop 1, in the layer's place
 constant uint PCR_FX_FIRST = 1u << 22;     // first outside stroke (nothing accumulated)
 constant uint PCR_FX_VECTOR = 1u << 23;    // shape layer: outside strokes never inside
 constant uint PCR_FX_NOPAINT = 1u << 24;   // missing pattern: the stroke keeps the result as is
@@ -92,7 +93,8 @@ kernel void pcr_fx_lay(constant PCROp& op [[buffer(0)]], uint2 gid [[thread_posi
 /// to the shape, 3 inside-stroke band of width p3.y), then colour / gradient / pattern
 /// (aux.y 0–2) or a glow's gradient (aux.y 3, gain p3.x) composited at coverage × opacity.
 kernel void pcr_fx_paint(constant PCROp& op [[buffer(0)]], device const float4* stops [[buffer(1)]], uint2 gid [[thread_position_in_grid]],
-                         texture2d<float, access::read> target [[texture(0)]], texture2d<float, access::read> shape [[texture(2)]],
+                         texture2d<float, access::read> target [[texture(0)]], texture2d<float, access::read> beneath [[texture(1)]],
+                         texture2d<float, access::read> shape [[texture(2)]],
                          texture2d<float, access::read> map [[texture(6)]], texture2d<float, access::read> pat [[texture(8)]],
                          texture2d<float, access::write> out [[texture(7)]]) {
     uint2 t; int2 d;
@@ -117,6 +119,13 @@ kernel void pcr_fx_paint(constant PCROp& op [[buffer(0)]], device const float4* 
         return;
     }
     float k = m * op.opacity;
+    if ((op.flags & PCR_FX_REPLACE) != 0u) {
+        if (m <= 0.0f) { out.write(dst, t); return; }
+        float4 c = pcr_fx_color(op, stops, pat, d, e);
+        float4 over = pcr_composite(op.mode, beneath.read(t), float4(c.rgb, c.a * op.opacity), 1.0f, lab, hdr);
+        out.write(pcr_mix_premul(dst, over, m), t);
+        return;
+    }
     if (k <= 0.0f) { out.write(dst, t); return; }
     float4 c = pcr_fx_color(op, stops, pat, d, e);
     out.write(pcr_composite(op.mode, dst, float4(c.rgb, c.a * k), 1.0f, lab, hdr), t);

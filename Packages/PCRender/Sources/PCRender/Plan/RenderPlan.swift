@@ -289,11 +289,12 @@ public enum DrawOp: Hashable, Sendable {
     case pushFloor
     /// Forgets the innermost floor.
     case dropFloor
-    /// [target, shape, backdrop] → [before, shape, knocked, knocked]: inside the shape (its alpha)
-    /// the backdrop becomes the target; `clipAlpha` keeps alpha from growing (clipped layers).
-    case knockoutBegin(clipAlpha: Bool)
-    /// [before, shape, knocked, after] → [result]: layer opacity sets the knockout's strength.
-    case knockoutEnd(opacity: Float)
+    /// [target, shape, backdrop] → [before, shape, knocked, knocked]: where the shape has alpha
+    /// the backdrop becomes the target; `clipAlpha` keeps alpha from growing (clipped layers). A Dissolve layer
+    /// (`dissolved`) draws whole pixels: there the target weighs in by the shape's alpha.
+    case knockoutBegin(clipAlpha: Bool, dissolved: Bool)
+    /// [before, shape, knocked, after] → [result]: the shape's alpha × layer opacity sets the knockout's strength.
+    case knockoutEnd(opacity: Float, dissolved: Bool)
     /// [before, after, shape] → [mix(before, after, shape.alpha × k)] (`advanced::mix`): clipped layers
     /// blended individually, masks hiding effects.
     case mixBy(Float)

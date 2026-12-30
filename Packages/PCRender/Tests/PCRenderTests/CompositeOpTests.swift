@@ -109,14 +109,14 @@ enum OpFixtures {
 
 @Suite struct AdvancedOpParityTests {
     @Test func knockoutShallowDeepAndClipAlpha() throws {
-        for (opacity, clip) in [(Float(1), false), (0.6, false), (0.75, true)] {
-            try OpFixtures.check("knockout o\(opacity) clip\(clip)", OpFixtures.base + [
+        for (opacity, clip, dissolved) in [(Float(1), false, false), (0.6, false, false), (0.75, true, false), (1, false, true), (0.6, true, true)] {
+            try OpFixtures.check("knockout o\(opacity) clip\(clip) dissolved\(dissolved)", OpFixtures.base + [
                 .saveFloor,
                 .drawTiles(DrawTiles(leaf: OpFixtures.b)), .composite(LayerBlend(.overlay)),
                 .pushFloor, .drawTiles(DrawTiles(leaf: OpFixtures.c, mask: MaskSpec(pixel: OpFixtures.mask))), .pick(2), .remove(3),
-                .knockoutBegin(clipAlpha: clip),
+                .knockoutBegin(clipAlpha: clip, dissolved: dissolved),
                 .drawTiles(DrawTiles(leaf: OpFixtures.c, mask: MaskSpec(pixel: OpFixtures.mask))), .composite(LayerBlend(.normal, opacity: opacity, fill: 0.7)),
-                .knockoutEnd(opacity: opacity),
+                .knockoutEnd(opacity: opacity, dissolved: dissolved),
                 .dropFloor,
             ])
         }
