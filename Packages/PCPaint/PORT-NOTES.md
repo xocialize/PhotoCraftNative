@@ -18,6 +18,7 @@ wall in debug (2026-10-12, after PCFoundation's Debug-speed work; ~90 s before).
 |---|---|---|
 | `Brush.swift`, `BrushCoding.swift` | `brush.rs` | Model plus serde-compatible Codable: camelCase keys, `#[serde(default)]` per section, externally tagged enums, the `pressure_size`/`pressure_opacity` aliases, `square` omitted when off, loaded stored tiles encoded as their bitmap, blend modes as photocraft names (`"LinearDodge"`). |
 | `Paint.swift` | `lib.rs` | `StrokePoint`, `Stroke`, `Dab`, `dabs()`, `tipFalloff`, `halfCoverageRadius`, `dabCoverage`, `applyStroke`, `smooth`. |
+| `RoundTip.swift` | (new) | The round tip's shape, measured from Photoshop, and a dab spacing that hides its dabs. See "The round tip". |
 | `Dynamics.swift` | `dynamics.rs` | Smoother (exponential/time-based/pulled string), PathWalker (spacing, speed spacing, pixel grid, airbrush), DabBuilder/DualBuilder, DabGenerator. |
 | `Render.swift` | `render.rs` | BrushContext, `rasterizeInto` (with the computed-tip fast path), CoverageMap, StrokeRenderer (incremental composite, tail preview, `compositeUnionMany/Live`), StrokeCompositor, `renderStroke`. |
 | `RenderReference.swift` | `render_reference.rs` | The frozen scalar oracle, kept as frozen. It still uses `maskCombine` for per-tip texture where production uses `textureCombine`; the two differ only for Subtract, Color Dodge/Burn and Height/Linear Height. |
@@ -39,7 +40,26 @@ wall in debug (2026-10-12, after PCFoundation's Debug-speed work; ~90 s before).
 
 Tests (`Tests/PCPaintTests/`): `BrushTests` (all of `brush_tests.rs`), `LibTests` (lib, rng, tile,
 procedural, symmetry, outline and presets tests), `RenderReferenceTests`, and `ToolTests`
-(retouch, mixer, replace and bg_erase tests) are ports. `MetalParityTests` and `SessionTests` are new.
+(retouch, mixer, replace and bg_erase tests) are ports. `MetalParityTests`, `SessionTests`, `RoundTipTests` and
+`TipOracleTests` (177 of Photoshop's own strokes, when the measurement batch is at hand) are new.
+
+## The round tip
+
+photocraft's round tip ended at the brush's size. Photoshop's doesn't: `RoundTip` follows single clicks of Photoshop 28.1
+(batch M8: every 5 % of hardness, 1 to 400 px), a solid core with a Gaussian shoulder around it.
+
+- **Shape.** Core and shoulder each have a part that grows with the size and a part in pixels, which photocraft's own
+  measured table (cf804c4b27) leaves out: without it large hard tips are 13 to 28 % off.
+- **Reach.** At hardness 0 a tenth of the paint is left at the brush's radius, and some of it 1.7 radii out. Everything that
+  bounds a dab (`dabRect`, footprints, damage, the stroke limits) uses `reach`; the size keeps its meaning elsewhere.
+- **Between pixels.** Photoshop shifts the tip's bitmap to the dab's place, sharing each value between the pixels it
+  falls on. The engine does the same where it shows (shoulder under 5 px), so a hard tip of 1 to 5 px is only solid when
+  it sits on a pixel's middle.
+- **Spacing.** Dabs build up, so a soft stroke's width follows its spacing. Photoshop's brushes use 25 %. A hard tip at 25 %
+  shows bumps; `RoundTip.smoothSpacing` stays at 25 % while the edge hides them.
+- **Not Photoshop's:** a flattened tip under 3 px thick (sampled by area, not measured), sizes with fractions (Photoshop
+  paints whole ones), and hard tips over 200 px, whose edge lies up to 1.3 px further out than Photoshop's.
+- Pencil, square and sampled tips are as they were.
 
 ## Numerics
 
@@ -133,18 +153,20 @@ Command: `swift run -c release pcpaint-bench 7` (or `.build/out/Products/Release
 
 Setup: a 2,000-dab stroke with a 200 px soft brush (hardness 0, flow 0.6, Shape Dynamics: size
 jitter 35 %, angle jitter 50 %, roundness jitter 40 % / min 60 %) on a materialised 4096² RGBA8
-layer, 1,080 points. Times are the minimum of 7 warm runs after a warm-up, on an M5 Max shared with
-other builds:
+layer, 1,080 points. Times are the minimum of 7 warm runs after a warm-up, on an M5 Max:
 
 | | CPU reference | Metal | Speed-up |
 |---|---|---|---|
-| One-shot: dabs + accumulate | 201 ms | 5.4–7.1 ms | |
-| One-shot: composite | 43 ms | 5.1–5.6 ms | |
-| **One-shot total** | **245 ms** | **10.5–12.7 ms** | **~20×** |
-| 16-point chunks, composite after each: total | 264 ms | 25–26 ms | ~10× |
-| 16-point chunks: worst chunk | 12.1 ms | 1.9–2.1 ms | |
+| One-shot: dabs + accumulate | 592 ms | 11.1 ms | |
+| One-shot: composite | 75 ms | 6.3 ms | |
+| **One-shot total** | **667 ms** | **17.6 ms** | **~38×** |
+| 16-point chunks, composite after each: total | 727 ms | 38 ms | ~19× |
+| 16-point chunks: worst chunk | 33 ms | 3.8 ms | |
 
-The first run, taken while other packages were building, measured CPU 460 ms against GPU 13.3 ms.
+That is with Photoshop's tip (2026-12-30), whose fully soft edge covers 2.9 times the area of the one before it: the same
+stroke took 239 ms on the CPU and 12.3 ms in Metal then. Hard brushes take as long as they did, and at hardness 0.5 a
+stroke takes about 1.7 times as long.
+
 The GPU's chunked total is dominated by one wait per chunk, which suits a canvas that composites
 once per frame.
 

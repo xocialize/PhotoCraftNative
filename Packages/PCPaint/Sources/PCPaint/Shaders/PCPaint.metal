@@ -21,10 +21,13 @@
 
 #define PCP_DAB_PROJ 1u
 #define PCP_DAB_SMALL 2u
+#define PCP_DAB_GRID 4u
 
 struct PcpDab {
     float cx, cy;
-    float r, ro, rm, reach2, smallReach2;
+    float r, ro, rm;
+    float core, shoulder, reach;
+    float gridX, gridY, gx, gy;
     float sn, cs, fx, fy;
     float pax, pay, pk;
     float alpha, ceilv, texDepth;
@@ -35,12 +38,11 @@ struct PcpDab {
 };
 
 struct PcpRaster {
-    float hardness;
     uint aliased, square, noise, texTip, wantDepth, wantCol, sampled;
     uint nc, texMode, patW, patH;
     float texScale;
     uint jobCount;
-    uint pad0, pad1;
+    uint pad0, pad1, pad2;
 };
 
 struct PcpJob {
@@ -82,21 +84,6 @@ inline float pcp_hash2(int x, int y, ulong salt) {
 
 constant ulong PCP_NOISE_SALT = 0x006E6F697365ul;
 constant ulong PCP_DITHER_SALT = 0x0000646974686572ul;
-
-inline float pcp_tip_falloff(float d, float radius, float hardness) {
-    float inner = radius * pcp_clamp(hardness, 0.0f, 1.0f);
-    if (d <= inner || radius - inner < 1e-3f) return 1.0f;
-    float t = pcp_clamp((d - inner) / (radius - inner), 0.0f, 1.0f);
-    float s = 1.0f - t * t;
-    float s2 = s * s;
-    return s2 * s2;
-}
-
-inline float pcp_dab_coverage(float d, float radius, float hardness) {
-    if (d >= radius + 0.5f) return 0.0f;
-    float edge = fmin(pcp_clamp(radius + 0.5f - d, 0.0f, 1.0f), 1.0f);
-    return edge * pcp_tip_falloff(d, radius, hardness);
-}
 
 inline float pcp_smoothstep(float e0, float e1, float x) {
     float t = pcp_clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
@@ -189,6 +176,22 @@ inline float2 pcp_to_tip_d(device const PcpDab &d, float dx, float dy) {
     return float2((ux * d.cs + uy * d.sn) * d.fx, (-ux * d.sn + uy * d.cs) * d.fy);
 }
 
+/// `RoundTip.coverage`: solid out to the core, then a Gaussian shoulder as (1 − u/64)^64.
+inline float pcp_tip_coverage(device const PcpDab &d, float dist) {
+    float x = (dist - d.core) / d.shoulder;
+    float g = pcp_clamp(1.0f - x * x / 64.0f, 0.0f, 1.0f);
+    g *= g; g *= g; g *= g; g *= g; g *= g; g *= g;
+    return dist <= d.core ? 1.0f : dist < d.reach ? g : 0.0f;
+}
+
+inline float pcp_mix(float a, float b, float t) { return a + (b - a) * t; }
+
+/// The round tip's paint at an offset from its centre.
+inline float pcp_tip_at(device const PcpDab &d, float dx, float dy) {
+    float2 t = pcp_to_tip_d(d, dx, dy);
+    return pcp_tip_coverage(d, precise::sqrt((t.x * d.ro) * (t.x * d.ro) + t.y * t.y));
+}
+
 constant float PCP_SUB[4] = {-0.375f, -0.125f, 0.125f, 0.375f};
 
 /// Accumulate a batch of dabs into the stroke's coverage tiles. Grid: (4096, jobs); one thread per
@@ -232,24 +235,26 @@ kernel void pcp_accumulate(device float *cov [[buffer(0)]],
             val = u.aliased != 0u ? (s >= 0.5f ? 1.0f : 0.0f) : s;
             rn = 1.0f - s;
         } else if ((d.flags & PCP_DAB_SMALL) != 0u) {
-            float d2 = (uu * d.ro) * (uu * d.ro) + vv * vv;
-            if (d2 >= d.smallReach2) continue;
             float sum = 0.0f;
             for (int sy = 0; sy < 4; ++sy) {
-                for (int sx = 0; sx < 4; ++sx) {
-                    float2 s2 = pcp_to_tip_d(d, dx + PCP_SUB[sx], dy + PCP_SUB[sy]);
-                    float sd = precise::sqrt((s2.x * d.ro) * (s2.x * d.ro) + s2.y * s2.y);
-                    float inside = pcp_clamp((d.rm - sd) * 4.0f + 0.5f, 0.0f, 1.0f);
-                    if (inside > 0.0f) sum += inside * pcp_tip_falloff(fmin(sd, d.rm), d.rm, u.hardness);
-                }
+                for (int sx = 0; sx < 4; ++sx) sum += pcp_tip_at(d, dx + PCP_SUB[sx], dy + PCP_SUB[sy]);
             }
             val = sum / 16.0f;
-            rn = precise::sqrt(d2) / d.rm;
+            rn = precise::sqrt((uu * d.ro) * (uu * d.ro) + vv * vv) / d.rm;
         } else {
-            float d2 = (uu * d.ro) * (uu * d.ro) + vv * vv;
-            if (d2 >= d.reach2) continue;
-            float dd = precise::sqrt(d2);
-            val = u.aliased != 0u ? (dd <= d.rm ? 1.0f : 0.0f) : pcp_dab_coverage(dd, d.rm, u.hardness);
+            float dd = precise::sqrt((uu * d.ro) * (uu * d.ro) + vv * vv);
+            if (u.aliased != 0u) {
+                val = dd <= d.rm ? 1.0f : 0.0f;
+            } else if ((d.flags & PCP_DAB_GRID) == 0u || ((d.flags & PCP_DAB_PROJ) == 0u && dd + 1.5f <= d.core)) {
+                val = pcp_tip_coverage(d, dd);
+            } else {
+                // The tip's bitmap, shared between the pixels it falls on (see RoundTip in RoundTip.swift).
+                float i = float(x) - d.gridX, i1 = float(x + 1) - d.gridX;
+                float j = float(y) - d.gridY, j1 = float(y + 1) - d.gridY;
+                float above = pcp_mix(pcp_tip_at(d, i, j), pcp_tip_at(d, i1, j), d.gx);
+                float below = pcp_mix(pcp_tip_at(d, i, j1), pcp_tip_at(d, i1, j1), d.gx);
+                val = pcp_mix(above, below, d.gy);
+            }
             rn = dd / d.rm;
         }
         if (val <= 0.0f) continue;

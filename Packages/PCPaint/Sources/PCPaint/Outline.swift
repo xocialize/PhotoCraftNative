@@ -28,8 +28,8 @@ public enum BrushOutline {
         let fx: Float = b.flipX ? -1 : 1, fy: Float = b.flipY ? -1 : 1
         switch b.tip {
         case .round:
-            // The normal cursor is the 50 % contour: the soft tip falls off as (1 − t²)⁴.
-            let f: Float = full ? 1 : halfCoverageRadius(1, b.hardness)
+            // The normal cursor is the 50 % contour; the full one is the brush's size, which a soft tip paints past.
+            let f: Float = full || b.aliased ? 1 : halfCoverageRadius(b.size / 2, b.hardness) / (b.size / 2)
             let ring = (0..<ellipseSegments).map { i -> SIMD2<Float> in
                 let t = 2 * Float.pi * Float(i) / Float(ellipseSegments)
                 // Tip-local (y up), rotated CCW by the angle, then flipped to screen y down.

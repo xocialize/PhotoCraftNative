@@ -60,10 +60,10 @@ import Testing
         b.size = 200
         let small = PixelRect(x: 0, y: 0, width: 6000, height: 4000), large = PixelRect(x: 0, y: 0, width: 30_000, height: 20_000)
         #expect(RetouchCommands.strokeRoom(small, b) == RetouchCommands.maxStrokePixels)
-        #expect(RetouchCommands.strokeRoom(large, b) == 30_208 * 20_208)
+        #expect(RetouchCommands.strokeRoom(large, b) == 30_211 * 20_211)
         b.scattering.enabled = true
         b.scattering.scatter.jitter = 2
-        #expect(RetouchCommands.strokeRoom(large, b) == 31_008 * 21_008)
+        #expect(RetouchCommands.strokeRoom(large, b) == 31_011 * 21_011)
     }
 
     /// Painted part by part, a stroke past the dense limit gives the pixels it gives painted whole.

@@ -173,8 +173,9 @@ public struct BrushContext: Sendable {
     /// Bounding rectangle of a dab (rotated sampled tips need the corner reach).
     public func dabRect(_ d: Dab, dual: Bool) -> PixelRect {
         let sampled = dual ? dualTip != nil : tip != nil
-        let reach = sampled ? d.radius * Float(2).squareRoot() : d.radius
-        return rectAround(d, reach)
+        if sampled { return rectAround(d, d.radius * Float(2).squareRoot()) }
+        if brush.aliased && !dual { return rectAround(d, d.radius) }
+        return rectAround(d, RoundTip(radius: d.radius, hardness: dual ? brush.dualBrush.hardness : brush.hardness).reach)
     }
 
     /// Rasterise a dab over `rect` into `out` (tip shape × noise × per-tip texture × wet edges ×
@@ -212,7 +213,8 @@ public struct BrushContext: Sendable {
         let r = d.radius
         let ro = minR(maxR(d.roundness, 0.5 / r), 1)
         let rm = maxR(r * ro, 0.5)
-        let reach2 = (rm + 0.5) * (rm + 0.5)
+        let shape = RoundTip(radius: r, hardness: hardness, squeeze: ro)
+        let place = GridPlace(cx, cy)
         // Sampled-tip mapping.
         var level = 0
         var invScale: Float = 1, tw: Float = 1, th: Float = 1
@@ -233,9 +235,9 @@ public struct BrushContext: Sendable {
             }
             return ((ux * cs + uy * sn) * fx, (-ux * sn + uy * cs) * fy)
         }
-        // A tip a few pixels across takes each pixel's covered area (a 4×4 grid inside it).
-        let small = mips == nil && !aliased && rm < smallTipRadius
-        let smallReach2 = (rm + 0.75) * (rm + 0.75)
+        // A flattened tip a few pixels thick takes each pixel's covered area (a 4×4 grid inside it), so that it never
+        // breaks up between the pixels; Photoshop's own is not measured there.
+        let small = mips == nil && !aliased && ro < 1 && rm < smallTipRadius
         // Ordinary computed tips take the vectorisable fast path.
         if !(mips != nil || small || (aliased && b.square) || noise || texTip || wet)
             && !withDepth && proj == nil && d.angle == 0 && d.radius.isFinite && d.roundness.isFinite && rm.isFinite
@@ -274,25 +276,33 @@ public struct BrushContext: Sendable {
                             val = aliased ? (s >= 0.5 ? 1 : 0) : s
                             rn = 1 - s
                         } else if small {
-                            let d2 = (u * ro) * (u * ro) + v * v
-                            if d2 >= smallReach2 { continue }
                             var sum: Float = 0
                             for sy in sub {
                                 for sx in sub {
                                     let (su, sv) = toTip(dx + sx, dy + sy)
-                                    let sd = ((su * ro) * (su * ro) + sv * sv).squareRoot()
-                                    // Each sample anti-aliases over its own quarter pixel.
-                                    let inside = clampR((rm - sd) * 4 + 0.5, 0, 1)
-                                    if inside > 0 { sum += inside * tipFalloff(minR(sd, rm), rm, hardness) }
+                                    sum += shape.coverage(((su * ro) * (su * ro) + sv * sv).squareRoot())
                                 }
                             }
                             val = sum / Float(sub.count * sub.count)
-                            rn = d2.squareRoot() / rm
+                            rn = ((u * ro) * (u * ro) + v * v).squareRoot() / rm
                         } else {
-                            let d2 = (u * ro) * (u * ro) + v * v
-                            if d2 >= reach2 { continue }
-                            let dd = d2.squareRoot()
-                            val = aliased ? (dd <= rm ? 1 : 0) : dabCoverage(dd, rm, hardness)
+                            let dd = ((u * ro) * (u * ro) + v * v).squareRoot()
+                            if aliased {
+                                val = dd <= rm ? 1 : 0
+                            } else if !shape.onGrid || (proj == nil && dd + 1.5 <= shape.core) {
+                                val = shape.coverage(dd)
+                            } else {
+                                // The tip's bitmap, shared between the pixels it falls on (see `RoundTip`).
+                                let i = Float(x) - place.x, i1 = Float(x &+ 1) - place.x
+                                let j = Float(y) - place.y, j1 = Float(y &+ 1) - place.y
+                                @inline(__always) func at(_ i: Float, _ j: Float) -> Float {
+                                    let (u, v) = toTip(i, j)
+                                    return shape.coverage(((u * ro) * (u * ro) + v * v).squareRoot())
+                                }
+                                let above = mix(at(i, j), at(i1, j), place.gx)
+                                let below = mix(at(i, j1), at(i1, j1), place.gx)
+                                val = mix(above, below, place.gy)
+                            }
                             rn = dd / rm
                         }
                         if val <= 0 { continue }
@@ -340,41 +350,49 @@ func rasterizeRound(_ d: Dab, _ rect: PixelRect, _ out: UnsafeMutableBufferPoint
     let (cx, cy) = aliased ? gridCenter(d.center.x, d.center.y, 2 * d.radius) : (Float(d.center.x), Float(d.center.y))
     let ro = minR(maxR(d.roundness, 0.5 / d.radius), 1)
     let rm = maxR(d.radius * ro, 0.5)
+    let shape = RoundTip(radius: d.radius, hardness: hardness, squeeze: ro)
     let w = rect.width, h = rect.height
-    let reach2 = (rm + 0.5) * (rm + 0.5)
-    let inner = rm * clampR(hardness, 0, 1)
     let alpha = d.alpha
-    let x0f = rect.x0
+    let x0 = rect.x0
+    if !aliased && shape.onGrid {
+        // The tip's bitmap, row by row, shared between the pixels it falls on (see `RoundTip`).
+        let place = GridPlace(cx, cy)
+        func bitmapRow(_ j: Float, _ row: UnsafeMutablePointer<Float>) {
+            for k in 0...w {
+                let i = Float(x0 &+ Int32(k)) - place.x
+                row[k] = shape.coverage(((i * ro) * (i * ro) + j * j).squareRoot())
+            }
+        }
+        withUnsafeTemporaryAllocation(of: Float.self, capacity: 2 * (w + 1)) { rows in
+            var above = rows.baseAddress!, below = above + w + 1
+            bitmapRow(Float(rect.y0) - place.y, above)
+            for yy in 0..<h {
+                bitmapRow(Float(rect.y0 &+ Int32(yy) &+ 1) - place.y, below)
+                let row = out.baseAddress! + yy * w
+                for xx in 0..<w {
+                    let a = mix(above[xx], above[xx + 1], place.gx), b = mix(below[xx], below[xx + 1], place.gx)
+                    let val = mix(a, b, place.gy)
+                    row[xx] = val > 0 ? val * alpha : 0
+                }
+                swap(&above, &below)
+            }
+        }
+        return
+    }
     for yy in 0..<h {
         let dy = Float(rect.y0 + Int32(yy)) + 0.5 - cy
         let dy2 = dy * dy
         let row = out.baseAddress! + yy * w
         if aliased {
             for xx in 0..<w {
-                let dx = Float(x0f + Int32(xx)) + 0.5 - cx
-                let d2 = (dx * ro) * (dx * ro) + dy2
-                row[xx] = (d2 < reach2 && d2.squareRoot() <= rm) ? alpha : 0
-            }
-        } else if rm - inner < 1e-3 {
-            for xx in 0..<w {
-                let dx = Float(x0f + Int32(xx)) + 0.5 - cx
-                let d2 = (dx * ro) * (dx * ro) + dy2
-                let edge = minR(clampR(rm + 0.5 - d2.squareRoot(), 0, 1), 1)
-                row[xx] = (d2 >= reach2 || edge <= 0) ? 0 : edge * alpha
+                let dx = Float(x0 + Int32(xx)) + 0.5 - cx
+                row[xx] = ((dx * ro) * (dx * ro) + dy2).squareRoot() <= rm ? alpha : 0
             }
         } else {
-            let span = rm - inner
             for xx in 0..<w {
-                let dx = Float(x0f + Int32(xx)) + 0.5 - cx
-                let d2 = (dx * ro) * (dx * ro) + dy2
-                let dd = d2.squareRoot()
-                let edge = minR(clampR(rm + 0.5 - dd, 0, 1), 1)
-                let t = clampR((dd - inner) / span, 0, 1)
-                let s = 1 - t * t
-                let s2 = s * s
-                let falloff: Float = dd <= inner ? 1 : s2 * s2
-                let val = edge * falloff
-                row[xx] = (d2 >= reach2 || val <= 0) ? 0 : val * alpha
+                let dx = Float(x0 + Int32(xx)) + 0.5 - cx
+                let val = shape.coverage(((dx * ro) * (dx * ro) + dy2).squareRoot())
+                row[xx] = val > 0 ? val * alpha : 0
             }
         }
     }
@@ -493,12 +511,6 @@ public struct CoverageMap: Sendable {
             }
             tiles[key] = tile
         }
-    }
-
-    mutating func takeDirty() -> [CovKey] {
-        let v = dirty.sorted()
-        dirty.removeAll()
-        return v
     }
 
     /// The finished coverage over the tiles `keys`: `tail`'s copy of a tile where finishing the
@@ -753,8 +765,8 @@ public struct StrokeRenderer: Sendable {
     /// The coverage tiles touched since the last call (or `composite`), as one rectangle clipped to
     /// the stroke bounds, and forget them.
     public mutating func takeDirtyRect() -> PixelRect {
-        let r = cov.takeDirty().reduce(PixelRect.empty) { $0.union($1.rect) }
-        dual?.dirty.removeAll()
+        var r = PixelRect.empty
+        for k in takeDirty() { r = r.union(k.rect) }
         return r.intersect(bounds)
     }
 
@@ -830,12 +842,11 @@ public struct StrokeRenderer: Sendable {
     public mutating func composite(pre: Surface, target: inout Surface, selection: Surface? = nil, lockTransparency: Bool = false, all: Bool) -> PixelRect {
         let keys: [CovKey]
         if all {
-            cov.dirty.removeAll()
+            _ = takeDirty()
             keys = cov.tiles.keys.sorted()
         } else {
-            keys = cov.takeDirty()
+            keys = takeDirty()
         }
-        dual?.dirty.removeAll()
         let dmg = StrokeCompositor.composite(keys: keys, cov: cov, dual: dual, ctx: ctx, perDabColor: perDabColor, bounds: bounds,
                                              pre: pre, target: &target, selection: selection, lockTransparency: lockTransparency)
         return all ? bounds : dmg
@@ -859,6 +870,13 @@ public struct StrokeRenderer: Sendable {
             if merged.dual != nil, let from = o.dual { merged.dual!.unionMax(from) }
         }
         return merged.composite(pre: pre, target: &target, selection: selection, lockTransparency: lockTransparency, all: true)
+    }
+
+    /// The tiles that changed since the last call, those that only a Dual Brush dab touched included, and forget them.
+    mutating func takeDirty() -> [CovKey] {
+        var keys = Set<CovKey>()
+        drainDirty(into: &keys)
+        return keys.sorted()
     }
 
     mutating func drainDirty(into keys: inout Set<CovKey>) {

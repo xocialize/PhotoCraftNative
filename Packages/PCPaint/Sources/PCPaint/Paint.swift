@@ -126,32 +126,20 @@ public func dabs(_ stroke: Stroke) -> [Dab] {
     return out
 }
 
-/// Opacity of a round tip at distance `d` from its centre, without edge anti-aliasing: 1 in the
-/// hard core (`hardness` of the radius), then a Gaussian-like fall to 0 at the radius:
-/// `(1 − t²)⁴`, which tracks `exp(−4.6 t²)` closely but is exact (no `exp`, the same on every
-/// platform), reaches exactly 0 at the edge and leaves it flat.
+/// The paint a round tip lays at distance `d` from its centre (see `RoundTip`).
 @inline(__always) public func tipFalloff(_ d: Float, _ radius: Float, _ hardness: Float) -> Float {
-    let inner = radius * clampR(hardness, 0, 1)
-    if d <= inner || radius - inner < 1e-3 { return 1 }
-    let t = clampR((d - inner) / (radius - inner), 0, 1)
-    let s = 1 - t * t
-    let s2 = s * s
-    return s2 * s2
+    RoundTip(radius: radius, hardness: hardness).coverage(d)
 }
 
 /// Distance from the centre where `tipFalloff` drops to 50 %: the contour Preferences › Cursors ›
-/// Normal Brush Tip outlines (`t = √(1 − ½^¼) ≈ 0.399` of the way from the hard core to the edge).
+/// Normal Brush Tip outlines.
 public func halfCoverageRadius(_ radius: Float, _ hardness: Float) -> Float {
-    let h: Float = hardness.isNaN ? 0 : clampR(hardness, 0, 1)
-    let t = (1 - Float(0.5).squareRoot().squareRoot()).squareRoot()
-    return radius * (h + t * (1 - h))
+    RoundTip(radius: radius, hardness: hardness).halfRadius
 }
 
-/// Coverage of a round dab at distance `d` from its centre (anti-aliased edge, hardness falloff).
+/// Coverage of a round dab at distance `d` from its centre: `tipFalloff`, whose edge is already anti-aliased.
 @inline(__always) public func dabCoverage(_ d: Float, _ radius: Float, _ hardness: Float) -> Float {
-    if d >= radius + 0.5 { return 0 }
-    let edge = minR(clampR(radius + 0.5 - d, 0, 1), 1)
-    return edge * tipFalloff(d, radius, hardness)
+    tipFalloff(d, radius, hardness)
 }
 
 /// Rasterise a stroke onto `target`, optionally limited by a selection (grayscale coverage

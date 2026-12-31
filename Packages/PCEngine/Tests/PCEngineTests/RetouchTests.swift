@@ -153,7 +153,7 @@ import Testing
         for x: Int32 in [20, 30, 45] { #expect(abs(rgba(s, x, 10).x - Float(x + 4) / 80) < 1e-3, "x \(x)") }
         #expect(throws: EngineError.self, "source is required") { try s.execute("paint.cloneStamp", ["points": [[1, 1]]]) }
         // An explicit offset works too.
-        try s.execute("paint.cloneStamp", ["points": [[70, 10]], "offset": [-60, 0], "size": 4, "hardness": 100])
+        try s.execute("paint.cloneStamp", ["points": [[70, 10]], "offset": [-60, 0], "size": 8, "hardness": 100])
         #expect(abs(rgba(s, 70, 10).x - 14 / 80) < 1e-3, "samples the current state (x=10 was cloned from x=14)")
     }
 
@@ -169,7 +169,7 @@ import Testing
         let p = rgba(s, 48, 16)
         #expect(p.x > 0.99 && p.y < 0.01 && p.w > 0.99, "\(p)")
         // currentAndBelow on the bottom layer ignores layers above.
-        try s.execute("paint.cloneStamp", ["points": [[40, 5]], "source": [8, 5], "size": 4, "hardness": 100, "opacity": 50, "sampleLayer": "currentAndBelow"])
+        try s.execute("paint.cloneStamp", ["points": [[40, 5]], "source": [8, 5], "size": 8, "hardness": 100, "opacity": 50, "sampleLayer": "currentAndBelow"])
         let q = rgba(s, 40, 5)
         #expect(abs(q.w - 0.5) < 0.02, "opacity 50 → half alpha \(q)")
         #expect(throws: EngineError.self) { try s.execute("paint.cloneStamp", ["points": [[1, 1]], "source": [0, 0], "sampleLayer": "nope"]) }
@@ -448,7 +448,7 @@ import Testing
         try setPixelsLock(s, false)
         try fillRed(s)
         // History Brush samples the locked historical pixels: the historical lock limits edits, not reads.
-        try s.execute("paint.historyBrush", ["points": [[8, 8]], "size": 4, "hardness": 100, "state": 1])
+        try s.execute("paint.historyBrush", ["points": [[8, 8]], "size": 8, "hardness": 100, "state": 1])
         let p = rgba(s, 8, 8)
         #expect(p.x > 0.99 && p.y > 0.99 && p.z > 0.99, "\(p)")
     }

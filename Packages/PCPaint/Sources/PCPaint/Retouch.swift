@@ -118,29 +118,25 @@ public struct Footprint: Equatable, Sendable {
 }
 
 public enum Retouch {
-    /// Bounding rectangle of a dab (1 px of anti-aliasing slack included).
-    public static func dabRect(_ d: Dab) -> PixelRect { rectAround(d, d.radius) }
+    /// Bounding rectangle of a dab (1 px of slack included); without `hardness`, of the widest tip its size can have.
+    public static func dabRect(_ d: Dab, hardness: Float = 0) -> PixelRect {
+        rectAround(d, d.radius.isFinite ? RoundTip(radius: d.radius, hardness: hardness).reach : d.radius)
+    }
 
     /// Rasterise one dab's coverage (round tip).
     public static func footprint(_ d: Dab, index: Int, hardness: Float) -> Footprint {
-        let rect = dabRect(d)
-        let cx = Float(d.center.x), cy = Float(d.center.y)
-        var cov: [Float] = []
-        cov.reserveCapacity(rect.area)
+        let rect = dabRect(d, hardness: hardness)
+        var cov = [Float](repeating: 0, count: rect.area)
         if !rect.isEmpty {
-            for y in rect.y0..<rect.y1 {
-                for x in rect.x0..<rect.x1 {
-                    let ex = Float(x) + 0.5 - cx, ey = Float(y) + 0.5 - cy
-                    let dist = (ex * ex + ey * ey).squareRoot()
-                    cov.append(dabCoverage(dist, d.radius, hardness) * d.alpha)
-                }
-            }
+            var round = d
+            round.roundness = 1
+            cov.withUnsafeMutableBufferPointer { rasterizeRound(round, rect, $0, hardness, false) }
         }
         return Footprint(dab: d, index: index, rect: rect, cov: cov)
     }
 
     /// Union of the dabs' rectangles.
-    public static func strokeBounds(_ ds: [Dab]) -> PixelRect { ds.reduce(.empty) { $0.union(dabRect($1)) } }
+    public static func strokeBounds(_ ds: [Dab], hardness: Float = 0) -> PixelRect { ds.reduce(.empty) { $0.union(dabRect($1, hardness: hardness)) } }
 
     /// Accumulated coverage of a whole stroke: dabs build up (`c ← c + d·(ceil − c)`), capped at each
     /// dab's opacity ceiling; stroke-level masks (dual brush, texture) applied. Returns the stroke

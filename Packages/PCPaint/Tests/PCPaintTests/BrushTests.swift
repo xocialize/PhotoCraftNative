@@ -32,10 +32,10 @@ import PCFoundation
     @Test func hardnessProfileIsMonotonic() {
         for h: Float in [0, 0.5, 1] {
             let r = raster(with(brush()) { $0.hardness = h }, Dab.round(PaintPoint(50, 50), 20, 1))
-            let prof = (0..<22).map { at(r, 50 + Int32($0), 50) }
+            let prof = (0..<40).map { at(r, 50 + Int32($0), 50) }
             #expect(zip(prof, prof.dropFirst()).allSatisfy { $1 <= $0 + 1e-6 }, "h=\(h) \(prof)")
             #expect(prof[0] > 0.99)
-            #expect(prof[21] == 0)
+            #expect(prof.last == 0)
             let mid = at(r, 60, 50)
             if h == 1 { #expect(mid > 0.99) } else if h == 0 { #expect(mid > 0.2 && mid < 0.8, "\(mid)") }
         }
@@ -43,7 +43,7 @@ import PCFoundation
 
     @Test func hardEdgeIsSharp() {
         let r = raster(with(brush()) { $0.hardness = 1 }, Dab.round(PaintPoint(50, 50), 20, 1))
-        let prof = (0..<22).map { at(r, 50 + Int32($0), 50) }
+        let prof = (0..<24).map { at(r, 50 + Int32($0), 50) }
         let band = prof.filter { (0.01..<0.99).contains($0) }.count
         #expect(band <= 3, "hardness 1 rim is \(band) px wide: \(prof)")
         #expect(prof[17] > 0.99, "translucent inside the rim: \(prof)")
@@ -925,7 +925,7 @@ import PCFoundation
             let ctx = BrushContext(b)
             for d in capped.0 {
                 let r = ctx.dabRect(d, dual: false)
-                #expect(!r.isEmpty && r.width <= 24 && r.height <= 24, "\(r)")
+                #expect(!r.isEmpty && r.width <= 27 && r.height <= 27, "\(r)")
             }
             for sample in [SampleType.u8, .u16, .f32] {
                 var s = Surface(format: .make(.rgb, sample, true))
@@ -994,14 +994,15 @@ import PCFoundation
         #expect(sums.max()! - sums.min()! < 0.03 * sums.max()!, "\(sums)")
     }
 
-    @Test func theTipFallsOffFromTheHardCoreToZeroAtTheEdge() {
+    @Test func theTipFallsOffFromTheHardCorePastItsSize() {
         #expect(tipFalloff(0, 10, 0) == 1)
-        #expect(tipFalloff(10, 10, 0) == 0)
-        #expect(tipFalloff(4, 10, 0.5) == 1, "inside the hard core")
-        let v = (0...20).map { tipFalloff(Float($0) * 0.5, 10, 0) }
-        #expect(zip(v, v.dropFirst()).allSatisfy { $1 <= $0 })
-        let e: Float = 0.75 * 0.75 * 0.75 * 0.75
-        #expect(abs(tipFalloff(5, 10, 0) - e) < 1e-6)
+        #expect(tipFalloff(5, 10, 0.5) == 1, "inside the hard core")
+        for h: Float in [0, 0.5, 1] {
+            let tip = RoundTip(radius: 10, hardness: h)
+            let v = (0...60).map { tipFalloff(Float($0) * 0.5, 10, h) }
+            #expect(zip(v, v.dropFirst()).allSatisfy { $1 <= $0 })
+            #expect(tip.reach > 10 && tip.coverage(tip.reach) == 0 && tip.coverage(tip.reach - 0.01) > 0.0005, "hardness \(h) reaches \(tip.reach)")
+        }
     }
 
     @Test func halfCoverageRadiusIsTheTips50PercentContour() {
@@ -1009,7 +1010,7 @@ import PCFoundation
             let d = halfCoverageRadius(10.5, h)
             #expect(abs(tipFalloff(d, 10.5, h) - 0.5) < 1e-3, "hardness \(h): ring at \(d)")
         }
-        #expect(halfCoverageRadius(10.5, 1) == 10.5)
+        #expect((10.2..<10.5).contains(halfCoverageRadius(10.5, 1)))
         #expect(halfCoverageRadius(10.5, .nan).isFinite)
     }
 }

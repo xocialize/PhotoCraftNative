@@ -19,7 +19,10 @@ import PCFoundation
 
 struct PcpDab {
     var cx: Float = 0, cy: Float = 0
-    var r: Float = 0, ro: Float = 0, rm: Float = 0, reach2: Float = 0, smallReach2: Float = 0
+    var r: Float = 0, ro: Float = 0, rm: Float = 0
+    /// The round tip (`RoundTip`) and its place on the pixel grid (`GridPlace`).
+    var core: Float = 0, shoulder: Float = 1, reach: Float = 0
+    var gridX: Float = 0, gridY: Float = 0, gx: Float = 0, gy: Float = 0
     var sn: Float = 0, cs: Float = 1, fx: Float = 1, fy: Float = 1
     var pax: Float = 0, pay: Float = 0, pk: Float = 0
     var alpha: Float = 0, ceilv: Float = 1, texDepth: Float = 1
@@ -30,13 +33,12 @@ struct PcpDab {
 }
 
 struct PcpRaster {
-    var hardness: Float = 1
     var aliased: UInt32 = 0, square: UInt32 = 0, noise: UInt32 = 0, texTip: UInt32 = 0
     var wantDepth: UInt32 = 0, wantCol: UInt32 = 0, sampled: UInt32 = 0
     var nc: UInt32 = 0, texMode: UInt32 = 0, patW: UInt32 = 1, patH: UInt32 = 1
     var texScale: Float = 1
     var jobCount: UInt32 = 0
-    var pad0: UInt32 = 0, pad1: UInt32 = 0
+    var pad0: UInt32 = 0, pad1: UInt32 = 0, pad2: UInt32 = 0
 }
 
 struct PcpJob {
@@ -296,7 +298,6 @@ public final class MetalStrokeRenderer {
         pattern = pb
         let b = ctx.brush
         var rp = PcpRaster()
-        rp.hardness = b.hardness
         rp.aliased = b.aliased ? 1 : 0
         rp.square = (b.aliased && b.square) ? 1 : 0
         rp.noise = b.noise ? 1 : 0
@@ -311,7 +312,6 @@ public final class MetalStrokeRenderer {
         rp.texScale = ctx.texScale
         rasterPrimary = rp
         var rd = PcpRaster()
-        rd.hardness = b.dualBrush.hardness
         rd.sampled = ctx.dualTip != nil ? 1 : 0
         rasterDual = rd
     }
@@ -388,15 +388,18 @@ public final class MetalStrokeRenderer {
         g.r = r
         g.ro = minR(maxR(d.roundness, 0.5 / r), 1)
         g.rm = maxR(r * g.ro, 0.5)
-        g.reach2 = (g.rm + 0.5) * (g.rm + 0.5)
-        g.smallReach2 = (g.rm + 0.75) * (g.rm + 0.75)
+        let shape = RoundTip(radius: r, hardness: dual ? b.dualBrush.hardness : b.hardness, squeeze: g.ro)
+        let place = GridPlace(g.cx, g.cy)
+        (g.core, g.shoulder, g.reach) = (shape.core, shape.shoulder, shape.reach)
+        (g.gridX, g.gridY, g.gx, g.gy) = (place.x, place.y, place.gx, place.gy)
         if let m = mips {
             let l0 = m.levels[0]
             g.level = UInt32(m.levelFor(2 * r * maxR(g.ro, 0.25)))
             g.invScale = Float(max(l0.w, l0.h)) / (2 * r)
             g.tw = Float(l0.w); g.th = Float(l0.h)
         }
-        if mips == nil && !aliased && g.rm < smallTipRadius { g.flags |= 2 }
+        if mips == nil && !aliased && g.ro < 1 && g.rm < smallTipRadius { g.flags |= 2 }
+        if shape.onGrid { g.flags |= 4 }
         g.alpha = d.alpha
         g.ceilv = dual ? 1 : d.opacity
         g.texDepth = d.depth

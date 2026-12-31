@@ -84,7 +84,7 @@ import Testing
                     var ok = true
                     for i in 0..<12 {
                         let y = 2 + 2 * i
-                        try s.execute("paint.stroke", ["points": [[2, .int(y)], [38, .int(y)]], "size": 2, "hardness": 1.0, "color": "#339966"])
+                        try s.execute("paint.stroke", ["points": [[2, .int(y)], [38, .int(y)]], "size": 6, "hardness": 1.0, "color": "#339966"])
                         ok = ok && Self.close(Self.ink(s, 20, Int32(y)), want)
                         await Task.yield()
                     }

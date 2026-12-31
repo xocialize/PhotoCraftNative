@@ -136,7 +136,10 @@ extension RetouchCommands {
                 if regionRect.contains(x: x, y: y) { strokeCov[img.index(x, y)] = c }
             }
         }
-        let hole = strokeCov.map { $0 > 0 }
+        // The brush's faint rim (under 2 % of the stroke's paint, which leaves the pixel as it was) isn't rebuilt: the
+        // tip fades far past its size, and what is there helps to rebuild the rest.
+        let faint = 0.02 * (strokeCov.max() ?? 0)
+        let hole = strokeCov.map { $0 > faint }
         if !hole.contains(true) { return .empty }
         // Synthesise over a slightly larger domain than the Poisson region, so the solve's
         // boundary pixels carry synthesised values that differ from the untouched surroundings:

@@ -34,7 +34,7 @@ func raster(_ b: BrushSettings, _ d: Dab) -> (PixelRect, [Float]) {
 }
 
 func at(_ r: (PixelRect, [Float]), _ x: Int32, _ y: Int32) -> Float {
-    r.1[Int((y - r.0.y0) * Int32(r.0.width) + (x - r.0.x0))]
+    r.0.contains(x: x, y: y) ? r.1[Int((y - r.0.y0) * Int32(r.0.width) + (x - r.0.x0))] : 0
 }
 
 func paint(_ b: BrushSettings, _ pts: [StrokePoint]) -> Surface {

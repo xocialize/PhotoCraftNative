@@ -28,7 +28,7 @@ func stroke(_ points: [(Double, Double)], _ size: Float) -> Stroke {
         #expect(dabCoverage(20, 10, 1) == 0)
         let softMid = dabCoverage(5, 10, 0)
         #expect(softMid > 0.2 && softMid < 0.8)
-        #expect(dabCoverage(9.9, 10, 1) > 0.5)
+        #expect(dabCoverage(9.6, 10, 1) > 0.5 && dabCoverage(10, 10, 1) < 0.5, "a hard edge lies a quarter of a pixel inside the size, as Photoshop's")
     }
 
     @Test func hardBrushPaintsSolidLine() {
@@ -274,7 +274,7 @@ func stroke(_ points: [(Double, Double)], _ size: Float) -> Stroke {
             let b = with(BrushSettings()) { $0.size = 40; $0.angle = 33; $0.roundness = 0.4; $0.hardness = hardness }
             let normal = BrushOutline.tipOutline(b, full: false)!
             let full = BrushOutline.tipOutline(b, full: true)!
-            #expect(abs(maxRadius(normal) - halfCoverageRadius(1, hardness)) < 1e-4, "hardness \(hardness)")
+            #expect(abs(maxRadius(normal) - halfCoverageRadius(20, hardness) / 20) < 1e-4, "hardness \(hardness)")
             #expect(abs(maxRadius(full) - 1) < 1e-4, "hardness \(hardness)")
         }
     }

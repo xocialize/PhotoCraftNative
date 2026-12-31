@@ -111,7 +111,7 @@ import Testing
         #expect(mask() > 0.99, "rejected stroke leaves the mask reveal-all")
         #expect(s.active?.history.entries.count == steps, "rejected stroke adds no Brush Tool history step")
         try s.execute("layer.setProps", ["locks": ["all": false, "pixels": true]])
-        try s.execute("paint.stroke", ["points": [[5, 5]], "size": 4, "hardness": 1.0, "color": "#000000", "target": "mask"])
+        try s.execute("paint.stroke", ["points": [[5, 5]], "size": 8, "hardness": 1.0, "color": "#000000", "target": "mask"])
         #expect(mask() < 0.01, "pixels-only lock permits mask painting")
         try s.execute("edit.undo")
         #expect(mask() > 0.99, "undo restores the mask")
@@ -130,15 +130,15 @@ import Testing
         let layerBefore = s.active?.doc.layers
         for target: JSONValue in [["channel": 0], "quickMask"] {
             let past = s.active?.history.pastCount ?? 0
-            try s.execute("paint.stroke", ["points": [[20, 20]], "size": 10, "hardness": 1.0, "color": "#ffffff", "target": target])
+            try s.execute("paint.stroke", ["points": [[20, 20]], "size": 20, "hardness": 1.0, "color": "#ffffff", "target": target])
             let d = try #require(s.active)
             #expect(d.history.pastCount == past + 1, "\(target): one step")
             let surf = try Channels.readTargetSurface(d.doc, layer: d.activeLayer, ["target": target])
             #expect(surf.sampleChannel(x: 20, y: 20, 0) == 1 && surf.sampleChannel(x: 2, y: 2, 0) == 0, "\(target)")
             try s.execute("tools.setColors", ["background": "#000000"])
-            try s.execute("paint.stroke", ["points": [[20, 20]], "size": 4, "hardness": 1.0, "erase": true, "target": target])
+            try s.execute("paint.stroke", ["points": [[20.5, 20.5]], "size": 3, "hardness": 1.0, "erase": true, "target": target])
             let e = try Channels.readTargetSurface(try #require(s.active).doc, layer: nil, ["target": target])
-            #expect(e.sampleChannel(x: 20, y: 20, 0) == 0 && e.sampleChannel(x: 23, y: 20, 0) == 1, "\(target): erased to the background colour")
+            #expect(e.sampleChannel(x: 20, y: 20, 0) == 0 && e.sampleChannel(x: 25, y: 20, 0) == 1, "\(target): erased to the background colour")
             try s.execute("tools.setColors", ["background": "#ffffff"])
         }
         #expect(s.active?.doc.layers == layerBefore, "layer pixels untouched")

@@ -297,7 +297,7 @@ extension RetouchCommands {
     }
 
     static func rejectHugeStroke(_ cmd: String, _ stroke: Stroke) throws {
-        let pad = Double(Float.maximum(stroke.brush.size, 1)) * 0.5 + 4
+        let pad = Double(stroke.brush.tipReach) + 4
         var minX = Double.infinity, minY = Double.infinity, maxX = -Double.infinity, maxY = -Double.infinity
         for q in stroke.points {
             minX = Double.minimum(minX, q.x); minY = Double.minimum(minY, q.y)
@@ -330,10 +330,10 @@ extension RetouchCommands {
         // Dynamics place dabs past the points: Scattering by up to its amount times the tip, a Dual Brush dab by its own radius.
         let size = Double(Float.maximum(b.size, 1))
         let scatter = b.scattering.enabled ? size * Double(Float.maximum(b.scattering.scatter.jitter, 0)) : 0
-        let dual = b.dualBrush.enabled ? Double(Float.maximum(b.dualBrush.size, 0)) / 2 : 0
+        let dual = b.dualBrush.enabled ? Double(RoundTip(radius: Float.maximum(b.dualBrush.size, 0) / 2, hardness: b.dualBrush.hardness).reach) : 0
         var box = PointBounds()
         box.add([StrokePoint(x: Double(canvas.x0), y: Double(canvas.y0)), StrokePoint(x: Double(canvas.x1), y: Double(canvas.y1))])
-        return max(maxStrokePixels, box.pixels(grownBy: size / 2 + 4 + scatter + dual))
+        return max(maxStrokePixels, box.pixels(grownBy: Double(b.tipReach) + 4 + scatter + dual))
     }
 
     /// Lay `paint`'s pixels down through the stroke's coverage. A box past `whole` pixels goes strip by strip along the

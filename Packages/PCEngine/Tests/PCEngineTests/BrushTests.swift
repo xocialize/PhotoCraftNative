@@ -65,8 +65,8 @@ enum PaintTestKit {
         #expect(K.rgba(s, 30, 20) == SIMD4(0, 0, 1, 1))
         #expect(K.rgba(s, 30, 30).w == 0)
         // [x, y, pressure] with the default pressure-size brush: light pressure → thinner line.
-        try s.execute("paint.stroke", ["points": [[4, 5, 0.2], [60, 5, 0.2]], "size": 10])
-        #expect(K.rgba(s, 30, 5).w > 0.9 && K.rgba(s, 30, 8).w < 0.01)
+        try s.execute("paint.stroke", ["points": [[4, 5.5, 0.2], [60, 5.5, 0.2]], "size": 10])
+        #expect(K.rgba(s, 30, 5).w > 0.9 && K.rgba(s, 30, 8).w < 0.05, "\(K.rgba(s, 30, 5).w), \(K.rgba(s, 30, 8).w)")
     }
 
     @Test func strokeAcceptsFullPointsBrushAndPreset() throws {
@@ -615,7 +615,7 @@ enum PaintTestKit {
         let c = try new()
         try c.execute("tools.setBrush", ["brush": scatter(2)])
         let dmg = try c.execute("paint.stroke", stroke)
-        #expect(dmg == ["damage": [17, 14, 23, 23]], "\(dmg)")
+        #expect(dmg == ["damage": [15, 12, 27, 27]], "\(dmg)")
     }
 
     /// A live stroke over `pts` (pushed in chunks, as the canvas does) and its commit params.

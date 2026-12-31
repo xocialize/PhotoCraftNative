@@ -148,7 +148,7 @@ func parityBrushes() -> [(String, BrushSettings)] {
 
 @Suite(.serialized) struct MetalParityTests {
     @Test func gpuRecordLayoutsMatchTheShader() {
-        #expect(MemoryLayout<PcpDab>.stride == 120)
+        #expect(MemoryLayout<PcpDab>.stride == 140)
         #expect(MemoryLayout<PcpRaster>.stride == 64)
         #expect(MemoryLayout<PcpJob>.stride == 32)
         #expect(MemoryLayout<PcpComp>.stride == 112)

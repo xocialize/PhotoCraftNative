@@ -2,7 +2,7 @@
 //
 // The frozen scalar rasteriser: a pixel oracle for the computed-tip fast path (`rasterizeRound`)
 // and the reference the Metal dab kernel is parity-tested against. It is kept exactly as
-// photocraft froze it, including one difference from the production path: per-tip texturing here
+// photocraft froze it but for the round tip's measured shape (`RoundTip`), including one difference from the production path: per-tip texturing here
 // combines with `maskCombine` (the production rasteriser uses `textureCombine`, which differs only
 // for the Subtract, Color Dodge/Burn and Height modes; the parity tests use Multiply).
 
@@ -34,7 +34,8 @@ extension BrushContext {
         let r = d.radius
         let ro = minR(maxR(d.roundness, 0.5 / r), 1)
         let rm = maxR(r * ro, 0.5)
-        let reach2 = (rm + 0.5) * (rm + 0.5)
+        let shape = RoundTip(radius: r, hardness: hardness, squeeze: ro)
+        let place = GridPlace(cx, cy)
         var level = 0
         var invScale: Float = 1, tw: Float = 1, th: Float = 1
         if let m = mips {
@@ -53,8 +54,11 @@ extension BrushContext {
             }
             return ((ux * cs + uy * sn) * fx, (-ux * sn + uy * cs) * fy)
         }
-        let small = mips == nil && !aliased && rm < smallTipRadius
-        let smallReach2 = (rm + 0.75) * (rm + 0.75)
+        func at(_ i: Float, _ j: Float) -> Float {
+            let (u, v) = toTip(i, j)
+            return shape.coverage(((u * ro) * (u * ro) + v * v).squareRoot())
+        }
+        let small = mips == nil && !aliased && ro < 1 && rm < smallTipRadius
         for yy in 0..<h {
             let y = rect.y0 + Int32(yy)
             let dy = Float(y) + 0.5 - cy
@@ -68,19 +72,10 @@ extension BrushContext {
                     if abs(dx) >= r || abs(dy) >= r { continue }
                     val = 1; rn = 0
                 } else if mips == nil && small {
-                    let d2 = (u * ro) * (u * ro) + v * v
-                    if d2 >= smallReach2 { continue }
                     var sum: Float = 0
-                    for sy in subpixel {
-                        for sx in subpixel {
-                            let (su, sv) = toTip(dx + sx, dy + sy)
-                            let sd = ((su * ro) * (su * ro) + sv * sv).squareRoot()
-                            let inside = clampR((rm - sd) * 4 + 0.5, 0, 1)
-                            if inside > 0 { sum += inside * tipFalloff(minR(sd, rm), rm, hardness) }
-                        }
-                    }
+                    for sy in subpixel { for sx in subpixel { sum += at(dx + sx, dy + sy) } }
                     val = sum / Float(subpixel.count * subpixel.count)
-                    rn = d2.squareRoot() / rm
+                    rn = ((u * ro) * (u * ro) + v * v).squareRoot() / rm
                 } else if let m = mips {
                     let px = u * invScale + tw / 2, py = -(v / ro) * invScale + th / 2
                     if px < -1 || py < -1 || px > tw + 1 || py > th + 1 { continue }
@@ -88,10 +83,16 @@ extension BrushContext {
                     val = aliased ? (s >= 0.5 ? 1 : 0) : s
                     rn = 1 - s
                 } else {
-                    let d2 = (u * ro) * (u * ro) + v * v
-                    if d2 >= reach2 { continue }
-                    let dd = d2.squareRoot()
-                    val = aliased ? (dd <= rm ? 1 : 0) : dabCoverage(dd, rm, hardness)
+                    let dd = ((u * ro) * (u * ro) + v * v).squareRoot()
+                    if aliased {
+                        val = dd <= rm ? 1 : 0
+                    } else if !shape.onGrid {
+                        val = shape.coverage(dd)
+                    } else {
+                        let i = Float(x) - place.x, i1 = Float(x &+ 1) - place.x
+                        let j = Float(y) - place.y, j1 = Float(y &+ 1) - place.y
+                        val = mix(mix(at(i, j), at(i1, j), place.gx), mix(at(i, j1), at(i1, j1), place.gx), place.gy)
+                    }
                     rn = dd / rm
                 }
                 if val <= 0 { continue }

@@ -112,11 +112,12 @@ func toolStroke(_ points: [(Double, Double)], _ size: Float, _ hardness: Float) 
         #expect(d == [0.5, 0.5])
     }
 
-    @Test func footprintStaysInsideTheFullSizeRing() {
+    @Test func footprintStaysWithinTheTipsReach() {
         let radius: Float = 10.5
         for hardness: Float in [1, 0.5, 0] {
             let dab = Dab.round(PaintPoint(32, 32), radius, 1)
             let fp = Retouch.footprint(dab, index: 0, hardness: hardness)
+            let reach = Double(RoundTip(radius: radius, hardness: hardness).reach)
             var painted = 0
             var farthest = 0.0
             for y in fp.rect.y0..<fp.rect.y1 {
@@ -125,11 +126,11 @@ func toolStroke(_ points: [(Double, Double)], _ size: Float, _ hardness: Float) 
                         + (Double(y) + 0.5 - dab.center.y) * (Double(y) + 0.5 - dab.center.y)).squareRoot()
                     painted += 1
                     farthest = max(farthest, dist)
-                    #expect(dist < Double(radius) + 0.5, "hardness \(hardness): (\(x), \(y)) at \(dist) px is past the ring")
+                    #expect(dist < reach + 1.5, "hardness \(hardness): (\(x), \(y)) at \(dist) px is past the tip's reach")
                 }
             }
             #expect(painted > 0, "hardness \(hardness): nothing painted")
-            if hardness == 1 { #expect(farthest > Double(radius), "a hard tip painted only \(farthest) px out") }
+            #expect(farthest > Double(radius), "hardness \(hardness): painted only \(farthest) px out")
         }
     }
 }
