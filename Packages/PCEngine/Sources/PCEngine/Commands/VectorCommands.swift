@@ -1337,6 +1337,7 @@ enum VectorCommands: CommandModule {
         var brush = s.tools.brush
         if let v = f64(p, "size") { brush.size = Float(v) }
         if let v = f64(p, "hardness") { brush.hardness = Float(v) }
+        if let v = f64(p, "spacing") { brush.spacing = Float(min(max(v, 0.01), 10)) }
         if let v = f64(p, "opacity") { brush.opacity = Float(v / 100) }
         brush.color = color(p["color"]).map { SIMD4($0.rgb, $0.alpha) } ?? fg
         brush.erase = tool == "eraser"
@@ -1680,7 +1681,7 @@ enum VectorCommands: CommandModule {
                         params: ##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer, default active),"color":"#rrggbb"=foreground,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","feather":px=0,"antiAlias":bool=true}"##,
                         module: m, enabled: hasLayer, run: pathFill),
             CommandSpec("path.stroke", "Stroke Path",
-                        params: ##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure),"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* command along the path and take its params)"##,
+                        params: ##"{"name":str|"work"|"layer"="work","layer":id? (pixel layer),"tool":"brush|pencil|eraser|backgroundEraser|cloneStamp|patternStamp|healingBrush|spotHealingBrush|historyBrush|blur|sharpen|smudge|dodge|burn|sponge|colorReplacement|mixerBrush"="brush","simulatePressure":bool=false (taper both ends when the brush follows pen pressure),"size":0.5..5000 px?,"hardness":0..1?,"spacing":0.01..10?,"opacity":0..100?,"color":"#rrggbb"=foreground} (current brush settings otherwise; tools past the Eraser run their paint.* command along the path and take its params)"##,
                         module: m, enabled: hasLayer, run: pathStroke),
             CommandSpec("layer.vectorMask.add", "Add Vector Mask", menu: ["Layer", "Vector Mask"],
                         params: ##"{"layer":id?,"path":{…}? | "name":str|"work"? (copy a document path),"hide":bool=false (Hide All = inverted)} → vector mask info. Without a path the mask reveals all."##,

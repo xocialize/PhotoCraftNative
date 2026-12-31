@@ -368,6 +368,20 @@ fileprivate func ellipsePath(_ x: Double, _ y: Double, _ w: Double, _ h: Double)
         #expect(middle2 >= 18 && end2 + 2 >= middle2, "plain: \(end2) px near the start, \(middle2) px in the middle")
     }
 
+    /// `spacing` is the stroke's own: a soft tip laid closer together paints a wider line.
+    @Test func strokePathTakesASpacing() throws {
+        func width(_ spacing: JSONValue) throws -> Int {
+            let s = try session(200, 100, 8)
+            try s.execute("layer.new.layer")
+            try s.execute("path.set", ["path": ["subpaths": [["closed": false, "knots": [[20, 50], [180, 50]]]]]])
+            try s.execute("path.stroke", ["tool": "brush", "size": 40, "hardness": 0.0, "color": "#000000", "opacity": 100, "spacing": spacing])
+            let surf = try activeSurface(s)
+            return (0..<100).filter { surf.rgba(x: 100, y: Int32($0)).w > 0.5 }.count
+        }
+        let (apart, close) = (try width(0.25), try width(0.02))
+        #expect((29...32).contains(apart) && close > apart + 12, "\(apart) px at 25 %, \(close) px at 2 %")
+    }
+
     /// The tools past the Eraser run their `paint.*` command in one compound step; when the command
     /// fails nothing changes and nothing is journalled (Rust `stroke_path_with_the_blur_tool_is_one_step`
     /// needs `paint.blur`, which another module ports).
