@@ -118,6 +118,9 @@ struct GPUAdjustment {
                 let (v, s) = (vb.vibrance, vb.saturation)
                 kind = 12
                 p[0] = SIMD4(v / 100, s / 100, ctx.transfer.exponent, ctx.depth == .f32 ? .greatestFiniteMagnitude : 1)
+                // p1: levels of the measured table (0: none), then whether the older formula runs after it.
+                p[1] = SIMD4(prep.luts.isEmpty ? 0 : Float(VibranceResponse.size), prep.runsVibranceFormula(vb) ? 1 : 0, 0, 0)
+                rows(prep.luts)
             case .channelMixer(let cm):
                 let (matrix, monochrome) = (cm.matrix, cm.monochrome)
                 kind = 13

@@ -12,6 +12,8 @@ photocraft (https://github.com/storytold/photocraft), ported from revision 184c2
 Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option.
 The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team and are not used here.
+Its measured Vibrance, Saturation, Temperature and Tint tables, from a later revision, are part of
+PCRender/Tables/vibrance.xz (Tools/VibranceTables/README.md).
 
 ------------------------------------------------------------------------
 Compositor (https://github.com/robbietilton/Compositor)

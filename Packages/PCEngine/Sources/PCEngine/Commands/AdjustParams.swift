@@ -120,7 +120,22 @@ public enum AdjustParams {
 
     /// The neutral adjustment of `kind` (what "Reset to defaults" restores).
     public static func defaultFor(_ kind: String, mode: ColorMode) throws -> Adjustment {
-        try fromParams(kind, .object([:]), base: nil, mode: mode)
+        try newLayer(kind, .object([:]), mode: mode)
+    }
+
+    /// A new adjustment layer's settings: `p` over what Photoshop starts one with. That is `fromParams`' defaults but for
+    /// Vibrance, whose new layers use the newer method.
+    public static func newLayer(_ kind: String, _ p: JSONValue, mode: ColorMode) throws -> Adjustment {
+        try fromParams(kind, p, base: kind == "vibrance" ? .vibrance(.init(useLegacy: false)) : nil, mode: mode)
+    }
+
+    /// What Image › Adjustments does to pixels, at once or as a smart filter: its Vibrance has no Use Legacy and is always the
+    /// older method (photocraft `image_adjustment`).
+    public static func onPixels(_ kind: String, _ p: JSONValue, mode: ColorMode) throws -> Adjustment {
+        let adj = try fromParams(kind, p, base: nil, mode: mode)
+        guard case .vibrance(var v) = adj else { return adj }
+        v.useLegacy = true
+        return .vibrance(v)
     }
 
     /// Params with the private keys (`layer`, `coalesce`, `channel`, `targetChannel`, `__…`) removed.
@@ -178,11 +193,14 @@ public enum AdjustParams {
             let gamma = try r.num("gamma", g, 0.01, 9.99)
             return .exposure(.init(exposure: exposure, offset: offset, gamma: gamma))
         case "vibrance":
-            var v: Float = 0, s: Float = 0
-            if case .vibrance(let x)? = base { (v, s) = (x.vibrance, x.saturation) }
-            let vibrance = try r.num("vibrance", v, -100, 100)
-            let saturation = try r.num("saturation", s, -100, 100)
-            return .vibrance(.init(vibrance: vibrance, saturation: saturation))
+            var v = Adjustment.Vibrance()
+            if case .vibrance(let x)? = base { v = x }
+            v.vibrance = try r.num("vibrance", v.vibrance, -100, 100)
+            v.saturation = try r.num("saturation", v.saturation, -100, 100)
+            v.temperature = try r.num("temperature", v.temperature, -100, 100)
+            v.tint = try r.num("tint", v.tint, -100, 100)
+            v.useLegacy = try r.boolean("useLegacy", v.useLegacy)
+            return .vibrance(v)
         case "hueSaturation":
             return try hueSaturation(r, base)
         case "levels":
@@ -328,7 +346,8 @@ public enum AdjustParams {
         case .exposure(let x):
             return ["exposure": num(x.exposure), "offset": num(x.offset), "gamma": num(x.gamma)]
         case .vibrance(let x):
-            return ["vibrance": num(x.vibrance), "saturation": num(x.saturation)]
+            return ["temperature": num(x.temperature), "tint": num(x.tint), "vibrance": num(x.vibrance), "saturation": num(x.saturation),
+                    "useLegacy": .bool(x.useLegacy)]
         case .hueSaturation(let hs):
             var v: [String: JSONValue] = ["hue": num(hs.hue), "saturation": num(hs.saturation), "lightness": num(hs.lightness), "colorize": .bool(hs.colorize)]
             for (key, r) in zip(hueRanges, hs.ranges) {

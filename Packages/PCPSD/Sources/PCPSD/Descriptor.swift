@@ -33,8 +33,9 @@ public struct PSDUnicodeString: Hashable, Sendable, ExpressibleByStringLiteral, 
 /// An ActionDescriptor: class plus ordered key/value items.
 public struct PSDDescriptor: Equatable, Sendable {
     /// Four-character names Photoshop always writes as length-4 strings, never as codes
-    /// (`00000004 'warp'`); Photoshop treats the two forms as different keys.
-    public static let stringIDs: Set<String> = ["warp", "list", "time"]
+    /// (`00000004 'warp'`); Photoshop treats the two forms as different keys. `tint` is Vibrance's
+    /// (Photoshop 28.1; photocraft writes it as a code).
+    public static let stringIDs: Set<String> = ["warp", "list", "time", "tint"]
 
     /// A class / key / type identifier: a length-prefixed string where a stored length of 0 means a
     /// 4-character code follows.

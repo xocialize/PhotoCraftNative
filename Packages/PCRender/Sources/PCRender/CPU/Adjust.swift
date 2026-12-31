@@ -1202,7 +1202,7 @@ public struct PreparedAdjustment: @unchecked Sendable {
     public let transfer: Transfer
     public let depth: SampleType?
     public let mode: ColorMode
-    /// Tone LUTs (Levels / Curves: 4 rows), hue-range tables (3 rows).
+    /// Tone LUTs (Levels / Curves: 4 rows), hue-range tables (3 rows), Vibrance's measured table (`VibranceResponse`).
     let luts: [[Float]]
     let identity: [Bool]
     let photoMatrix: [SIMD3<Float>]
@@ -1240,9 +1240,16 @@ public struct PreparedAdjustment: @unchecked Sendable {
             let (color, density, preserve) = (pf.color, pf.density, pf.preserveLuminosity)
             let linearDoc = depth == .f32
             pm = AdjustMath.photoFilterMatrix(color, density, normalizeY: preserve && linearDoc)
+        case .vibrance(let v) where VibranceResponse.covers(depth: depth, mode: mode):
+            luts = VibranceResponse.table(for: v).map { [$0] } ?? []
         default: break
         }
         self.luts = luts; self.identity = identity; self.photoMatrix = pm; self.lightModes = lightModes
+    }
+
+    /// Whether Vibrance and Saturation go through the older formula: Use Legacy, or a document the tables don't cover.
+    func runsVibranceFormula(_ v: Adjustment.Vibrance) -> Bool {
+        v.useLegacy || !VibranceResponse.covers(depth: depth, mode: mode) || VibranceResponse.measured == nil
     }
 
     /// Whether a native Lab buffer is adjusted on its channels directly (Lab-channel adjustments
@@ -1400,7 +1407,9 @@ public struct PreparedAdjustment: @unchecked Sendable {
             let (v, s) = (vibrance / 100, saturation / 100)
             let hi: Float = depth == .f32 ? .infinity : 1
             let tr = transfer
-            map(&buf) { AdjustMath.vibrancePixel($0, v, s, tr, hi) }
+            // The measured table first (Temperature and Tint, and all of the newer method), then the older method's formula.
+            if let table = luts.first { table.withUnsafeBufferPointer { t in map(&buf) { VibranceResponse.apply(t, $0) } } }
+            if runsVibranceFormula(vb) { map(&buf) { AdjustMath.vibrancePixel($0, v, s, tr, hi) } }
         case .channelMixer(let cm):
             let (matrix, monochrome) = (cm.matrix, cm.monochrome)
             let mtx = matrix.count >= 3 ? matrix : [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)]

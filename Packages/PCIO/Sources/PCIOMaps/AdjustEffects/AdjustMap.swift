@@ -321,9 +321,17 @@ public enum AdjustMap {
             }
             return [("grdm", writeGradientMap(stops, g.reverse, g.dither))]
         case let .vibrance(x):
-            let d = PSDDescriptor(classID: "null")
-                .with("vibrance", .integer(Int32(clampI16(clampf(x.vibrance, -100, 100)))))
-                .with("Strt", .integer(Int32(clampI16(clampf(x.saturation, -100, 100)))))
+            // As Photoshop 28.1 writes it: this order, no key for a 0, and `useLegacy` only when it is off.
+            var d = PSDDescriptor(classID: "null")
+            func slider(_ key: String, _ v: Float) {
+                let n = clampI16(clampf(v, -100, 100))
+                if n != 0 { d = d.with(key, .integer(Int32(n))) }
+            }
+            slider("temperature", x.temperature)
+            slider("tint", x.tint)
+            if !x.useLegacy { d = d.with("useLegacy", .boolean(false)) }
+            slider("vibrance", x.vibrance)
+            slider("Strt", x.saturation)
             return [("vibA", Blocks.versionedBytes(d))]
         case let .colorBalance(b):
             for t in [b.shadows, b.midtones, b.highlights] {
@@ -681,11 +689,16 @@ extension AdjustMap {
     }
 
     /// `vibA` (Adobe spec, "Vibrance"): a versioned descriptor with `vibrance` and `Strt`
-    /// (saturation), both integers in -100...100. Photoshop omits a key whose value is 0.
+    /// (saturation), in newer files also `temperature` and `tint`, all integers in -100...100, and
+    /// `useLegacy`. Photoshop omits a key whose value is 0, and `useLegacy` when it is on.
     private static func parseVibrance(_ d: [UInt8]) -> Adjustment? {
         guard let desc = Blocks.parsePrefixVersioned(d) else { return nil }
-        func get(_ k: String) -> Float { clampf(descNum(desc, k) ?? 0, -100, 100) }
-        return .vibrance(Adjustment.Vibrance(vibrance: get("vibrance"), saturation: get("Strt")))
+        func get(_ k: String) -> Float {
+            let v = descNum(desc, k) ?? 0
+            return v.isNaN ? 0 : clampf(v, -100, 100)
+        }
+        return .vibrance(Adjustment.Vibrance(vibrance: get("vibrance"), saturation: get("Strt"), temperature: get("temperature"), tint: get("tint"),
+                                             useLegacy: descBool(desc, "useLegacy") ?? true))
     }
 
     /// `blnc` (Adobe spec, "Color Balance"): shadows, midtones and highlights as three i16 each

@@ -389,10 +389,33 @@ public enum Adjustment: Hashable, Sendable, Codable {
         }
     }
 
+    /// Photoshop's Vibrance, each slider −100…100. Without word of `useLegacy` it is the older method: that is what files from
+    /// before the newer one mean, PSD and .pcraft alike, and what Image › Adjustments › Vibrance runs. New layers turn it off.
     public struct Vibrance: Hashable, Sendable, Codable {
         public var vibrance: Float
         public var saturation: Float
-        public init(vibrance: Float = 0, saturation: Float = 0) { self.vibrance = vibrance; self.saturation = saturation }
+        /// Below 0 cooler, above 0 warmer.
+        public var temperature: Float
+        /// Below 0 greener, above 0 more magenta.
+        public var tint: Float
+        /// Photoshop's Use Legacy: Vibrance and Saturation by its older method.
+        public var useLegacy: Bool
+
+        public init(vibrance: Float = 0, saturation: Float = 0, temperature: Float = 0, tint: Float = 0, useLegacy: Bool = true) {
+            self.vibrance = vibrance; self.saturation = saturation
+            self.temperature = temperature; self.tint = tint; self.useLegacy = useLegacy
+        }
+
+        enum CodingKeys: String, CodingKey { case vibrance, saturation, temperature, tint, useLegacy = "use_legacy" }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            vibrance = try c.decode(Float.self, forKey: .vibrance)
+            saturation = try c.decode(Float.self, forKey: .saturation)
+            temperature = try c.decodeIfPresent(Float.self, forKey: .temperature) ?? 0
+            tint = try c.decodeIfPresent(Float.self, forKey: .tint) ?? 0
+            useLegacy = try c.decodeIfPresent(Bool.self, forKey: .useLegacy) ?? true
+        }
     }
 
     public struct HueSaturation: Hashable, Sendable, Codable {

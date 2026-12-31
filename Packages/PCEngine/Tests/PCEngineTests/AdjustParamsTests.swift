@@ -17,7 +17,7 @@ private func sample(_ kind: String) -> JSONValue {
     case "threshold": ["level": 100]
     case "posterize": ["levels": 7]
     case "exposure": ["exposure": 1.5, "offset": 0.1, "gamma": 1.4]
-    case "vibrance": ["vibrance": 30, "saturation": -20]
+    case "vibrance": ["vibrance": 30, "saturation": -20, "temperature": 15, "tint": -40, "useLegacy": false]
     case "hueSaturation": ["hue": 25, "saturation": -20, "lightness": 10, "reds": ["hue": 10, "saturation": -30, "lightness": 5, "range": [300, 340, 20, 50]]]
     case "levels": ["inBlack": 10, "inWhite": 240, "outBlack": 5, "outWhite": 250, "gamma": 1.2, "red": ["inBlack": 3, "gamma": 0.8]]
     case "curves": ["points": [[0, 0], [128, 150], [255, 255]], "blue": [[0, 20], [255, 235]]]
@@ -135,6 +135,47 @@ private func pixels(_ s: Session) -> [[Float]] {
         if case .curves(let c) = a { #expect(c.space == .lab && c.perChannel[0][0].output > 0.1) } else { Issue.record("\(a)") }
         a = try from("levels", ["inBlack": 20], nil, .cmyk)
         if case .levels(let l) = a { #expect(l.space == .cmyk && abs(l.master.inBlack - 20 / 255) < 1e-6) } else { Issue.record("\(a)") }
+    }
+
+    /// photocraft crates/engine-core/src/cmd/vibrance_use_legacy_tests.rs: a new layer has Use Legacy off, the commands take it,
+    /// other edits keep it, and Image › Adjustments always uses the older method.
+    @Test func vibranceUseLegacy() throws {
+        func session() throws -> Session {
+            let s = Session()
+            _ = try s.execute("file.new", ["width": 4, "height": 4])
+            return s
+        }
+        func layer(_ s: Session) throws -> Adjustment.Vibrance {
+            let d = try #require(s.active), id = try #require(d.activeLayer), l = try #require(d.doc.layer(id))
+            guard case .adjustment(.vibrance(let v)) = l.content else { throw EngineError.other("not a Vibrance layer") }
+            return v
+        }
+        let s = try session()
+        _ = try s.execute("layer.newAdjustmentLayer.vibrance", ["vibrance": 40])
+        #expect(try layer(s) == .init(vibrance: 40, useLegacy: false))
+        _ = try s.execute("layer.setAdjustment", ["useLegacy": true])
+        #expect(try layer(s) == .init(vibrance: 40))
+        _ = try s.execute("layer.setAdjustment", ["saturation": -20, "tint": 5])
+        #expect(try layer(s) == .init(vibrance: 40, saturation: -20, tint: 5))
+        _ = try s.execute("layer.setAdjustment", ["useLegacy": false])
+        #expect(try layer(s) == .init(vibrance: 40, saturation: -20, tint: 5, useLegacy: false))
+        #expect(throws: EngineError.self) { try s.execute("layer.setAdjustment", ["useLegacy": "yes"]) }
+        let t = try session()
+        _ = try t.execute("layer.newAdjustmentLayer.vibrance", ["saturation": 10, "useLegacy": true])
+        #expect(try layer(t) == .init(saturation: 10))
+        #expect(try AdjustParams.defaultFor("vibrance", mode: .rgb) == .vibrance(.init(useLegacy: false)))
+
+        // Pixels: the older method, whatever the params say.
+        let red = SIMD4<Float>(200 / 255, 40 / 255, 40 / 255, 1)
+        for p in [["saturation": -100], ["saturation": -100, "useLegacy": false]] as [JSONValue] {
+            #expect(try AdjustParams.onPixels("vibrance", p, mode: .rgb) == .vibrance(.init(saturation: -100)))
+            let u = try session()
+            try adjustTestPaint(u, red)
+            _ = try u.execute("image.adjustments.vibrance", p)
+            let px = try adjustTestPixel(u, 1, 1)
+            let older = AdjustMath.vibrancePixel(SIMD3(red.x, red.y, red.z), 0, -1, Transfer.forDocument(mode: .rgb, depth: .u8), 1)
+            #expect(abs(px[0] - older.x) <= 1.0 / 255 && abs(px[1] - older.y) <= 1.0 / 255, "\(p): \(px)")
+        }
     }
 
     @Test func badParamsAreErrorsNotPanics() throws {

@@ -269,7 +269,7 @@ enum AdjustCommands: CommandModule {
         if kind == "shadowsHighlights" { return shadowsHighlightsFilter(p, surf) }
         var out = surf
         let mode = surf.format.mode
-        guard let adj = try? AdjustParams.fromParams(kind, p, base: nil, mode: mode) else { return nil }
+        guard let adj = try? AdjustParams.onPixels(kind, p, mode: mode) else { return nil }
         guard (try? Pixels.adjustSurface(&out, adj, selection: nil, mode: mode)) != nil else { return nil }
         out.prune()
         return out

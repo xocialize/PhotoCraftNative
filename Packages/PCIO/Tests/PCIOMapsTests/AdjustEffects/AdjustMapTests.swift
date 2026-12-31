@@ -231,6 +231,7 @@ private func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tol: Float) -> Bool { 
         rt(.selectiveColor(A.SelectiveColor(relative: false, adjustments: Array(repeating: .zero, count: 9))))
         rt(.vibrance(A.Vibrance(vibrance: 35, saturation: -12)))
         rt(.vibrance(A.Vibrance(vibrance: 0, saturation: 0)))
+        rt(.vibrance(A.Vibrance(vibrance: -7, saturation: 100, temperature: 12, tint: -100, useLegacy: false)))
         rt(.colorBalance(A.ColorBalance(shadows: SIMD3(20, -10, 5), midtones: SIMD3(-15, 10, 30), highlights: SIMD3(0, 5, -100), preserveLuminosity: true)))
         rt(.colorBalance(A.ColorBalance(shadows: .zero, midtones: SIMD3(100, 0, 0), highlights: .zero, preserveLuminosity: false)))
         rt(.blackWhite(A.BlackWhite(weights: [40, 60, 40, 60, 20, 80], tint: nil)))
@@ -418,10 +419,43 @@ private func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tol: Float) -> Bool { 
         // Photoshop omits zero values.
         let only = vdesc(PSDDescriptor(classID: "null").with("Strt", .integer(10)))
         #expect(parse("vibA", only) == .vibrance(A.Vibrance(vibrance: 0, saturation: 10)))
+        // Temperature and Tint are read, and written first.
+        let warm = PSDDescriptor(classID: "null").with("temperature", .integer(60)).with("tint", .integer(-40)).with("vibrance", .integer(20)).with("Strt", .integer(-5))
+        writes(A.Vibrance(vibrance: 20, saturation: -5, temperature: 60, tint: -40), warm)
         // Other descriptor versions are rejected (kept raw).
         var v = d
         v[3] = 17
         #expect(isUnsupported(parse("vibA", v)))
+    }
+
+    /// `v` is written as `expected`, and that reads back as `read` (`v`).
+    private func writes(_ v: A.Vibrance, _ expected: PSDDescriptor, read: A.Vibrance? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
+        let blocks = AdjustMap.write(.vibrance(v))
+        #expect(blocks.count == 1 && blocks[0].key == "vibA" && blocks[0].data == vdesc(expected), "\(v)", sourceLocation: sourceLocation)
+        #expect(parse("vibA", blocks[0].data) == .vibrance(read ?? v), "\(v)", sourceLocation: sourceLocation)
+    }
+
+    /// photocraft crates/io/src/adjust_map/vibrance_zero_values_tests.rs and tests.rs `vibrance_use_legacy_key`: the keys in
+    /// Photoshop's order, none for a 0, and `useLegacy` only when it is off.
+    @Test func vibranceKeysAsPhotoshopWritesThem() {
+        func d(_ keys: (String, PSDDescriptor.Value)...) -> PSDDescriptor { keys.reduce(PSDDescriptor(classID: "null")) { $0.with($1.0, $1.1) } }
+        let off = ("useLegacy", PSDDescriptor.Value.boolean(false))
+        writes(.init(vibrance: 40, saturation: -20, useLegacy: false), d(off, ("vibrance", .integer(40)), ("Strt", .integer(-20))))
+        writes(.init(vibrance: 40, saturation: -20), d(("vibrance", .integer(40)), ("Strt", .integer(-20))))
+        writes(.init(vibrance: 40, temperature: 30, useLegacy: false), d(("temperature", .integer(30)), off, ("vibrance", .integer(40))))
+        writes(.init(vibrance: 20, saturation: -5, temperature: 60, tint: -40, useLegacy: false),
+               d(("temperature", .integer(60)), ("tint", .integer(-40)), off, ("vibrance", .integer(20)), ("Strt", .integer(-5))))
+        // `tint` as a string key, which it is to Photoshop: as a 4-character code it would be another one.
+        let tinted = AdjustMap.write(.vibrance(.init(tint: 9)))[0].data
+        #expect(tinted.suffix(16).elementsEqual([0, 0, 0, 4] + Array("tintlong".utf8) + [0, 0, 0, 9]), "\(tinted)")
+        writes(.init(useLegacy: false), d(off))
+        writes(.init(), d())
+        writes(.init(saturation: 12), d(("Strt", .integer(12))))
+        // What rounds to 0 is left out too, and a NaN.
+        writes(.init(vibrance: 0.4, saturation: -0.3, temperature: 0.2, tint: -0.4, useLegacy: false), d(off), read: .init(useLegacy: false))
+        writes(.init(vibrance: .nan, saturation: 12, temperature: .nan, useLegacy: false), d(off, ("Strt", .integer(12))), read: .init(saturation: 12, useLegacy: false))
+        #expect(parse("vibA", vdesc(d(("vibrance", .double(.nan)), ("Strt", .double(12))))) == .vibrance(.init(saturation: 12)))
+        #expect(parse("vibA", vdesc(d(("vibrance", .integer(40)), ("useLegacy", .boolean(true))))) == .vibrance(.init(vibrance: 40)))
     }
 
     @Test func blackWhiteGoldenBlock() {

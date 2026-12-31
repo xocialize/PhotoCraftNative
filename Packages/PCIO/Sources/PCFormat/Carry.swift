@@ -50,10 +50,6 @@ enum Carry {
         "layer.content.svgz_as_vector": .with(["source"]),
         "layer.content.interpolation": .keep,
         "layer.content.drawn_interpolation": .with(["cache"]),
-        "layer.content.adjustment.Vibrance.temperature": .keep,
-        "layer.content.adjustment.Vibrance.tint": .keep,
-        // Absent means the older look, so this must outlast an edit of the sliders beside it.
-        "layer.content.adjustment.Vibrance.use_legacy": .keep,
         // The other of the two sets of sliders that Colorize switches between.
         "layer.content.adjustment.HueSaturation.inactive": .with(["colorize"]),
         "layer.content.live.fills_box": .besides(["rect"]),

@@ -884,6 +884,43 @@ backdrop, in the document's pixel format. New; no photocraft counterpart.
   itself is 13–94 ms, the rest is the read-back and the 8-bit surface. RGB documents write the
   straight RGBA as it is (a per-pixel conversion was 1.2 s).
 
+## Vibrance's newer method, Temperature and Tint (AB-T-0829, batch M9)
+
+Photoshop 28.1 draws a new Vibrance layer by a newer method, and its older one only with Use Legacy on, which is also what a
+file without `useLegacy` means. `VibranceResponse` holds the newer one as measured tables (`Tables/vibrance.xz`,
+`Tools/VibranceTables/README.md`); a setting becomes one 33-level table that the CPU and kind 12 of `pcr_adjust` sample alike.
+The older formula is as it was, after the table of Temperature and Tint if those are set.
+
+Against Photoshop 28.1's pictures (`PhotoshopVibranceTests`; worst channel of a pixel in 8-bit levels, mean / 99th percentile):
+
+| Settings | Off by |
+|---|---|
+| One slider, 8 bits (12 settings) | 0.15–0.9 / 1–10 |
+| 16 bits (4 settings) | 0.5–0.7 / 1–8 |
+| Vibrance and Saturation (10 settings) | 0.5–1.3 / 1–12 |
+| Temperature or Tint alone, and 50 with 30 | 0.3–0.6 / 2–8 |
+| Temperature or Tint with a slider | 1.7–1.8 / 17–18 |
+| All four | 2.7 / 29 |
+
+Most of those pictures are at measured settings, in colours off the tables' grid; two of the ten pairs (Vibrance 10 with Saturation
+80, 25 with 10), Temperature 50 with Tint 30 and all four are not. `PhotocraftVibranceTests` holds photocraft's measured colours, which need no fixtures.
+
+What to know:
+
+* **Between measured pairs** the rules were chosen by leaving each pair out in turn, so with twice the real spacing: means of 1.3
+  levels for a positive Vibrance with a positive Saturation, 3.7 for a negative Vibrance with a positive Saturation, 8 for
+  Temperature with Tint. The real gaps are half as wide; nobody has measured between them.
+* **Cooling with a magenta tint tips over.** At Temperature −100 with Tint 25 and up, −50 with 100, and for some colours −25 with
+  100, Photoshop's blue falls to 0 where the neighbouring settings have it at 255: grey 128 becomes (63, 181, 0) at −100 / 25.
+  It is Photoshop's own result, so measured settings show it. Where between two of them it tips isn't known: the nearest one
+  decides, and the two sides are never blended.
+* Photoshop has no such layer in CMYK, Lab, Grayscale and 32-bit documents. There the older formula runs without Temperature and
+  Tint, as before. So a layer with the newer method changes its look when its RGB document goes to one of those: the mode commands
+  keep the layer. photocraft measured that Photoshop discards it, and does so too from 8 bits; that isn't ported.
+* RGB profiles other than sRGB use the same tables, unmeasured.
+* The first Vibrance layer drawn unpacks the tables: 0.13 s once, 16 MB. A new setting takes 0.3–5 ms, and drawing
+  is no slower than with the older formula: 28 and 29 ms for 20 layers at 4096², 30 ms while dragging with all four set (Release, M5 Max).
+
 ## For the next phase
 
 * PCPlatform: implement `LayerRasterizer` (CoreText / vector engine); pass it to

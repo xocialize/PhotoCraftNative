@@ -86,6 +86,7 @@ import Testing
         let all: [Adjustment] = [
             .brightnessContrast(.init(brightness: 10, contrast: -5, legacy: true)), .identityLevels(), .identityCurves(),
             .exposure(.init(exposure: 1, offset: 0.1, gamma: 0.9)), .vibrance(.init(vibrance: 20, saturation: 5)),
+            .vibrance(.init(vibrance: 20, saturation: 5, temperature: -30, tint: 40, useLegacy: false)),
             .defaultHueSaturation(), .colorBalance(.init(shadows: SIMD3(1, 2, 3))), .blackWhite(.init(weights: [40, 60, 40, 60, 20, 80], tint: SIMD3(1, 0.5, 0))),
             .photoFilter(.init(color: SIMD3(1, 0.5, 0), density: 0.25)), .channelMixer(.init(matrix: [SIMD4(1, 0, 0, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)])),
             .colorLookup(.init(name: "lut", lut: [0, 0, 0], size: 2)), .invert, .posterize(levels: 4), .threshold(level: 0.5),
@@ -93,6 +94,9 @@ import Testing
             .selectiveColor(.init()), .unsupported(psdKey: "mixr", raw: [1, 2, 3]),
         ]
         for a in all { #expect(try roundTrip(a) == a, "\(a.label)") }
+        // A Vibrance saved before Use Legacy existed has it on.
+        #expect(try decodeJSON(Adjustment.self, #"{"Vibrance":{"vibrance":40.0,"saturation":-20.0}}"#) == .vibrance(.init(vibrance: 40, saturation: -20, useLegacy: true)))
+        #expect(try jsonValue(Adjustment.vibrance(.init(useLegacy: false)))["Vibrance"]?["use_legacy"] == false)
         #expect(try encodeJSON(Adjustment.invert) == #""Invert""#)
         #expect(try encodeJSON(Adjustment.posterize(levels: 4)) == #"{"Posterize":{"levels":4}}"#)
         #expect(try jsonValue(Adjustment.identityLevels())["Levels"]?["per_channel"]?.arrayValue?.count == 3)

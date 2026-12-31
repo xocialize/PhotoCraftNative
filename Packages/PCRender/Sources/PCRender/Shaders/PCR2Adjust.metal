@@ -233,6 +233,13 @@ inline float3 pcr_lut3d(device const float* lut, int n, float3 c, bool tetra) {
     return mix(mix(c00, c10, fg), mix(c01, c11, fg), fb);
 }
 
+/// `VibranceResponse.onGrid`: the measured grid's last step is shorter than the others.
+inline float3 pcr_on_grid(float3 c, int n) {
+    float step = float(256 / (n - 1)), last = float(n - 2) * step;
+    float3 x = clamp(c, float3(0.0f), float3(1.0f)) * 255.0f;
+    return select(x / step, float(n - 2) + (x - last) / (255.0f - last), x > last) / float(n - 1);
+}
+
 /// Color Balance's folded curve for one channel (`AdjustMath.BalanceCurve`, photocraft #3423): t holds
 /// b, w, e, knee (1 or 0), u0, s0, p, d.
 inline float pcr_balance(device const float* t, float v0) {
@@ -373,6 +380,8 @@ inline float3 pcr_adjust_color(float3 c, int2 d, constant PCROp& op, device cons
             return pcr_hue_saturation(c, p0.x + dh, clamp(p0.y, -1.0f, 1.0f), float2(clamp(ds, -1.0f, 1.0f), dl), clamp(p0.z, -1.0f, 1.0f), p0.w > 0.5f);
         }
         case 12: {
+            if (p1.x > 0.5f) c = pcr_lut3d(lut, int(p1.x), pcr_on_grid(c, int(p1.x)), true);
+            if (p1.y < 0.5f) return c;
             float g = p0.z, hi = p0.w;
             float3 l = float3(pcr_t_decode(c.r, g), pcr_t_decode(c.g, g), pcr_t_decode(c.b, g));
             if (p0.x != 0.0f) l = pcr_vibrance_lin(l, p0.x);

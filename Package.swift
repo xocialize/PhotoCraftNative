@@ -137,7 +137,8 @@ let package = Package(
 
         // MARK: PCRender — the compositor: CPU reference and Metal on one DrawOp plan, plus the
         // canvas display path (photocraft-compose, -gpu).
-        .target(name: "PCRender", dependencies: ["PCFoundation", "PCDocument"], path: sources("PCRender", "PCRender"), resources: [.copy("Shaders")]),
+        .target(name: "PCRender", dependencies: ["PCFoundation", "PCDocument"], path: sources("PCRender", "PCRender"),
+                resources: [.copy("Shaders"), .copy("Tables")]),
         .executableTarget(
             name: "PCRenderBench",
             dependencies: ["PCRender", "PCFoundation", "PCDocument"],
