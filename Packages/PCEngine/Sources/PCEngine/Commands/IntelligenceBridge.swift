@@ -253,20 +253,35 @@ enum IntelligenceBridge: CommandModule {
         for st in strokes {
             let pts = st.map { StrokePoint($0[0], $0[1], Float($0[2])) }
             try RetouchCommands.checkCoords(pts, cmd)
-            box = box.union(reach(of: st, size: size, on: canvas))
+            box = box.union(reach(of: st, brush, on: canvas))
         }
         let pixels = UInt64(box.area)
         if pixels > Retouch.maxStrokePixels {
             throw EngineError.bad(cmd, "the stroke is too large to remove (\(pixels) px, at most \(Retouch.maxStrokePixels)): use shorter strokes")
         }
+        let holeMask = removeHole(strokes, brush, closeLoops: closeLoops, on: canvas)
+        let ai = s.intelligence
+        let src: PixelSource? = (p["sampleAllLayers"]?.boolValue ?? false) ? .composite : nil
+        let opts = RemoveOptions(newLayer: p["newLayer"]?.boolValue ?? false)
+        return try s.runAsyncJob("Remove Tool", lockDocument: true, work: { ctx in
+            try await ai.remove(doc, layer: id, hole: holeMask, source: src, options: opts, progress: progressHandler(ctx))
+        }, apply: { s, out, _ in
+            var r = try applyPixelEdit(s, out)
+            r = r.setting("damage", .rect(out.changedRect))
+            return r
+        })
+    }
+
+    /// What `strokes` of `brush` cover on `canvas`, as gray coverage.
+    static func removeHole(_ strokes: [[[Double]]], _ brush: BrushSettings, closeLoops: Bool, on canvas: PixelRect) -> Surface {
         var hole = Surface(format: .graya8)
         for st in strokes {
             let pts = st.map { StrokePoint($0[0], $0[1], Float($0[2])) }
             renderStroke(&hole, brush, pts, clip: canvas)
             // A loop whose ends meet (within the brush) is filled inside.
-            if closeLoops, st.count > 2, let a = st.first, let b = st.last, hypot(a[0] - b[0], a[1] - b[1]) <= Double(size) {
+            if closeLoops, st.count > 2, let a = st.first, let b = st.last, hypot(a[0] - b[0], a[1] - b[1]) <= Double(brush.size) {
                 let poly = VectorPath([Subpath.polygon(st.map { ($0[0], $0[1]) })])
-                let area = reach(of: st, size: size, on: canvas)
+                let area = reach(of: st, brush, on: canvas)
                 let cov = VectorRasterizer.fillCoverage(poly, rect: area)
                 if cov.contains(where: { $0 > 0 }) {
                     var px = hole.readRegion(area)
@@ -280,24 +295,16 @@ enum IntelligenceBridge: CommandModule {
         let hb = hole.contentBounds.intersect(canvas)
         if !hb.isEmpty {
             let px = hole.readRegion(hb)
-            mask.writeRegion(hb, stride(from: 0, to: px.count, by: 2).map { px[$0 + 1] })
+            // Anything in the hole is rebuilt, however faint, so the brush's faint rim (under 2 %) stays out of it, as in
+            // Spot Healing.
+            mask.writeRegion(hb, stride(from: 0, to: px.count, by: 2).map { px[$0 + 1] > 0.02 ? px[$0 + 1] : 0 })
         }
-        let ai = s.intelligence
-        let src: PixelSource? = (p["sampleAllLayers"]?.boolValue ?? false) ? .composite : nil
-        let opts = RemoveOptions(newLayer: p["newLayer"]?.boolValue ?? false)
-        let holeMask = mask
-        return try s.runAsyncJob("Remove Tool", lockDocument: true, work: { ctx in
-            try await ai.remove(doc, layer: id, hole: holeMask, source: src, options: opts, progress: progressHandler(ctx))
-        }, apply: { s, out, _ in
-            var r = try applyPixelEdit(s, out)
-            r = r.setting("damage", .rect(out.changedRect))
-            return r
-        })
+        return mask
     }
 
-    /// The part of `canvas` a stroke of `size` through `points` can reach.
-    static func reach(of points: [[Double]], size: Float, on canvas: PixelRect) -> PixelRect {
-        let r = Double(size) / 2 + 2
+    /// The part of `canvas` a stroke of `brush` through `points` can reach.
+    static func reach(of points: [[Double]], _ brush: BrushSettings, on canvas: PixelRect) -> PixelRect {
+        let r = Double(brush.tipReach) + 2
         let xs = points.map { $0[0] }, ys = points.map { $0[1] }
         guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return .empty }
         // `checkCoords` keeps points within a million pixels, so these fit an Int32.

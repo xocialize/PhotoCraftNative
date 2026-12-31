@@ -364,10 +364,17 @@ public struct Smudge: Sendable {
     /// Carried colour (premultiplied when `alpha` is set).
     var carry: [Float]?
 
-    public init(strength: Float, finger: [Float]?, maxBrushSize: Float) {
+    /// For a brush up to `maxBrushSize` across with a tip of `hardness` (the softest reaches furthest).
+    public init(strength: Float, finger: [Float]?, maxBrushSize: Float, hardness: Float = 0) {
         self.strength = clampR(strength, 0, 1)
         self.finger = finger
-        radius = asI32((maxBrushSize / 2).rounded(.up)) &+ 2
+        radius = Self.carryRadius(maxBrushSize: maxBrushSize, hardness: hardness)
+    }
+
+    /// How far from a dab's middle colour is carried and picked up: as far as the tip leaves any paint.
+    public static func carryRadius(maxBrushSize: Float, hardness: Float) -> Int32 {
+        let r = maxBrushSize / 2
+        return asI32((r.isFinite ? maxR(r, RoundTip(radius: r, hardness: hardness).reach) : r).rounded(.up)) &+ 2
     }
 
     /// Mix in premultiplied space using alpha channel `a` (the format's `alphaIndex`).
@@ -409,41 +416,48 @@ public struct Smudge: Sendable {
         // Lay down the carried colour.
         let ys = max(fp.rect.y0, wr.y0), ye = min(fp.rect.y1, wr.y1)
         let xs = max(fp.rect.x0, wr.x0), xe = min(fp.rect.x1, wr.x1)
-        if ys < ye && xs < xe {
-            for y in ys..<ye {
-                for x in xs..<xe {
-                    let k = fp.at(x, y) * strength
-                    let qx = x - cx + r, qy = y - cy + r
-                    if k <= 0 || qx < 0 || qy < 0 || qx >= Int32(side) || qy >= Int32(side) { continue }
-                    let q = (Int(qy) * side + Int(qx)) * n
-                    let cr = carry!
-                    work.withPixel(x, y) { px in
-                        if let a = alpha {
-                            // Back to straight for the mix (premultiplied lerp towards the carried colour).
-                            let ca = cr[q + a]
-                            var src = Array(cr[q..<q + n])
-                            if ca > 1e-6 { for c in 0..<n where c != a { src[c] /= ca } }
-                            src.withUnsafeBufferPointer { Retouch.mixPremultiplied(px, $0, a, k) }
-                        } else {
-                            for c in 0..<n { px[c] += (cr[q + c] - px[c]) * k }
+        let strength = self.strength
+        carry!.withUnsafeMutableBufferPointer { cr in
+            withUnsafeTemporaryAllocation(of: Float.self, capacity: n) { src in
+                if ys < ye && xs < xe {
+                    for y in ys..<ye {
+                        for x in xs..<xe {
+                            let k = fp.at(x, y) * strength
+                            let qx = x - cx + r, qy = y - cy + r
+                            if k <= 0 || qx < 0 || qy < 0 || qx >= Int32(side) || qy >= Int32(side) { continue }
+                            let q = (Int(qy) * side + Int(qx)) * n
+                            work.withPixel(x, y) { px in
+                                if let a = alpha {
+                                    // Back to straight for the mix (premultiplied lerp towards the carried colour).
+                                    let ca = cr[q + a]
+                                    for c in 0..<n { src[c] = ca > 1e-6 && c != a ? cr[q + c] / ca : cr[q + c] }
+                                    Retouch.mixPremultiplied(px, UnsafeBufferPointer(src), a, k)
+                                } else {
+                                    for c in 0..<n { px[c] += (cr[q + c] - px[c]) * k }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        // Pick up: the carried colour keeps `strength` of itself.
-        let keep = strength
-        for qy in 0..<side {
-            for qx in 0..<side {
-                let x = cx + Int32(qx) - r, y = cy + Int32(qy) - r
-                if !wr.contains(x: x, y: y) { continue }
-                let q = (qy * side + qx) * n
-                let base = work.index(x, y) * n
-                let pa: Float = alpha.map { work.data[base + $0] } ?? 1
-                for c in 0..<n {
-                    let pv = work.data[base + c]
-                    let v = (alpha != nil && alpha != c) ? pv * pa : pv
-                    carry![q + c] = carry![q + c] * keep + v * (1 - keep)
+            // Pick up: the carried colour keeps `strength` of itself.
+            let keep = strength
+            let x0 = max(cx - r, wr.x0), x1 = min(cx + r + 1, wr.x1), y0 = max(cy - r, wr.y0), y1 = min(cy + r + 1, wr.y1)
+            if x0 >= x1 || y0 >= y1 { return }
+            for y in y0..<y1 {
+                var q = (Int(y - cy + r) * side + Int(x0 - cx + r)) * n
+                var base = work.index(x0, y) * n
+                work.data.withUnsafeBufferPointer { data in
+                    for _ in x0..<x1 {
+                        let pa: Float = alpha.map { data[base + $0] } ?? 1
+                        for c in 0..<n {
+                            let pv = data[base + c]
+                            let v = (alpha != nil && alpha != c) ? pv * pa : pv
+                            cr[q + c] = cr[q + c] * keep + v * (1 - keep)
+                        }
+                        q += n
+                        base += n
+                    }
                 }
             }
         }

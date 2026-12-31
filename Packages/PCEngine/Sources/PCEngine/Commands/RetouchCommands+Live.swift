@@ -70,7 +70,7 @@ public struct LiveRetouchStroke {
             let sel = doc.selection
             let kind: Kind
             var sampleFailure: SampleFailure?
-            var reach = Double(stroke.brush.size) / 2
+            var reach = Double(stroke.brush.tipReach)
             let room: UInt64
             if cmd == "paint.cloneStamp" {
                 let which = try RetouchCommands.sampleLayers(p, cmd)

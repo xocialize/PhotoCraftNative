@@ -51,7 +51,8 @@ photocraft's round tip ended at the brush's size. Photoshop's doesn't: `RoundTip
 - **Shape.** Core and shoulder each have a part that grows with the size and a part in pixels, which photocraft's own
   measured table (cf804c4b27) leaves out: without it large hard tips are 13 to 28 % off.
 - **Reach.** At hardness 0 a tenth of the paint is left at the brush's radius, and some of it 1.7 radii out. Everything that
-  bounds a dab (`dabRect`, footprints, damage, the stroke limits) uses `reach`; the size keeps its meaning elsewhere.
+  bounds a dab (`dabRect`, footprints, damage, the stroke limits, the colour Smudge carries) uses `reach`; the size keeps
+  its meaning elsewhere. What Spot Healing and Remove rebuild leaves out the rim under 2 %.
 - **Between pixels.** Photoshop shifts the tip's bitmap to the dab's place, sharing each value between the pixels it
   falls on. The engine does the same where it shows (shoulder under 5 px), so a hard tip of 1 to 5 px is only solid when
   it sits on a pixel's middle.

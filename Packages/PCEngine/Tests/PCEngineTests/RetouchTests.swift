@@ -379,6 +379,25 @@ import Testing
         }
     }
 
+    /// A soft tip leaves paint past the brush's circle, and Smudge carries colour that far: no square cut around it.
+    @Test func softSmudgeFadesOutPastTheBrushsCircle() throws {
+        for live in [false, true] {
+            let s = try session(200, 120, 16, "rgb")
+            try paintLayer(s) { x, _ in x < 100 ? SIMD4(0, 0, 0, 1) : SIMD4(1, 1, 1, 1) }
+            let p: JSONValue = ["points": [[90, 60], [130, 60]], "size": 40, "hardness": 0, "spacing": 5, "strength": 100]
+            if live {
+                let stroke = try LiveRetouchStroke.begin(s, "paint.smudge", p)
+                try s.edit("live") { doc, _ in doc = stroke.doc }
+            } else { try s.execute("paint.smudge", p) }
+            // Down a column the stroke crossed: black in the middle, white past the tip, and no step between.
+            let column = (60..<115).map { rgba(s, 125, Int32($0)).x }
+            #expect(column[0] < 0.1 && column[54] > 0.999, "\(column[0]), \(column[54])")
+            #expect(column[24] < 0.95, "a fifth past the circle it still shows: \(column[24])")
+            let step = zip(column, column.dropFirst()).map { abs($0 - $1) }.max()!
+            #expect(step < 0.12, "live \(live): a step of \(step)")
+        }
+    }
+
     @Test func smudgeUsesTheBrushSettingsSpacing() throws {
         // #2140: the Brush Settings spacing drives Smudge dabs when the stroke has no `spacing`.
         func run(_ spacing: Float, _ p: JSONValue) throws -> [Float] {

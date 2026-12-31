@@ -108,9 +108,12 @@ import Testing
     /// Remove bounds the part of the strokes on the canvas; what lies off it isn't drawn.
     @Test(.timeLimit(.minutes(2))) func removeBoundsItsStrokes() throws {
         let canvas = PixelRect(x: 0, y: 0, width: 100, height: 80)
-        #expect(IntelligenceBridge.reach(of: [[10, 10], [20, 30]], size: 10, on: canvas) == PixelRect(x0: 3, y0: 3, x1: 27, y1: 37))
-        #expect(IntelligenceBridge.reach(of: [[-9e5, -9e5], [9e5, 9e5]], size: 5000, on: canvas) == canvas)
-        #expect(IntelligenceBridge.reach(of: [[500, 500]], size: 10, on: canvas).isEmpty)
+        var brush = PCPaint.BrushSettings()
+        (brush.size, brush.hardness) = (10, 1)
+        #expect(IntelligenceBridge.reach(of: [[10, 10], [20, 30]], brush, on: canvas) == PixelRect(x0: 1, y0: 1, x1: 29, y1: 39))
+        #expect(IntelligenceBridge.reach(of: [[500, 500]], brush, on: canvas).isEmpty)
+        brush.size = 5000
+        #expect(IntelligenceBridge.reach(of: [[-9e5, -9e5], [9e5, 9e5]], brush, on: canvas) == canvas)
 
         let s = try session()
         #expect(message { try s.execute("paint.remove", ["points": [[1e300, 0]], "size": 20]) }.contains("point coordinates must be finite and within"))
@@ -118,6 +121,23 @@ import Testing
         try s.execute("file.new", ["width": 9000, "height": 9000, "background": "transparent"])
         let why = message { try s.execute("paint.remove", ["strokes": [[[5, 5], [30, 5]], [[8990, 8990]]], "size": 20]) }
         #expect(why.contains("the stroke is too large to remove ("), "\(why)")
+    }
+
+    /// Remove rebuilds what its brush paints, but not the faint rim of the tip: a pixel or so past a hard brush's circle.
+    @Test func removesHoleIsWhatTheBrushPaints() {
+        let canvas = PixelRect(x: 0, y: 0, width: 200, height: 160)
+        var brush = PCPaint.BrushSettings()
+        (brush.size, brush.hardness, brush.spacing, brush.pressureSize, brush.color) = (40, 1, 0.1, false, SIMD4(1, 1, 1, 1))
+        func hole(_ strokes: [[[Double]]]) -> PixelRect { IntelligenceBridge.removeHole(strokes, brush, closeLoops: true, on: canvas).contentBounds }
+        let hard = hole([[[60.5, 80.5, 1], [140.5, 80.5, 1]]])
+        #expect((41...45).contains(hard.height) && (120...125).contains(hard.width), "\(hard)")
+        brush.hardness = 0
+        let soft = hole([[[60.5, 80.5, 1], [140.5, 80.5, 1]]])
+        #expect((60...70).contains(soft.height), "\(soft)")
+        brush.size = 10
+        brush.hardness = 1
+        let ring = IntelligenceBridge.removeHole([[[60, 40, 1], [140, 40, 1], [140, 120, 1], [60, 120, 1], [60, 42, 1]]], brush, closeLoops: true, on: canvas)
+        #expect(ring.rgba(x: 100, y: 80).x == 1, "a closed loop is filled")
     }
 
     /// An outline whose edges cross too many rows is refused before it is rasterized (photocraft #27518).

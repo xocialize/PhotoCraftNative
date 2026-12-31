@@ -516,7 +516,7 @@ enum RetouchCommands: CommandModule {
         case sponge(saturate: Bool, vibrance: Bool)
         /// `radius` is the command's own, or nil for Photoshop's kernels; `size` is the brush's.
         case focus(sharpen: Bool, strength: Float, protect: Bool, radius: Float?, size: Float)
-        case smudge(strength: Float, finger: SIMD4<Float>?, maxSize: Float)
+        case smudge(strength: Float, finger: SIMD4<Float>?, maxSize: Float, hardness: Float)
 
         /// The tool for `cmd` and its history label.
         static func parse(_ s: Session, _ cmd: String, _ p: JSONValue, _ stroke: Stroke) throws -> (DabTool, String) {
@@ -541,7 +541,8 @@ enum RetouchCommands: CommandModule {
                 return (tool, sharpen ? "Sharpen Tool" : "Blur Tool")
             case "paint.smudge":
                 let finger = flag(p, "fingerPainting", false) ? s.tools.foreground : nil
-                return (.smudge(strength: clampR(num(p, "strength", 50), 1, 100) / 100, finger: finger, maxSize: stroke.brush.size), "Smudge Tool")
+                return (.smudge(strength: clampR(num(p, "strength", 50), 1, 100) / 100, finger: finger, maxSize: stroke.brush.size,
+                                hardness: stroke.brush.hardness), "Smudge Tool")
             default:
                 throw bad(cmd, "not a sequential-dab tool")
             }
@@ -562,7 +563,7 @@ enum RetouchCommands: CommandModule {
             switch self {
             case let .focus(sharpen, _, protect, radius, size):
                 max(Int32((Self.sigma(sharpen: sharpen, radius, size) * 3).rounded(.up)), Int32(Self.kernel(sharpen: sharpen, protect: protect, size).reach)) + 1
-            case .smudge(_, _, let maxSize): Int32((maxSize / 2).rounded(.up)) + 2
+            case .smudge(_, _, let maxSize, let hardness): Smudge.carryRadius(maxBrushSize: maxSize, hardness: hardness)
             default: 0
             }
         }
@@ -588,9 +589,10 @@ enum RetouchCommands: CommandModule {
 
         /// Smudge's state at the start of a stroke in `fmt` (nil for the other tools).
         func smudgeState(_ fmt: PixelFormat) -> Smudge? {
-            guard case let .smudge(strength, finger, maxSize) = self else { return nil }
+            guard case let .smudge(strength, finger, maxSize, hardness) = self else { return nil }
             // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
-            return Smudge(strength: strength, finger: finger.map { fromRGBA(fmt, $0) }, maxBrushSize: maxSize).withAlpha(alphaIndex(fmt))
+            return Smudge(strength: strength, finger: finger.map { fromRGBA(fmt, $0) }, maxBrushSize: maxSize, hardness: hardness)
+                .withAlpha(alphaIndex(fmt))
         }
 
         var samplesAllLayers: Bool {
