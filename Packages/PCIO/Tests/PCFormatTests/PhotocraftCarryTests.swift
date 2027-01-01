@@ -127,6 +127,17 @@ func carryDoc() -> Document {
         remove(dir)
     }
 
+    /// A Color Lookup keeps the interpolation it was saved with, also where new layers now use the other (AB-T-0833):
+    /// older files hold trilinear tables of any size.
+    @Test(arguments: [UInt32(2), 3, 17], [true, false]) func aColorLookupKeepsItsInterpolation(_ size: UInt32, _ tetrahedral: Bool) throws {
+        let table = [Float](repeating: 0.25, count: Int(size * size * size) * 3)
+        var d = richDoc(.rgb, .u8)
+        d.layers.append(Layer(name: "Look", content: .adjustment(.colorLookup(.init(name: "L", lut: table, size: size, tetrahedral: tetrahedral)))))
+        #expect(try JSONSerialization.data(withJSONObject: Self.content(Self.saved(d), "Look")).contains("\"tetrahedral\":\(tetrahedral)".utf8))
+        guard case .adjustment(.colorLookup(let c))? = try load(try save(d)).layers.last?.content else { Issue.record("no lookup"); return }
+        #expect(c.tetrahedral == tetrahedral && c.size == size && c.lut == table)
+    }
+
     @Test func theyAreWrittenUnderPhotocraftsNames() throws {
         let v = try Self.saved(carryDoc())
         #expect(v["ruler_origin"] as? [Double] == [12.5, -3])
