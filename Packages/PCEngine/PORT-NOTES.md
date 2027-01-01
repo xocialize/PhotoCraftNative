@@ -487,6 +487,12 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
 * **Retouching strokes vary** (photocraft #23964, #23527). A `retouch.*` stroke's jitter is seeded from its first point, or
   from `"seed"`, so a script that needs one result passes the seed. A point's seventh value is its time in ms, which paces
   Smudge with Spacing off.
+* **Smoothing in the paint commands** (photocraft #2138, #29314, #28496). `"smoothing": false` turns it off for a stroke; a
+  number turns it on, and at 0 a stroke's corners are still rounded, so a script that wants straight lines between its
+  points sends `false`. Clone Stamp, the healing brushes, Color Replacement, the Background Eraser and the Eraser's Block
+  have none. Stroke Path follows its path whatever the brush's Smoothing, with every tool: it used to
+  change the strokes of the fourteen tools that paint through their own command. A point's ninth value (`pressurePresent`, 0 or 1) tells a mouse from a pen; without it
+  a point that has a pressure is a pen's. Tests: `SmoothingCommandTests`.
 * **`path.deleteAnchor` fits the join** (photocraft #33144): the neighbours' facing handles are fitted to the two segments
   the new one replaces. Setting a path without the anchor (`path.set`) doesn't.
 * **Deep nesting.** Debug builds recurse through `Equatable` on 100 nested groups (photocraft's cap);

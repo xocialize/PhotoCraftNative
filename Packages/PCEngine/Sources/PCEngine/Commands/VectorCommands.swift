@@ -1278,6 +1278,9 @@ enum VectorCommands: CommandModule {
     static func strokeWithCommand(_ s: Session, _ p: JSONValue, _ cmd: String, _ lines: [Polyline], _ simulate: Bool) throws -> JSONValue {
         var params = p.members
         for k in ["name", "tool", "simulatePressure", "coalesce"] { params[k] = nil }
+        // The path is the exact geometry, as in `pathStroke`: with the tool's Smoothing on, the stroke would leave
+        // the path (photocraft #29314).
+        params["smoothing"] = false
         let journal = s.journal.count
         let r: Result<PixelRect?, any Error>
         do {
@@ -1342,7 +1345,7 @@ enum VectorCommands: CommandModule {
         brush.color = color(p["color"]).map { SIMD4($0.rgb, $0.alpha) } ?? fg
         brush.erase = tool == "eraser"
         // The path is the exact geometry: stroke smoothing would cut its corners.
-        brush.smoothing.amount = 0
+        brush.smoothing.enabled = false
         switch tool {
         case "pencil": brush.hardness = 1
         case "brush", "eraser": break

@@ -60,7 +60,7 @@ public struct PointerEvent: Sendable, Hashable {
         let dt = timeUs >= originUs ? Double(timeUs - originUs) : -Double(originUs - timeUs)
         let mouse = kind == .mouse
         return StrokePoint(x: position.x, y: position.y, pressure: mouse ? 1 : pressure, tiltX: mouse ? 0 : tilt.x, tiltY: mouse ? 0 : tilt.y,
-                           rotation: mouse ? 0 : twist, wheel: wheel, time: dt / 1000)
+                           rotation: mouse ? 0 : twist, wheel: wheel, time: dt / 1000, pressurePresent: !mouse)
     }
 }
 

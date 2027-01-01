@@ -8,12 +8,13 @@ import PCFoundation
 @testable import PCPaint
 
 @Suite struct UpstreamSmoothingTests {
-    @Test func pullFollowsTheMeasuredTimeConstant() {
+    @Test func thePullGrowsWithLessSmoothingAndStaysAFraction() {
         #expect(smoothingPull(0) == 1 && smoothingPull(.nan) == 1, "no smoothing")
-        // tau 43 ms at 10 %, 173 ms at 50 %, 314 ms at 100 %
-        #expect(abs(smoothingPull(0.1) - (1 - exp(-16.0 / 43.0))) < 0.01)
-        #expect(abs(smoothingPull(0.5) - (1 - exp(-16.0 / 173.0))) < 0.005)
-        #expect(abs(smoothingPull(1) - (1 - exp(-16.0 / 314.0))) < 1e-9)
+        let pulls = [0.01, 0.1, 0.25, 0.5, 0.75, 1].map { smoothingPull($0) }
+        // From about 55 % on the pull stays at its measured floor (75 % and 100 % lag alike, photocraft #17732).
+        #expect(zip(pulls, pulls.dropFirst()).prefix(3).allSatisfy { $0 > $1 } && pulls[4] == pulls[5], "\(pulls)")
+        #expect(pulls.allSatisfy { $0 > 0 && $0 < 1 })
+        #expect(abs(smoothingPull(0.1) - 0.31) < 1e-9 && abs(smoothingPull(0.5) - 0.066) < 1e-9)
     }
 
     /// The reference's lag: a 200 px drag in 40 moves 10 ms apart ends 19 px short at 10 % and 78 px short at 50 %.
@@ -24,17 +25,18 @@ import PCFoundation
             for i in 0...40 { s.push(StrokePoint(Double(i) * 5, 0, 1).with(time: Double(i) * 10), &out) }
             return 200 - out.last!.x
         }
-        #expect(abs(shortfall(0.1) - 19) < 3, "\(shortfall(0.1))")
-        #expect(abs(shortfall(0.5) - 78) < 6, "\(shortfall(0.5))")
+        // Within a quarter, as photocraft's own test of these measurements has it.
+        #expect(abs(shortfall(0.1) - 19) <= 19 * 0.25, "\(shortfall(0.1))")
+        #expect(abs(shortfall(0.5) - 78) <= 78 * 0.25, "\(shortfall(0.5))")
     }
 
     @Test func aTimedStrokeStaysPutOnAZeroTimeReport() {
         var s = Smoother(Smoothing(amount: 0.5, catchUp: true, catchUpOnEnd: false), zoom: 1)
         var out: [StrokePoint] = []
-        s.push(StrokePoint(0, 0, 1).with(time: 0), &out)
-        s.push(StrokePoint(50, 0, 1).with(time: 10), &out)
+        s.push(.withoutPressure(0, 0), &out)
+        s.push(.withoutPressure(50, 0, time: 20), &out)
         let at = out.last!.x
-        s.push(StrokePoint(60, 0, 1).with(time: 10), &out) // same millisecond
+        s.push(.withoutPressure(60, 0, time: 20), &out) // same millisecond
         #expect(out.last!.x == at, "no time passed: the brush stays")
     }
 
@@ -170,7 +172,8 @@ import PCFoundation
         }
     }
 
-    /// A live stroke redrawn part by part shows the pixels it shows redrawn whole, Smoothing's tail included.
+    /// A live stroke redrawn part by part shows the pixels it shows redrawn whole, Smoothing's tail included: those the
+    /// command would commit now. (The tail's box once hid the stroke in tiles the tail itself didn't reach.)
     @Test func aLiveStrokeRedrawnInPartsIsTheSame() {
         var layer = Surface(format: .rgba8)
         for i in 0..<40 { layer.fill(PixelRect(x: i * 10, y: i * 7, width: 60, height: 40), with: [Float(i) / 40, 0.5, 1 - Float(i) / 40, 1]) }
@@ -180,12 +183,17 @@ import PCFoundation
         var whole = LiveRetouch(brush: brush, layer: layer, paint: .clone(source: layer, map: map))
         var parts = whole
         parts.maxPixels = 1
+        var all: [StrokePoint] = []
         for batch in [[(20.0, 20.0), (300.0, 260.0)], [(60.0, 290.0)], [(350.0, 30.0), (200.0, 200.0)]] {
             let pts = batch.map { StrokePoint(x: $0.0, y: $0.1) }
+            all += pts
             _ = whole.push(pts)
             _ = parts.push(pts)
             let r = PixelRect(x: -40, y: -40, width: 480, height: 400)
             #expect(whole.surface.readRegion(r) == parts.surface.readRegion(r))
+            var committed = layer
+            Retouch.cloneStamp(&committed, Stroke(brush: brush, points: all), source: layer, map: map)
+            #expect(whole.surface.readRegion(r) == committed.readRegion(r), "after \(all.count) points")
         }
         #expect(whole.surface != layer)
     }

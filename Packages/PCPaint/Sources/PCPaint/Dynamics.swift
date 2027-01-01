@@ -10,27 +10,56 @@ import Foundation
 /// Maximum pulled-string length at 100 % smoothing, in screen pixels: 150 px at 50 %, as measured in the reference
 /// application (photocraft #11888).
 public let maxStringPx: Double = 300
-/// Stroke time over which exponential smoothing moves its fraction of the way to the pointer.
-public let smoothingStepMs: Double = 16
-/// Exponential smoothing's time constant at 100 % smoothing, in ms, and the power of the amount it scales by:
-/// `tau = smoothingTauMs · amount^smoothingTauExp`. Fitted to the reference application's lag (photocraft #11888):
-/// a 200 px drag in 40 moves 10 ms apart ends 19 px short at 10 % (tau 43 ms) and 78 px short at 50 % (tau 173 ms).
-public let smoothingTauMs: Double = 314
-public let smoothingTauExp: Double = 0.864
+/// How far exponential smoothing moves the brush towards the pointer per pointer sample, by Smoothing amount, as
+/// photocraft measured it in the reference application (5933b25db5) with pen samples 8, 16 and 32 ms apart: the same pull
+/// at each, so it counts samples, not time. Between the measured amounts the pull is interpolated on a log scale; from
+/// about 55 % on it stays at its floor.
+private let smoothingPulls: [(amount: Double, pull: Double)] = [(0.01, 0.47), (0.03, 0.43), (0.05, 0.40), (0.10, 0.31), (0.25, 0.158),
+                                                                (0.50, 0.066), (0.75, 0.05), (1.0, 0.05)]
+/// While the pointer brings no new position, Stroke Catch-Up takes one more step towards it every this many
+/// milliseconds (measured: 6 steps in a 320 ms hold, 13 in 600 ms).
+public let catchUpStepMs: Double = 50
+/// A mouse reports faster than the reference application reads it, and it reads the newest position about once a frame: a
+/// mouse sample this soon (ms) after the last step only moves the target. Pen samples each take their step. With moves
+/// 8 ms apart this reproduces the lags and the wobble damping measured with a mouse (photocraft #17732).
+public let mouseSampleMs: Double = 16
+/// Most catch-up steps one report takes (a pointer held for minutes has caught up long before).
+private let maxCatchUpSteps: Double = 400
 
-/// The fraction of the way to the pointer exponential smoothing moves in one `smoothingStepMs` at `amount`, clamped
-/// to 0...1. At 0 (or NaN) it is 1: no smoothing.
+/// The fraction of the way to the pointer exponential smoothing moves per pointer sample at `amount` (see
+/// `smoothingPulls`). At 0 (or NaN) it is 1: no smoothing.
 public func smoothingPull(_ amount: Double) -> Double {
-    let a = amount.isNaN ? 0 : min(max(amount, 0), 1)
-    let tau = smoothingTauMs * pow(a, smoothingTauExp)
-    return tau > 0 ? 1 - exp(-smoothingStepMs / tau) : 1
+    if amount.isNaN || amount <= 0 { return 1 }
+    let a = min(amount, 1)
+    let first = smoothingPulls[0]
+    if a <= first.amount { return first.pull }
+    for (lo, hi) in zip(smoothingPulls, smoothingPulls.dropFirst()) where a <= hi.amount {
+        return exp(log(lo.pull) + (log(hi.pull) - log(lo.pull)) * (a - lo.amount) / (hi.amount - lo.amount))
+    }
+    return smoothingPulls[smoothingPulls.count - 1].pull
+}
+
+/// From barrel rotation `a` to `b` the shorter way round, in degrees (-180...180).
+func turnBetween(_ a: Float, _ b: Float) -> Float { remEuclid(b - a + 540, 360) - 180 }
+
+/// The smoothed brush moved `f` of the way from `brush` towards the pointer `p`. Its pose (pressure, tilt, rotation,
+/// wheel) moves with it, so the lagging brush paints with the pose the pen had along the way, not the pointer's newest
+/// one: a fast stroke's lift would thin the brush while it still trails far behind (photocraft #5713). Time is the
+/// pointer's.
+func pulled(_ brush: StrokePoint, to p: StrokePoint, _ f: Double) -> StrokePoint {
+    let ff = Float(f)
+    return StrokePoint(x: brush.x + (p.x - brush.x) * f, y: brush.y + (p.y - brush.y) * f,
+                       pressure: brush.pressure + (p.pressure - brush.pressure) * ff,
+                       tiltX: brush.tiltX + (p.tiltX - brush.tiltX) * ff, tiltY: brush.tiltY + (p.tiltY - brush.tiltY) * ff,
+                       rotation: remEuclid(brush.rotation + turnBetween(brush.rotation, p.rotation) * ff, 360),
+                       wheel: brush.wheel + (p.wheel - brush.wheel) * ff, time: p.time,
+                       pressurePresent: brush.pressurePresent || p.pressurePresent)
 }
 
 /// Does the brush's pose (pressure, tilt, rotation, wheel) differ from `p`'s by more than `eps`? A pen that only
 /// changes pressure or tilt in place leaves the brush behind too (photocraft #7747).
 func poseDiffers(_ brush: StrokePoint, _ p: StrokePoint, _ eps: Float) -> Bool {
-    let r = p.rotation - brush.rotation + 540
-    let dr = r - 360 * (r / 360).rounded(.down) - 180
+    let dr = turnBetween(brush.rotation, p.rotation)
     return abs(p.pressure - brush.pressure) > eps || abs(p.tiltX - brush.tiltX) > eps || abs(p.tiltY - brush.tiltY) > eps
         || abs(dr) > eps || abs(p.wheel - brush.wheel) > eps
 }
@@ -56,12 +85,12 @@ let maxAirbrushDabsPerSegment = 512
                        pressure: a.pressure + (b.pressure - a.pressure) * ff,
                        tiltX: a.tiltX + (b.tiltX - a.tiltX) * ff, tiltY: a.tiltY + (b.tiltY - a.tiltY) * ff,
                        rotation: a.rotation + (b.rotation - a.rotation) * ff, wheel: a.wheel + (b.wheel - a.wheel) * ff,
-                       time: a.time + (b.time - a.time) * f)
+                       time: a.time + (b.time - a.time) * f, pressurePresent: a.pressurePresent || b.pressurePresent)
 }
 
 // MARK: - Smoothing
 
-/// Incremental stroke smoothing: exponential (with optional time-based catch-up) or pulled string.
+/// Incremental stroke smoothing: exponential (with optional Stroke Catch-Up) or pulled string.
 public struct Smoother: Sendable {
     var cfg: Smoothing
     var zoom: Double
@@ -70,6 +99,16 @@ public struct Smoother: Sendable {
     /// Has time passed between two input points? Then the stroke is timed, and a later point with no time since the
     /// last one moves the brush no further (not by the untimed pull; photocraft #12246).
     var timed = false
+    /// Timed input: the pointer sample the brush steps towards. A sample's step goes towards the one before it, so the
+    /// newest sample's step waits for the next report (measured: a released stroke ends one step short of where the last
+    /// sample would have taken it).
+    private var target: StrokePoint?
+    /// Timed input: when the pointer last moved, and how many Stroke Catch-Up steps (`catchUpStepMs`) the brush has taken
+    /// since.
+    private var movedAt: Double = 0
+    private var catchUpSteps: Double = 0
+    /// Timed input: when the brush last took a sample's step (see `mouseSampleMs`).
+    private var steppedAt: Double = 0
 
     /// `zoom` is the view zoom (only used with `adjustForZoom`).
     public init(_ cfg: Smoothing, zoom: Float) {
@@ -77,15 +116,30 @@ public struct Smoother: Sendable {
         self.zoom = Double(maxR(zoom, 0.01))
     }
 
-    var active: Bool { cfg.amount > 0 }
+    var active: Bool { cfg.enabled && cfg.amount > 0 }
 
-    /// Feed one input point; appends the brush positions to paint through.
+    /// Where smoothing has the brush now, once the stroke has begun (nil with smoothing off).
+    var brushPosition: StrokePoint? { pos }
+
+    /// The newest sample is where the brush heads next, and it moved just now.
+    private mutating func aim(at p: StrokePoint, stepped: Bool) {
+        target = p
+        movedAt = p.time
+        catchUpSteps = 0
+        if stepped { steppedAt = p.time }
+    }
+
+    /// Feed one input point; appends the brush positions to paint through. A point without pen pressure
+    /// (`StrokePoint.pressurePresent`) is a mouse sample.
     public mutating func push(_ p: StrokePoint, _ out: inout [StrokePoint]) {
+        // A point without a position is dropped: kept, it would make every later smoothed position NaN.
+        guard p.x.isFinite, p.y.isFinite else { return }
         let prevInput = lastInput
         lastInput = p
         if !active { out.append(p); return }
         guard let pos else {
             self.pos = p
+            aim(at: p, stepped: true)
             out.append(p)
             return
         }
@@ -96,43 +150,68 @@ public struct Smoother: Sendable {
             let dx = p.x - pos.x, dy = p.y - pos.y
             let d = (dx * dx + dy * dy).squareRoot()
             if d > len {
+                // With the pointer's own pose, unlike photocraft (#5713): how the reference application's string carries a
+                // pen's pressure wasn't measured, and on a long string it would take hundreds of pixels to arrive.
                 let k = (d - len) / d
-                var np = p
-                np.x = pos.x + dx * k
-                np.y = pos.y + dy * k
+                let np = p.with(x: pos.x + dx * k, y: pos.y + dy * k)
                 self.pos = np
                 out.append(np)
             }
             return
         }
-        // Exponential: every SMOOTHING_STEP_MS of stroke time moves `a` of the way towards the
-        // pointer, so the feel doesn't depend on how often the device reports.
-        let a = smoothingPull(amount)
+        // Exponential, as measured in the reference application: each pointer sample moves the brush `smoothingPull` of
+        // the way towards the sample before it, whatever the time between them, so a fast stroke lags by samples, not by
+        // time. With Stroke Catch-Up, every `catchUpStepMs` without a new position takes one more step.
         let dt = prevInput.map { p.time - $0.time } ?? 0
         let still = prevInput.map { $0.x == p.x && $0.y == p.y } ?? false
+        // Without Stroke Catch-Up the brush stops while the pointer pauses (Photoshop).
         if still && !cfg.catchUp { return }
         let hasTime = dt > 0 && dt.isFinite
         timed = timed || hasTime
-        // No time passed in a timed stroke (two reports in one millisecond): the brush stays where it is.
-        if timed && !hasTime { return }
-        let iters: Int, step: Double
-        if hasTime {
-            let steps = dt / smoothingStepMs
-            let it = clampR(steps.rounded(.up), 1, 64)
-            iters = Int(it)
-            step = 1 - pow(1 - a, minR(steps, 64) / it)
-        } else {
-            // A stroke without timestamps was never measured: one step per point with the pull it always had.
-            iters = 1
-            step = 1 - minR(amount, 0.95)
-        }
-        var cur = pos
-        for _ in 0..<iters {
-            var n = p
-            n.x = cur.x + (p.x - cur.x) * step
-            n.y = cur.y + (p.y - cur.y) * step
-            cur = n
+        if !timed {
+            // Input without timestamps was never measured: one step per point with the pull it always had. The newest
+            // sample is the target, so the first timed step heads on from it.
+            let cur = pulled(pos, to: p, 1 - minR(amount, 0.95))
+            self.pos = cur
             out.append(cur)
+            aim(at: p, stepped: true)
+            return
+        }
+        // Every pen sample is a sample of its own: a canvas may stamp the samples of one frame with the frame's time. A
+        // mouse move is a new sample once time has passed since the last move; the canvas repeats a held position every
+        // frame while the brush catches up, and the next move can carry that repeat's time.
+        let sinceMove = p.time - movedAt
+        let isNew = still ? hasTime : p.pressurePresent || (sinceMove > 0 && sinceMove.isFinite)
+        if !isNew {
+            // No time passed: the same report as the last one, so its position is the newest sample without a step.
+            if !still { target = p }
+            return
+        }
+        let a = smoothingPull(amount)
+        let towards = target ?? p
+        // Stroke Catch-Up's steps for the time since the pointer last moved, towards where it was. At most
+        // `maxCatchUpSteps` per report; the rest of a long gap is skipped, not owed, so a pointer held for minutes keeps
+        // stepping (and an airbrush keeps building up).
+        let since = sinceMove / catchUpStepMs
+        let due = cfg.catchUp && since.isFinite ? maxR(since.rounded(.down), 0) : 0
+        var cur = pos
+        for _ in 0..<Int(minR(maxR(due - catchUpSteps, 0), maxCatchUpSteps)) {
+            // A step taken while the pointer is held happens now: it carries this report's time, not the older sample's.
+            cur = pulled(cur, to: towards, a)
+            cur.time = p.time
+            out.append(cur)
+        }
+        catchUpSteps = maxR(catchUpSteps, due)
+        if still {
+            // The pose may still change in place (photocraft #7747): the next step takes it along.
+            target = p
+        } else {
+            let steps = p.pressurePresent || p.time - steppedAt >= mouseSampleMs
+            if steps {
+                cur = pulled(cur, to: towards, a)
+                out.append(cur)
+            }
+            aim(at: p, stepped: steps)
         }
         self.pos = cur
     }
@@ -191,6 +270,9 @@ public struct PathWalker: Sendable {
     var nextAt: Double = 0
     /// First point, emitted lazily once the initial direction is known.
     var pendingFirst: StrokePoint?
+    /// Hold the first step until the path moves, so it has a direction. With Smoothing on, the press point can arrive
+    /// twice before the path sets off (photocraft #35266).
+    var aimFirst = false
     var initialDir: Float?
     var dir: Float = 0
     var step: UInt64 = 0
@@ -267,7 +349,7 @@ public struct PathWalker: Sendable {
             dir = Float(atan2(-dy, dx))
             if initialDir == nil { initialDir = dir }
         }
-        if let f = pendingFirst {
+        if let f = pendingFirst, !aimFirst || initialDir != nil {
             pendingFirst = nil
             emit(f, out)
         }
@@ -631,6 +713,10 @@ public func applyPose(_ b: BrushSettings, _ p0: StrokePoint) -> StrokePoint {
 /// Incremental dab generation for a whole brush (primary and optional dual dabs).
 public struct DabGenerator: Sendable {
     var smoother: Smoother
+    /// Rounds the corners of the smoothed path while Smoothing is on (see `CornerCurve`).
+    var curve: CornerCurve?
+    /// Where the last input point was, so a held pointer (the same point again) is known.
+    var lastInput: SIMD2<Double>?
     var walker: PathWalker
     var dualWalker: PathWalker?
     public private(set) var builder: DabBuilder
@@ -646,7 +732,15 @@ public struct DabGenerator: Sendable {
         if brush.aliased && brush.size * maxR(brush.spacing, 0.01) <= 1 {
             walker = walker.pixelGrid(Double(gridCenter(0, 0, brush.size).0))
         }
+        // Build-up lays dabs in time from the press on, before there is a direction, as in the reference.
+        let angle = brush.shapeDynamics.angle.control
+        walker.aimFirst = brush.shapeDynamics.enabled && (angle == .direction || angle == .initialDirection) && brush.smoothing.enabled
+            && interval == nil
         smoother = Smoother(brush.smoothing, zoom: zoom)
+        // Not in Pulled String Mode, whose rounding wasn't measured: its strokes stay as they were.
+        if brush.smoothing.enabled && !(smoother.active && brush.smoothing.pulledString) {
+            curve = CornerCurve(maxGapMs: interval.map { $0 * Double(maxAirbrushDabsPerSegment) }, straightAtFlips: smoother.active)
+        }
         self.walker = walker
         dualWalker = dualOn ? PathWalker(buildUpIntervalMs: nil) : nil
         builder = DabBuilder(brush)
@@ -676,18 +770,61 @@ public struct DabGenerator: Sendable {
         }
     }
 
+    /// Feed one input point through the smoother and then the corner curve.
+    private mutating func smooth(_ p: StrokePoint, _ sm: inout [StrokePoint]) {
+        guard curve != nil else {
+            smoother.push(p, &sm)
+            return
+        }
+        var positions: [StrokePoint] = []
+        smoother.push(p, &positions)
+        for q in positions { curve!.push(q, &sm) }
+        // A held pointer draws the arc that waits for the next point, also when the smoother has no step to add.
+        guard p.x.isFinite, p.y.isFinite else { return }
+        let at = SIMD2(p.x, p.y)
+        if lastInput == at { curve!.finish(&sm) }
+        lastInput = at
+    }
+
+    /// Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack string) gives the walker
+    /// nothing, so Build-up would see no time pass. The brush stays where it is, and the time still elapses there.
+    private mutating func rest(at p: StrokePoint, held: Bool, emitted: Bool, _ sm: inout [StrokePoint]) {
+        guard walker.interval != nil, p.time.isFinite, p.x.isFinite, p.y.isFinite, var brush = smoother.brushPosition else { return }
+        brush.time = p.time
+        guard curve != nil else {
+            if !emitted { sm.append(brush) }
+            return
+        }
+        // A waiting arc carries the time once the next point draws it: a rest here would cut it to a chord. A held
+        // pointer's arc is drawn already, with the older sample's time, so the rest still has to follow it.
+        if curve!.pending || (emitted && !(held && (sm.last.map { $0.time < p.time } ?? false))) { return }
+        curve!.push(brush, &sm)
+        curve!.finish(&sm)
+    }
+
     /// Feed input points; appends the new primary and dual dabs.
     public mutating func push(_ pts: [StrokePoint], _ dabs: inout [Dab], _ dual: inout [Dab]) {
         var sm: [StrokePoint] = []
         sm.reserveCapacity(pts.count)
-        for p in pts { smoother.push(p, &sm) }
+        for p in pts {
+            let before = sm.count, held = lastInput == SIMD2(p.x, p.y)
+            smooth(p, &sm)
+            rest(at: p, held: held, emitted: sm.count > before, &sm)
+        }
         walk(sm, &dabs, &dual)
     }
 
     /// End of stroke.
     public mutating func finish(_ dabs: inout [Dab], _ dual: inout [Dab]) {
         var sm: [StrokePoint] = []
-        smoother.finish(&sm)
+        if curve != nil {
+            var positions: [StrokePoint] = []
+            smoother.finish(&positions)
+            for q in positions { curve!.push(q, &sm) }
+            curve!.finish(&sm)
+        } else {
+            smoother.finish(&sm)
+        }
         walk(sm, &dabs, &dual)
         var steps: [StepInput] = []
         walker.finish { steps.append($0) }

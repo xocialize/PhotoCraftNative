@@ -358,7 +358,8 @@ extension PresetImportCommands {
                     if let v = Abr.pct(to, "flow") { b.flow = Abr.clamp(v, 0, 1) }
                     b.pressureSize = Abr.boolean(to, "usePressureOverridesSize") ?? false
                     b.pressureOpacity = Abr.boolean(to, "usePressureOverridesOpacity") ?? false
-                    if Abr.boolean(to, "smoothing") ?? true, let v = Abr.pct(to, "smoothingValue") { b.smoothing.amount = Abr.clamp(v, 0, 1) }
+                    b.smoothing.enabled = Abr.boolean(to, "smoothing") ?? true
+                    if let v = Abr.pct(to, "smoothingValue") { b.smoothing.amount = Abr.clamp(v, 0, 1) }
                     if let v = Abr.boolean(to, "smoothingRadiusMode") { b.smoothing.pulledString = v }
                     if let v = Abr.boolean(to, "smoothingCatchup") { b.smoothing.catchUp = v }
                     if let v = Abr.boolean(to, "smoothingCatchupAtEnd") { b.smoothing.catchUpOnEnd = v }

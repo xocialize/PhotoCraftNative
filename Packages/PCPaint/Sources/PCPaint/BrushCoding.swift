@@ -282,17 +282,18 @@ extension Pose: Codable {
 }
 
 extension Smoothing: Codable {
-    enum CodingKeys: String, CodingKey { case amount, pulledString, catchUp, catchUpOnEnd, adjustForZoom }
+    enum CodingKeys: String, CodingKey { case enabled, amount, pulledString, catchUp, catchUpOnEnd, adjustForZoom }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Smoothing()
-        self.init(amount: try c.get(.amount, d.amount), pulledString: try c.get(.pulledString, d.pulledString),
+        self.init(enabled: try c.get(.enabled, d.enabled), amount: try c.get(.amount, d.amount), pulledString: try c.get(.pulledString, d.pulledString),
                   catchUp: try c.get(.catchUp, d.catchUp), catchUpOnEnd: try c.get(.catchUpOnEnd, d.catchUpOnEnd),
                   adjustForZoom: try c.get(.adjustForZoom, d.adjustForZoom))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(amount, forKey: .amount); try c.encode(pulledString, forKey: .pulledString); try c.encode(catchUp, forKey: .catchUp)
+        try c.encode(enabled, forKey: .enabled); try c.encode(amount, forKey: .amount)
+        try c.encode(pulledString, forKey: .pulledString); try c.encode(catchUp, forKey: .catchUp)
         try c.encode(catchUpOnEnd, forKey: .catchUpOnEnd); try c.encode(adjustForZoom, forKey: .adjustForZoom)
     }
 }

@@ -109,8 +109,9 @@ public enum BrushCommands: CommandModule {
     /// Largest stroke coordinate accepted (a few times the largest document side, 300 000 px).
     static let maxCoord: Double = 1_000_000
 
-    /// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?]` or
-    /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`.
+    /// Parse `points`: arrays `[x, y, pressure?, tiltX?, tiltY?, rotation?, timeMs?, wheel?, pressurePresent?]` or
+    /// objects `{"x":…, "y":…, "pressure":…, "tiltX":…, …, "time":…}`. A point without a pressure, or whose
+    /// `pressurePresent` is 0, is a mouse sample (see `StrokePoint.pressurePresent`).
     static func parsePoints(_ p: JSONValue, _ cmd: String) throws -> [StrokePoint] {
         guard let arr = p["points"]?.arrayValue else { throw bad(cmd, "missing `points`") }
         let pts: [StrokePoint] = arr.compactMap { v in
@@ -124,6 +125,7 @@ public enum BrushCommands: CommandModule {
                 sp.rotation = Float(g(5) ?? 0)
                 sp.time = g(6) ?? 0
                 sp.wheel = Float(g(7) ?? 1)
+                sp.pressurePresent = pressurePresent(a)
                 return sp
             case .object:
                 return try? v.decode(as: StrokePoint.self)
@@ -134,6 +136,12 @@ public enum BrushCommands: CommandModule {
         if pts.isEmpty { throw bad(cmd, "`points` is empty") }
         try checkCoords(pts, cmd)
         return pts
+    }
+
+    /// Whether a point array's pressure came from the device: as its ninth element says (0 or 1), else whether it has one.
+    static func pressurePresent(_ a: [JSONValue]) -> Bool {
+        if a.count > 8, let v = a[8].doubleValue { return v != 0 }
+        return a.count > 2 && a[2].doubleValue != nil
     }
 
     /// A stroke runs dab by dab along its length: an absurd coordinate would mean billions of dabs.
@@ -271,6 +279,12 @@ public enum BrushCommands: CommandModule {
         return p
     }
 
+    /// Does the tool painting `cmd` have Smoothing? The reference application gives these none: they neither lag nor round
+    /// the corners of a fast stroke (photocraft #2138), whatever the brush says.
+    static func hasSmoothing(_ cmd: String) -> Bool {
+        !["paint.cloneStamp", "paint.healingBrush", "paint.spotHealing", "paint.colorReplacement", "paint.backgroundEraser"].contains(cmd)
+    }
+
     /// Resolve the brush for a stroke command: session brush ← `preset` ← `brush` ← legacy scalar
     /// params; colours from the session; seed from `seed` or the points.
     static func resolveBrush(_ s: Session, _ p: JSONValue, _ cmd: String) throws -> BrushSettings {
@@ -288,7 +302,14 @@ public enum BrushCommands: CommandModule {
         if let v = num(p, "opacity") { b.opacity = clampF(v, 0, 1) }
         if let v = num(p, "flow") { b.flow = clampF(v, 0, 1) }
         if let v = num(p, "spacing") { b.spacing = clampF(v, 0.01, 10) }
-        if let v = num(p, "smoothing") { b.smoothing.amount = clampF(v, 0, 1) }
+        // `false` turns Smoothing off, rounded corners included (photocraft #2138); a number turns it on.
+        if p["smoothing"]?.boolValue == false {
+            b.smoothing.enabled = false
+        } else if let v = num(p, "smoothing") {
+            b.smoothing.enabled = true
+            b.smoothing.amount = clampF(v, 0, 1)
+        }
+        if !hasSmoothing(cmd) { b.smoothing.enabled = false }
         b.color = color(p["color"], s.tools.foreground)
         b.background = s.tools.background
         b.erase = flag(p, "erase", false)
@@ -429,7 +450,7 @@ public enum BrushCommands: CommandModule {
 
     /// The Eraser's Block mode (`"block": true`): a hard, aliased square of `blockScreenPx` screen
     /// pixels at the stroke's `"zoom"`. Size, opacity, flow, hardness and the brush's dynamics don't
-    /// apply (Photoshop); colour, erase, smoothing and the seed are the resolved brush's.
+    /// apply (Photoshop), and it isn't smoothed; colour, erase and the seed are the resolved brush's.
     static func blockBrush(_ b: BrushSettings, _ p: JSONValue) throws -> BrushSettings {
         let zoom: Double
         if let v = p["zoom"] {
@@ -449,6 +470,7 @@ public enum BrushCommands: CommandModule {
         out.background = b.background
         out.erase = b.erase
         out.smoothing = b.smoothing
+        out.smoothing.enabled = false
         out.seed = b.seed
         return out
     }
@@ -832,11 +854,11 @@ public enum BrushCommands: CommandModule {
         r.hooks.coalesceJournal = { s, id, p in coalesceJournal(s, id, p) }
         // photocraft registers `paint.stroke` in commands.rs; its implementation is here.
         r.add(CommandSpec("paint.stroke", "Brush Stroke",
-                          params: ##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…BrushSettings}?,"preset":name?,"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..1?,"flow":0..1?,"spacing":0..10?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|clear (erases with this brush)"="normal","erase":bool?,"smoothing":0..1?,"zoom":number=1,"seed":u64?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+                          params: ##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?,pressurePresent?],…],"brush":{…BrushSettings}?,"preset":name?,"size":0.5..5000 px?,"hardness":0..1?,"opacity":0..1?,"flow":0..1?,"spacing":0..10?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|clear (erases with this brush)"="normal","erase":bool?,"smoothing":0..1|false?=the brush's (at 0 fast strokes are still rounded; false joins the points with straight lines),"zoom":number=1,"seed":u64?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target}"##,
                           module: "commands", enabled: hasPaintable, run: paintStroke))
         r.add([
             CommandSpec("paint.pencil", "Pencil",
-                        params: ##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|clear (erases with this brush)"="normal","erase":bool?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"seed":u64?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target}"##,
+                        params: ##"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?,wheel?,pressurePresent?],…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"opacity":0..1?,"color":"#rrggbb"?=foreground,"mode":"normal|multiply|screen|…|clear (erases with this brush)"="normal","erase":bool?,"smoothing":0..1|false?,"block":bool=false (a hard 16×16 screen-px square, 16/zoom doc px; size, opacity, flow, hardness and dynamics ignored: the Eraser's Block mode),"zoom":view zoom=1,"autoErase":bool=false,"seed":u64?,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target}"##,
                         module: m, enabled: hasPaintable, run: pencil),
             CommandSpec("paint.mixerBrush", "Mixer Brush",
                         params: ##"{"points":[…],"brush":{…}?,"preset":name?,"size":0.5..5000 px?,"wet":0..100=brush.mixer.wet,"load":0..100=brush.mixer.load,"mix":0..100=brush.mixer.mix,"flow":0..100=brush.mixer.flow,"color":"#rrggbb"?=foreground,"sampleAllLayers":bool=brush.mixer.sampleAllLayers,"cleanAfterStroke":bool=true,"loadAfterStroke":bool=true,"seed":u64?}"##,

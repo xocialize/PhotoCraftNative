@@ -13,7 +13,8 @@
 import Foundation
 import PCFoundation
 
-/// One input sample. Missing stylus data defaults to "mouse": full pressure, no tilt/rotation.
+/// One input sample. Missing stylus data defaults to full pressure, no tilt/rotation. A point made with a pressure counts
+/// as a pen's; `withoutPressure` makes a mouse's.
 public struct StrokePoint: Hashable, Sendable {
     public var x: Double = 0
     public var y: Double = 0
@@ -26,6 +27,9 @@ public struct StrokePoint: Hashable, Sendable {
     public var rotation: Float = 0
     /// Airbrush stylus wheel 0…1.
     public var wheel: Float = 1
+    /// Did the device report `pressure`? Without it the point is a mouse sample, which Smoothing takes at most one of per
+    /// frame (`mouseSampleMs`).
+    public var pressurePresent = true
     /// Timestamp in milliseconds (airbrush build-up, speed spacing and smoothing catch-up).
     public var time: Double = 0
 
@@ -36,9 +40,14 @@ public struct StrokePoint: Hashable, Sendable {
     }
 
     public init(x: Double, y: Double, pressure: Float = 1, tiltX: Float = 0, tiltY: Float = 0, rotation: Float = 0,
-                wheel: Float = 1, time: Double = 0) {
+                wheel: Float = 1, time: Double = 0, pressurePresent: Bool = true) {
         self.x = x; self.y = y; self.pressure = pressure; self.tiltX = tiltX; self.tiltY = tiltY
-        self.rotation = rotation; self.wheel = wheel; self.time = time
+        self.rotation = rotation; self.wheel = wheel; self.time = time; self.pressurePresent = pressurePresent
+    }
+
+    /// A mouse sample: full pressure, which the device didn't report.
+    public static func withoutPressure(_ x: Double, _ y: Double, time: Double = 0) -> StrokePoint {
+        StrokePoint(x: x, y: y, time: time, pressurePresent: false)
     }
 
     /// A copy with fields replaced (Rust's `StrokePoint { time: 16.0, ..p }`).
@@ -53,19 +62,20 @@ public struct StrokePoint: Hashable, Sendable {
 }
 
 extension StrokePoint: Codable {
-    enum CodingKeys: String, CodingKey { case x, y, pressure, tiltX, tiltY, rotation, wheel, time }
+    enum CodingKeys: String, CodingKey { case x, y, pressure, tiltX, tiltY, rotation, wheel, time, pressurePresent }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = StrokePoint()
         self.init(x: try c.get(.x, d.x), y: try c.get(.y, d.y), pressure: try c.get(.pressure, d.pressure), tiltX: try c.get(.tiltX, d.tiltX),
                   tiltY: try c.get(.tiltY, d.tiltY), rotation: try c.get(.rotation, d.rotation), wheel: try c.get(.wheel, d.wheel),
-                  time: try c.get(.time, d.time))
+                  time: try c.get(.time, d.time), pressurePresent: try c.get(.pressurePresent, c.contains(.pressure)))
     }
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(x, forKey: .x); try c.encode(y, forKey: .y); try c.encode(pressure, forKey: .pressure)
         try c.encode(tiltX, forKey: .tiltX); try c.encode(tiltY, forKey: .tiltY); try c.encode(rotation, forKey: .rotation)
         try c.encode(wheel, forKey: .wheel); try c.encode(time, forKey: .time)
+        if !pressurePresent { try c.encode(false, forKey: .pressurePresent) }
     }
 }
 

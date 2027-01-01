@@ -569,13 +569,14 @@ import PCFoundation
         // Stroke catch-up: a pause (timestamps) lets the brush converge on the pointer.
         let a = StrokePoint(0, 0, 1).with(time: 0)
         let b = a.with(x: 100, time: 16)
-        // the measured lag (photocraft #11888) needs a longer pause than the old pull did
         let c = b.with(time: 1000)
         let d = b.with(time: 2000)
         var s = Smoother(Smoothing(amount: 0.8, catchUp: true, catchUpOnEnd: false), zoom: 1)
         var out: [StrokePoint] = []
         for p in [a, b, c, d] { s.push(p, &out) }
-        #expect(out.last!.x > 99, "\(out.last!.x)")
+        // One catch-up step every 50 ms: after 2 s most of the way there, still easing in (measured at 50 %: 165 px behind
+        // at release, 16 px after 2 s, photocraft #17732).
+        #expect(out.last!.x > 80, "\(out.last!.x)")
         s = Smoother(Smoothing(amount: 0.8, catchUp: false, catchUpOnEnd: false), zoom: 1)
         out = []
         for p in [a, b, c, d] { s.push(p, &out) }
@@ -599,29 +600,34 @@ import PCFoundation
         #expect(off.string == nil, "smoothing off: no string")
     }
 
-    @Test func smoothingPullsByTimeNotByHowOftenTheDeviceReports() {
-        let cfg = Smoothing(amount: 0.8, catchUp: true, catchUpOnEnd: false)
-        func run(_ interval: Double) -> Double {
+    @Test func smoothingStepsOncePerPenSampleAndMergesFastMouseSamples() {
+        // Measured in the reference application: a pen sample moves the brush the same share of the way whether samples
+        // come 8, 16 or 32 ms apart, towards the sample before it. Mouse moves that come faster than it reads them are
+        // merged, about one per frame (photocraft #17732).
+        let cfg = Smoothing(amount: 0.5, catchUp: false, catchUpOnEnd: false)
+        let a = smoothingPull(0.5)
+        func run(_ interval: Double, pen: Bool) -> Double {
             var s = Smoother(cfg, zoom: 1)
             var out: [StrokePoint] = []
-            s.push(StrokePoint(0, 0, 1), &out)
-            var t = 0.0
-            while t < 32 {
-                t += interval
-                s.push(StrokePoint(100, 0, 1).with(time: t), &out)
+            for i in 0...10 {
+                let (x, t) = (Double(i) * 10, Double(i) * interval)
+                s.push(pen ? StrokePoint(x, 0, 1).with(time: t) : .withoutPressure(x, 0, time: t), &out)
             }
             return out.last?.x ?? 0
         }
-        let fast = run(1), slow = run(16)
-        // Two 16 ms steps of one step's pull `a`: 1 − (1 − a)² of the way (photocraft #11888).
-        let a = smoothingPull(0.8)
-        #expect(abs(slow - 100 * (1 - (1 - a) * (1 - a))) < 1e-4, "\(slow)")
-        #expect(abs(fast - slow) < 1e-4, "1000 Hz \(fast) vs 60 Hz \(slow)")
+        // Steps towards 0, 10, …, 90 px: the newest sample's step waits for the next report.
+        let want = (1..<10).reduce(0.0) { $0 + (Double($1) * 10 - $0) * a }
+        for interval in [8.0, 16, 32] {
+            let got = run(interval, pen: true)
+            #expect(abs(got - want) < 1e-9, "pen samples \(interval) ms apart: \(got), want \(want)")
+        }
+        #expect(abs(run(16, pen: false) - want) < 1e-9, "a mouse at 60 Hz steps once per sample")
+        #expect(run(4, pen: false) < want - 1, "a mouse at 250 Hz is merged, so the brush lags further")
+        // Without timestamps each point is one step with the pull it always had (photocraft e9a204f96).
         var s = Smoother(cfg, zoom: 1)
         var out: [StrokePoint] = []
-        // without timestamps: one step per point with the pull it always had (photocraft e9a204f96)
         for x in [0.0, 100] { s.push(StrokePoint(x, 0, 1), &out) }
-        #expect(abs((out.last?.x ?? 0) - 20) < 1e-4)
+        #expect(abs((out.last?.x ?? 0) - 50) < 1e-4)
     }
 
     @Test func smoothingWithoutCatchUpStopsWhileThePointerPauses() {
@@ -768,9 +774,12 @@ import PCFoundation
         renderStroke(&done, b, pts)
         let area = PixelRect(x0: 0, y0: 0, x1: 120, y1: 60)
         #expect(live.readRegion(area) == done.readRegion(area))
-        var r2 = StrokeRenderer(brush(), format: fmt)
-        r2.push(pts)
-        #expect(r2.tailPreview() == nil)
+        // At 0 % the last arc waits for the next point, so there is a tail; with Smoothing off there is none.
+        for on in [true, false] {
+            var r2 = StrokeRenderer(with(brush()) { $0.smoothing.enabled = on }, format: fmt)
+            r2.push(pts)
+            #expect((r2.tailPreview() != nil) == on)
+        }
     }
 
     @Test(arguments: [SampleType.u8, .u16, .f32])

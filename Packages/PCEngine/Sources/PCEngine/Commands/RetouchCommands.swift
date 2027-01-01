@@ -79,8 +79,12 @@ enum RetouchCommands: CommandModule {
         // Brush Settings › Brush Tip Shape › Spacing, as the Brush uses it (#2140).
         b.spacing = pct("spacing", base.spacing * 100, 1, 1000)
         // The options bar's Smoothing, 0…100; it keeps the tool brush's other smoothing options. A ⇧-click line sends
-        // 0 (photocraft #11887). Without it the stroke smooths as the tool brush does.
-        if p["smoothing"] != nil { b.smoothing.amount = pct("smoothing", 0, 0, 100) }
+        // `false`, which turns it off, rounded corners included (photocraft #11887, #2138). Without it the stroke
+        // smooths as the tool brush does.
+        if let v = p["smoothing"] {
+            b.smoothing.enabled = v.boolValue != false
+            if v.boolValue == nil { b.smoothing.amount = pct("smoothing", 0, 0, 100) }
+        }
         b.erase = false
         b.seed = strokeSeed(p)
         return b
@@ -132,11 +136,14 @@ enum RetouchCommands: CommandModule {
         let pts: [StrokePoint] = arr.compactMap { v in
             guard let a = v.arrayValue, a.count >= 2, let x = a[0].doubleValue, let y = a[1].doubleValue else { return nil }
             let pressure = a.count > 2 ? (a[2].doubleValue ?? 1) : 1
-            return StrokePoint(x: x, y: y, pressure: Float(pressure), time: timed && a.count > 6 ? (a[6].doubleValue ?? 0) : 0)
+            // Whether a pen made it matters only to a timed stroke's Smoothing.
+            return StrokePoint(x: x, y: y, pressure: Float(pressure), time: timed && a.count > 6 ? (a[6].doubleValue ?? 0) : 0,
+                               pressurePresent: !timed || BrushCommands.pressurePresent(a))
         }
         if pts.isEmpty { throw bad(cmd, "`points` is empty") }
         try checkCoords(pts, cmd)
-        let brush = strokeBrush(s.tools.brush, p)
+        var brush = strokeBrush(s.tools.brush, p)
+        if !BrushCommands.hasSmoothing(cmd) { brush.smoothing.enabled = false }
         try validateBrush(brush, cmd)
         if Channels.isChannelTarget(p) { return (Stroke(brush: brush, points: pts), nil) }
         guard let id = Params.layerId(p) ?? s.active?.activeLayer else { throw EngineError.other("no active layer") }
@@ -708,7 +715,7 @@ enum RetouchCommands: CommandModule {
 
     /// The brush every retouching command shares, plus the tool's own params.
     static func brushParams(_ extra: String) -> String {
-        #"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?],…] (only Smudge with Spacing off uses the times),"seed":int? (jitter; from the first point by default),"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100=tool smoothing,"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
+        #"{"points":[[x,y,pressure?,tiltX?,tiltY?,rotation?,timeMs?],…] (only Smudge with Spacing off uses the times),"seed":int? (jitter; from the first point by default),"size":1..5000 px=tool size,"hardness":0..100=tool hardness,"opacity":1..100=100,"flow":1..100=100,"spacing":1..1000 (% of size)=Brush Settings spacing,"smoothing":0..100|false=tool smoothing (none for Clone Stamp and the healing brushes),"layer":id?=active,"target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target"#
             + extra + "}"
     }
 

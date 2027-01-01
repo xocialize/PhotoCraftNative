@@ -315,7 +315,7 @@ public struct LiveRetouch {
         for part in renderer.parts(of: r, maxPixels: maxPixels) { dmg = dmg.union(composite(part, renderer.coverageIn(part))) }
         if var t = renderer.tailPreview() {
             let tr = t.takeDirtyRect()
-            for part in t.parts(of: tr, maxPixels: maxPixels) { tail = tail.union(composite(part, t.coverageIn(part))) }
+            for part in t.parts(of: tr, maxPixels: maxPixels) { tail = tail.union(composite(part, t.coverageIn(part, over: renderer))) }
             dmg = dmg.union(tail)
         }
         return dmg

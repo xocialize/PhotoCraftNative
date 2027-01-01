@@ -138,7 +138,9 @@ public struct LiveRetouchStroke {
 
     private mutating func pushInSpace(_ pts0: [StrokePoint]) throws -> PixelRect {
         // As the command parses them: position and pressure, and the time where it takes one.
-        let pts = pts0.map { StrokePoint(x: $0.x, y: $0.y, pressure: $0.pressure, time: timed ? $0.time : 0) }
+        let pts = pts0.map {
+            StrokePoint(x: $0.x, y: $0.y, pressure: $0.pressure, time: timed ? $0.time : 0, pressurePresent: !timed || $0.pressurePresent)
+        }
         try RetouchCommands.checkCoords(pts, cmd)
         var grown = extent
         grown.add(pts)

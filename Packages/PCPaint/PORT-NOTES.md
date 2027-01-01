@@ -19,7 +19,8 @@ wall in debug (2026-10-12, after PCFoundation's Debug-speed work; ~90 s before).
 | `Brush.swift`, `BrushCoding.swift` | `brush.rs` | Model plus serde-compatible Codable: camelCase keys, `#[serde(default)]` per section, externally tagged enums, the `pressure_size`/`pressure_opacity` aliases, `square` omitted when off, loaded stored tiles encoded as their bitmap, blend modes as photocraft names (`"LinearDodge"`). |
 | `Paint.swift` | `lib.rs` | `StrokePoint`, `Stroke`, `Dab`, `dabs()`, `tipFalloff`, `halfCoverageRadius`, `dabCoverage`, `applyStroke`, `smooth`. |
 | `RoundTip.swift` | (new) | The round tip's shape, measured from Photoshop, and a dab spacing that hides its dabs. See "The round tip". |
-| `Dynamics.swift` | `dynamics.rs` | Smoother (exponential/time-based/pulled string), PathWalker (spacing, speed spacing, pixel grid, airbrush), DabBuilder/DualBuilder, DabGenerator. |
+| `Dynamics.swift` | `dynamics.rs` | Smoother (eased per sample/pulled string), PathWalker (spacing, speed spacing, pixel grid, airbrush), DabBuilder/DualBuilder, DabGenerator. |
+| `CornerCurve.swift` | `dynamics.rs` | The curve that rounds a fast stroke's corners. |
 | `Render.swift` | `render.rs` | BrushContext, `rasterizeInto` (with the computed-tip fast path), CoverageMap, StrokeRenderer (incremental composite, tail preview, `compositeUnionMany/Live`), StrokeCompositor, `renderStroke`. |
 | `RenderReference.swift` | `render_reference.rs` | The frozen scalar oracle, kept as frozen. It still uses `maskCombine` for per-tip texture where production uses `textureCombine`; the two differ only for Subtract, Color Dodge/Burn and Height/Linear Height. |
 | `MetalStrokeRenderer.swift`, `Shaders/PCPaint.metal` | (new) | GPU dab accumulate and composite kernels. |
@@ -61,6 +62,37 @@ photocraft's round tip ended at the brush's size. Photoshop's doesn't: `RoundTip
 - **Not Photoshop's:** a flattened tip under 3 px thick (sampled by area, not measured), sizes with fractions (Photoshop
   paints whole ones), and hard tips over 200 px, whose edge lies up to 1.3 px further out than Photoshop's.
 - Pencil, square and sampled tips are as they were.
+
+## Smoothing
+
+`Smoother` moves the brush, `CornerCurve` rounds the path it leaves, and `DabGenerator` runs both, so the CPU and Metal
+renderers, the live tail and the commit share them. The numbers are photocraft's measurements of the reference
+application (#2138, #11888, #17732, #35266; its 5933b25db5); none were taken again here.
+
+- **Above 0 %, timed input:** each pen sample moves the brush a fixed share of the way (`smoothingPulls`: 31 % at 10 %
+  Smoothing, 6.6 % at 50 %, 5 % from about 55 % on) towards the sample before it, however far apart in time. Mouse
+  samples are merged to one per 16 ms. Stroke Catch-Up adds a step every 50 ms without a new position. This replaces the
+  time constant of photocraft #11888 (`smoothingStepMs`, `smoothingTauMs` and `smoothingTauExp` are gone).
+- **Untimed input** keeps one step per point, as before. Points fed in short untimed pieces barely lag: at 2 px a piece,
+  2 px at 50 %. A host that wants the measured feel has to send the raw samples with their times.
+- **Corners** are rounded with a centripetal Catmull-Rom spline through the smoother's output, also at 0 %. Above 0 % a
+  stretch whose turns go opposite ways stays straight. The newest arc waits for the next point; the live tail draws it.
+- **`Smoothing.enabled`** is the options bar's check. Off, points are joined with straight lines; the amount is kept.
+- **A host that draws its own curve** should turn Smoothing off where it would send 0 %. Left on, each live update also
+  redraws the waiting arc: 0.43 ms instead of 0.25 for a 30 px brush, 8.4 instead of 6.6 at the 95th percentile for a
+  soft 400 px one (M5 Max, release, gpu_quiet=yes). Off, it costs and paints what 0 % did in 0.30.0.
+- **Pen or mouse:** `StrokePoint.pressurePresent`. A point made with a pressure is a pen's; `withoutPressure` and a
+  point decoded without `pressure` are a mouse's.
+
+Where this differs from photocraft:
+
+- A pulled string carries the pointer's own pose, as before; photocraft blends it along the string (#5713). How the
+  reference application does that wasn't measured. Strings above 0 % therefore paint exactly as in 0.30.0.
+- Catch-Up On Stroke End is still on by default; photocraft's is off (#11887). Off, a scripted stroke would end short.
+
+Fixed on the way: `LiveRetouch` drew the tail's whole box with the tail's coverage alone, which erased the stroke in
+the tiles of that box the tail didn't touch. A clone stroke at 50 % that crossed itself previewed up to 2,287 wrong
+pixels; the commit was right. `coverageIn(_:over:)` takes the rest from the stroke.
 
 ## Numerics
 

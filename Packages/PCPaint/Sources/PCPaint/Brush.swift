@@ -308,9 +308,12 @@ public struct Pose: Hashable, Sendable {
 
 /// Stroke smoothing (Photoshop's Smoothing % and its options).
 public struct Smoothing: Hashable, Sendable {
+    /// Photoshop's Smoothing check. Off, the stroke runs straight from point to point, and the amount and mode are kept.
+    /// On, a fast stroke's corners are rounded, also at 0 % (not in Pulled String Mode above 0 %).
+    public var enabled = true
     /// 0…1.
     public var amount: Float = 0
-    /// Lazy-mouse: paint only when the pointer pulls a string of `amount × 100 px` taut.
+    /// Lazy-mouse: paint only when the pointer pulls a string of `amount × 300 px` taut (`maxStringPx`).
     public var pulledString = false
     /// Keep catching up with the pointer while it pauses (uses point timestamps).
     public var catchUp = true
@@ -319,8 +322,9 @@ public struct Smoothing: Hashable, Sendable {
     /// Divide the string length by the view zoom.
     public var adjustForZoom = true
 
-    public init(amount: Float = 0, pulledString: Bool = false, catchUp: Bool = true, catchUpOnEnd: Bool = true, adjustForZoom: Bool = true) {
-        self.amount = amount; self.pulledString = pulledString; self.catchUp = catchUp
+    public init(enabled: Bool = true, amount: Float = 0, pulledString: Bool = false, catchUp: Bool = true, catchUpOnEnd: Bool = true,
+                adjustForZoom: Bool = true) {
+        self.enabled = enabled; self.amount = amount; self.pulledString = pulledString; self.catchUp = catchUp
         self.catchUpOnEnd = catchUpOnEnd; self.adjustForZoom = adjustForZoom
     }
 }

@@ -779,6 +779,22 @@ public struct StrokeRenderer: Sendable {
         return out
     }
 
+    /// `coverageIn` of a tail preview of `body`, which holds only the tiles the tail touches: what finishing now would
+    /// leave there, and `body`'s coverage everywhere else.
+    func coverageIn(_ r: PixelRect, over body: StrokeRenderer) -> [Float] {
+        var out = [Float](repeating: 0, count: r.area)
+        for k in CovKey.keys(r) {
+            let mine = cov.tiles[k] != nil
+            if !mine && body.cov.tiles[k] == nil { continue }
+            let t = k.rect.intersect(r)
+            for y in t.y0..<t.y1 {
+                let row = Int(y - r.y0) * r.width - Int(r.x0)
+                for x in t.x0..<t.x1 { out[row + Int(x)] = mine ? coverageAt(x, y) : body.coverageAt(x, y) }
+            }
+        }
+        return out
+    }
+
     /// Final stroke coverage at a pixel (stroke-level masks applied, before opacity/selection).
     public func coverageAt(_ x: Int32, _ y: Int32) -> Float {
         let c = cov.get(x, y)
