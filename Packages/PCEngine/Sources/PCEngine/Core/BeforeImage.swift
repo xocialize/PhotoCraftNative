@@ -62,6 +62,17 @@ enum CanvasStep: Sendable {
     }
 }
 
+extension CanvasStep {
+    /// Whether the change can leave pixels past the new canvas, for a later one to bring back.
+    func hides(from canvas: PixelRect) -> Bool {
+        switch self {
+        case .canvas(let shift, let size): !PixelRect(size: size).contains(canvas.offsetBy(dx: shift.x, dy: shift.y))
+        case .crop(let r, let delete, _): !delete && !r.contains(canvas)
+        default: false
+        }
+    }
+}
+
 /// A canvas change a document has had, and the one before it. Immutable, and shared by every copy of the document that had it.
 /// The first one is the document as it was opened, with no step: every `DocState` begins its own.
 final class CanvasChange: Sendable {
@@ -71,6 +82,7 @@ final class CanvasChange: Sendable {
     /// Which `DocState`'s trail this is.
     private let origin: Origin
     let uncovers: Bool
+    let hides: Bool
     /// The document had a Background, which the change gave the new area its colour: what an earlier change only hid of it is
     /// gone there. The layers above it show again what was hidden of them.
     let coversBackground: Bool
@@ -82,6 +94,7 @@ final class CanvasChange: Sendable {
         step = nil
         origin = Origin()
         uncovers = false
+        hides = false
         coversBackground = false
     }
 
@@ -90,6 +103,7 @@ final class CanvasChange: Sendable {
         self.step = step
         origin = previous.origin
         uncovers = step.uncovers(from: before.bounds)
+        hides = step.hides(from: before.bounds)
         switch step {
         case .canvas, .crop: coversBackground = uncovers && before.background != nil
         default: coversBackground = false
@@ -257,8 +271,10 @@ public struct BeforeImage: Sendable {
             at = c.previous
         }
         changes.reverse()
-        let form: OpenedImage.Made.Form = !changes.contains(where: \.uncovers) ? .layers
-            : opened.layers.count > 1 && opened.background != nil && changes.contains(where: \.coversBackground) ? .flatWithAbove : .flat
+        var form = changes.contains(where: \.uncovers) ? OpenedImage.Made.Form.flat : .layers
+        if let hidden = changes.firstIndex(where: \.hides), changes[hidden...].contains(where: \.coversBackground), opened.layers.count > 1, opened.background != nil {
+            form = .flatWithAbove
+        }
         var doc: Document
         // The last image made is where to go on from, when it is on the way.
         if let held = made.value.withLock({ $0 }), held.form == form, let i = changes.firstIndex(where: { $0 === held.change }) {
