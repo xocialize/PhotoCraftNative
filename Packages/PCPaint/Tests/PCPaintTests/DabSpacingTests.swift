@@ -23,6 +23,26 @@ import Testing
 
     func centres(_ b: BrushSettings, _ pts: [StrokePoint] = line) -> [Double] { dabs(Stroke(brush: b, points: pts)).map(\.center.x) }
 
+    /// photocraft's `endpoint_dab_fills_a_shortfall_without_doubling_a_nearby_step` (da6ea15bd6).
+    @Test(arguments: [399.99997, 400, 400.00001, 405.25]) func theEndDabFillsAShortfallWithoutDoublingANearbyStep(span: Double) {
+        var b = BrushSettings()
+        b.size = 100
+        b.spacing = 0.1
+        b.spacingEnabled = true
+        b.smoothing = Smoothing(enabled: false)
+        func centres(_ generator: DabGenerator) -> [Double] {
+            var g = generator, dabs: [Dab] = [], dual: [Dab] = []
+            g.push([.withoutPressure(100, 550), .withoutPressure(100 + span, 550)], &dabs, &dual)
+            g.finish(&dabs, &dual)
+            return dabs.map(\.center.x)
+        }
+        let plain = DabGenerator(brush: b, zoom: 1)
+        let xs = centres(plain.withEndpointDab())
+        #expect(xs.count { abs($0 - (100 + span)) < 0.01 } == 1, "exactly one dab at the end")
+        #expect(abs(xs[1] - 110) < 1e-9, "the spacing before it is unchanged")
+        #expect(Array(xs.prefix(centres(plain).count)) == centres(plain))
+    }
+
     @Test func sizeFadeSpacingTracksTheMeasuredCentres() {
         let xs = centres(fading(10))
         let measured: [Double] = [100, 144, 185, 221, 252, 280, 302, 320, 334, 342]

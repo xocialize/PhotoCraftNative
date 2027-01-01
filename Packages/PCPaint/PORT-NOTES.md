@@ -248,6 +248,8 @@ Lower-level entry points:
   `push`/`finish`/`composite(all:)`. The CPU renderer also has `compositeUnionLive`; the GPU one has
   `compositeLive` and `push(passes:)`.
 - **One-shot.** `renderStroke`, `renderStrokeMetal`, `dabs(Stroke)`.
+- **A line that must reach its end.** `StrokeRenderer.withEndpointDab()` lays a dab on the stroke's last point, unless the
+  spacing already put one within 1/256 px of it (photocraft da6ea15bd6; the Selection Brush's Shift-click, AB-T-0838).
 - **Tools.** `MixerBrush.apply`, `ColorReplacement.apply`, `BackgroundEraser.apply`,
   `Retouch.cloneStamp` / `healingBrush(solver:)` / `historyBrush` / `applyDabStroke` /
   `applyCoverage`, `Smudge`, `LiveRetouch` (its `Paint.sampled` takes the paint image from the

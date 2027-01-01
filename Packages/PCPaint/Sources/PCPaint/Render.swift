@@ -634,6 +634,19 @@ public struct StrokeRenderer: Sendable {
         return r
     }
 
+    /// Lay a dab where the stroke ends, if the spacing stopped short of it: a line drawn by Shift-click reaches the click.
+    public func withEndpointDab() -> StrokeRenderer {
+        var r = self
+        r.generator = generator.withEndpointDab()
+        return r
+    }
+
+    /// Whether a dab may have painted in `r`: outside this the coverage is 0.
+    public func touches(_ r: PixelRect) -> Bool {
+        let near = r.intersect(bounds)
+        return !near.isEmpty && CovKey.keys(near).contains { cov.tiles[$0] != nil }
+    }
+
     /// Whether a dab was left out because the stroke used up its dab-area budget.
     public var budgetExhausted: Bool { refused }
 

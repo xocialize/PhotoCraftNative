@@ -284,6 +284,11 @@ public struct PathWalker: Sendable {
     var speedAcc: Double = 0
     /// Pixel-grid stepping for small aliased tips: the dab-centre offset inside a pixel.
     var grid: Double?
+    /// Step on the stroke's last point too, unless the last step was within this many pixels of it (photocraft
+    /// `end_step_tolerance`, da6ea15bd6).
+    var endTolerance: Double?
+    /// Where the last step was, for `endTolerance`.
+    var stepped: SIMD2<Double>?
 
     public init(buildUpIntervalMs: Double?) { interval = buildUpIntervalMs }
 
@@ -306,6 +311,7 @@ public struct PathWalker: Sendable {
         if step >= maxStepsPerStroke { return }
         let s = StepInput(point: point, direction: dir, initialDirection: initialDir ?? dir, step: step)
         step += 1
+        stepped = SIMD2(point.x, point.y)
         out(s)
     }
 
@@ -413,6 +419,9 @@ public struct PathWalker: Sendable {
         if let f = pendingFirst {
             pendingFirst = nil
             emit(f, out)
+        }
+        if let last, let tolerance = endTolerance, stepped.map({ hypot(last.x - $0.x, last.y - $0.y) > tolerance }) ?? true {
+            emit(last, out)
         }
     }
 }
@@ -750,6 +759,14 @@ public struct DabGenerator: Sendable {
         dualWalker = dualOn ? PathWalker(buildUpIntervalMs: nil) : nil
         builder = DabBuilder(brush, every: every)
         dual = dualOn ? DualBuilder(brush) : nil
+    }
+
+    /// Lay a dab where the stroke ends, if the spacing stopped short of it. A dab within 1/256 px counts as there, or the
+    /// rounding of a screen position would lay a second one on top (photocraft `with_endpoint_dab`).
+    func withEndpointDab() -> DabGenerator {
+        var g = self
+        g.walker.endTolerance = 1.0 / 256
+        return g
     }
 
     /// Does the stroke change with time while the pointer is held still (airbrush Build-up, or

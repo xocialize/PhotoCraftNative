@@ -10,7 +10,8 @@ and error messages are kept verbatim, and photocraft's tests are ported one for 
 
 All 892 command ids of photocraft's catalogue are registered with photocraft's label, menu path,
 shortcut and params notation: **887 implemented, 5 stubbed** (`plugin.*`, the WebAssembly plug-in
-host), **0 not registered**. 21 more ids are registered that photocraft's engine doesn't have: the
+host), **0 not registered**. 22 more ids are registered that the catalogue doesn't have: the Selection Brush
+(`select.brush`, newer than the catalogue), the
 seven File-menu ids its app shell owns (`file.open`, `file.save`, `file.saveAs`,
 `file.export.exportAs`, `file.export.quickExportAsPng`, `file.clearRecent`, `file.removeRecent`),
 nine PCIntelligence commands, `layer.layerMask.copy` (AB-T-0324, the Layers panel's mask drag), and the four filter adjustment layers (AB-T-0258:
@@ -369,6 +370,24 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
     change lets a live stroke, which can't know the box, give the command's pixels.
   - `paint.smudge` smears as Photoshop does (AB-T-0826; PCPaint's notes, "Smudge"): `"spacing"` and the brush's Spacing
     change nothing unless Scattering or Shape Dynamics is on, and below 100 % Strength a smear is shorter than before.
+* **Selection Brush (`select.brush`, AB-T-0838).** Ported from photocraft's 95deb64156, a354b3e658, c99789d857 and
+  da6ea15bd6, with its tests. A round brush stroke painted into the selection, in any mode but Bitmap, whatever the layers.
+  - The numbers are photocraft's measurements of Photoshop (its #20337 to #20340): a dab every 10 % of the size, dabs that
+    build up, the opacity applied once a stroke; Add gives `old + o·c·(1 − old)`, Subtract `old·(1 − o·c)`, halves rounded
+    up. An Add stroke that ends near its start also fills its line, even-odd. Subtract never fills.
+  - The tip is PCPaint's `RoundTip`, measured apart from photocraft's. Soft 100 px strokes are within 5 levels of 255 of its
+    figures for this tool, a little wider than they say, as photocraft's own tip is (within 4).
+  - `"includeEndpoint": true` lays a dab on the last of two points too, for a Shift-click's line (PCPaint's
+    `withEndpointDab`).
+  - `LiveSelectionStroke` draws the stroke as it comes: `begin(session, params)`, `push(points)`, then show `selection`.
+    To commit, `offer` it and run the command with every point, which then doesn't paint the stroke again. The two give the
+    same selection, but for the fill, which comes on release as in Photoshop.
+    Release, M5 Max, other work running, soft tips: a push of 12 px at 200 px takes about 1 ms, a dab 9 ms at 600 px and 75
+    at 2000 px. Committing a 1,500 px stroke takes 5, 16 and 370 ms offered, 45, 130 and 780 not. A loop round a 10 000 px
+    square commits in 0.3 s; its full tiles share one.
+  - Not measured by either project: what Smoothing, a pen's pressure and quick, widely spaced samples do with this tool (here:
+    nothing, and straight lines between samples), and sizes whose 10 % is under a pixel. The gap a closing stroke may leave
+    is photocraft's fit: in three of its six measurements the limit is up to 5 px off.
 * **Image Size's enlarger (AB-T-0292, AB-D-0119's chain).** `image.imageSize` takes `"enlarger": true`
   (default false). It applies only when the slot holds an available `ImageEnlarger` and the target is larger
   than the image on both axes.
