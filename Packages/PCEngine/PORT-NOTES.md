@@ -528,6 +528,11 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
     changes are made on the opened image as **one layer**, where photocraft masks each layer at the opened canvas. All of it
     then looks as opened, gradients, knockouts and filter layers too, and the new area is transparent. In exchange type and
     shapes are resampled by a free rotation, and a shadow turns with the picture, where the current image keeps its light.
+    Where a smaller canvas hid something and a larger one brings it back, the layers above the Background return without it,
+    as in the current image: a second, hidden layer carries them along.
+  - Two commands leave another current image than photocraft's, so there "before" and it differ: a Crop that deletes pixels
+    keeps an artboard's own frame at the old size (photocraft fits it), and a Perspective Crop makes pixels of what a shape
+    shows on the canvas (photocraft keeps the shape, with the part an earlier crop hid).
   - An opened image past 2³⁰ pixels that has to be drawn as one layer first has no "before" (`FileCommands.maxFlattenPixels`).
   - A rotation by any angle drops the guides here, so "before" has none either.
   - Image Size through an enlarger resamples "before" without it.

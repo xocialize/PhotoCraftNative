@@ -72,7 +72,7 @@ final class CanvasChange: Sendable {
     private let origin: Origin
     let uncovers: Bool
     /// The document had a Background, which the change gave the new area its colour: what an earlier change only hid of it is
-    /// gone there.
+    /// gone there. The layers above it show again what was hidden of them.
     let coversBackground: Bool
 
     private final class Origin: Sendable {}
@@ -126,14 +126,13 @@ final class CanvasChange: Sendable {
         return trail
     }
 
-    /// Makes the change on `doc`.
+    /// Makes the change on `doc`: the opened document, or one of `BeforeImage.flattened`.
     func run(on doc: inout Document) throws {
         let cmd = BeforeImageCommands.read
-        if coversBackground {
+        if coversBackground, let picture = doc.layers.first?.surface {
             let canvas = doc.bounds
-            for i in doc.layers.indices {
-                doc.updateLayer(at: [i]) { l in if case .raster = l.content { l.withRaster { $0 = $0.cut(to: canvas) } } }
-            }
+            let above = doc.layers.count > 1 ? doc.layers[1].surface : nil
+            doc.updateLayer(at: [0]) { l in l.withRaster { $0 = picture.cut(to: canvas, over: above) } }
         }
         switch step {
         case nil:
@@ -193,11 +192,14 @@ struct OpenedImage: Sendable {
     /// The last image made and the change it stands at. Shared by the copies of a `DocState`: changes are told apart by
     /// identity, so what one copy made is right for any.
     fileprivate final class Made: Sendable {
+        /// The layers the changes are made on.
+        enum Form: Equatable { case layers, flat, flatWithAbove }
         struct Image: Sendable {
             var change: CanvasChange
             var document: Document
-            /// Made of the opened image as one layer.
-            var flat: Bool
+            /// What the next change goes on from: `document`, or one of `flattened`.
+            var work: Document
+            var form: Form
         }
         let value = Mutex<Image?>(nil)
         /// One image is made at a time: a second request waits for the first one's.
@@ -249,29 +251,31 @@ public struct BeforeImage: Sendable {
 
     private func make() throws -> Document {
         var changes: [CanvasChange] = []
-        var flat = false
         var at: CanvasChange? = change
         while let c = at, c.step != nil {
             changes.append(c)
-            flat = flat || c.uncovers
             at = c.previous
         }
         changes.reverse()
+        let form: OpenedImage.Made.Form = !changes.contains(where: \.uncovers) ? .layers
+            : opened.layers.count > 1 && opened.background != nil && changes.contains(where: \.coversBackground) ? .flatWithAbove : .flat
         var doc: Document
         // The last image made is where to go on from, when it is on the way.
-        if let held = made.value.withLock({ $0 }), held.flat == flat, let i = changes.firstIndex(where: { $0 === held.change }) {
-            doc = held.document
+        if let held = made.value.withLock({ $0 }), held.form == form, let i = changes.firstIndex(where: { $0 === held.change }) {
+            doc = held.work
             changes.removeFirst(i + 1)
         } else {
             doc = Self.picture(opened)
-            if flat { doc = try Self.flattened(doc, renderer) }
+            if form != .layers { doc = try Self.flattened(doc, renderer, above: form == .flatWithAbove) }
         }
         for c in changes { try c.run(on: &doc) }
         if doc.size != size {
             throw EngineError.other("internal error: the image as opened came out \(doc.size.width) × \(doc.size.height), the document is \(size.width) × \(size.height)")
         }
         doc.canvasTrail = CanvasTrail()
-        made.value.withLock { $0 = .init(change: change, document: doc, flat: flat) }
+        let work = doc
+        if form == .flatWithAbove { doc.layers.removeLast() }
+        made.value.withLock { $0 = .init(change: change, document: doc, work: work, form: form) }
         return doc
     }
 
@@ -284,24 +288,31 @@ public struct BeforeImage: Sendable {
         return doc
     }
 
-    /// `doc` as one layer that ends at its canvas.
-    private static func flattened(_ doc: Document, _ renderer: EngineRenderer) throws -> Document {
-        var layer = Layer.raster("Layer 0", format: doc.pixelFormat)
-        let pixels: Surface
+    /// `doc` as one layer that ends at its canvas. With `above`, a second, hidden one shows it without its Background, for
+    /// the area where the Background is covered and the layers above it are not.
+    private static func flattened(_ doc: Document, _ renderer: EngineRenderer, above: Bool) throws -> Document {
+        var flat = doc
+        flat.layers = [Layer(name: "Layer 0", content: .raster(try pixels(of: doc, renderer)))]
+        if above, let background = doc.background?.id {
+            var rest = doc
+            rest.layers.removeAll { $0.id == background }
+            var l = Layer(name: "Above the Background", content: .raster(try pixels(of: rest, renderer)))
+            l.visible = false
+            flat.layers.append(l)
+        }
+        return flat
+    }
+
+    private static func pixels(of doc: Document, _ renderer: EngineRenderer) throws -> Surface {
         if doc.layers.count == 1, case .raster(let own)? = doc.layers.first?.content, doc.layers[0].showsPlainPixels {
             // One layer is its own composite: its pixels stay the file's.
-            pixels = own.cut(to: doc.bounds)
-        } else {
-            let (w, h) = (doc.size.width, doc.size.height)
-            if UInt64(max(w, 0)) * UInt64(max(h, 0)) > FileCommands.maxFlattenPixels {
-                throw EngineError.other("the image as it was opened, \(w) × \(h) pixels, is too large to draw")
-            }
-            pixels = try renderer.compositeToSurface(doc, format: doc.pixelFormat)
+            return own.cut(to: doc.bounds)
         }
-        layer.withRaster { $0 = pixels }
-        var flat = doc
-        flat.layers = [layer]
-        return flat
+        let (w, h) = (doc.size.width, doc.size.height)
+        if UInt64(max(w, 0)) * UInt64(max(h, 0)) > FileCommands.maxFlattenPixels {
+            throw EngineError.other("the image as it was opened, \(w) × \(h) pixels, is too large to draw")
+        }
+        return try renderer.compositeToSurface(doc, format: doc.pixelFormat)
     }
 }
 
@@ -336,14 +347,22 @@ extension DocState {
 }
 
 extension Surface {
-    /// The pixels inside `canvas` with an alpha channel and nothing outside, also of a surface that came without alpha or
-    /// with an opaque default pixel. Whole tiles inside stay shared.
-    fileprivate func cut(to canvas: PixelRect) -> Surface {
+    /// The pixels inside `canvas` with an alpha channel, and outside it nothing, or what `other` has there. Also for a surface
+    /// that came without alpha or with an opaque default pixel. Whole tiles inside stay shared.
+    fileprivate func cut(to canvas: PixelRect, over other: Surface? = nil) -> Surface {
         var s = self
         if !s.format.alpha { s = s.converted(to: PixelFormat(mode: format.mode, sample: format.sample, alpha: true)) }
         s = s.withTransparentDefault(within: canvas)
-        if canvas.contains(s.tileBounds) { return s }
         var out = Surface(format: s.format)
+        if let other {
+            out = other.format == s.format ? other : other.converted(to: s.format)
+            for c in out.tileCoords where s.tile(c) == nil {
+                let r = c.rect.intersect(canvas)
+                if !r.isEmpty { out.writeInterleaved(r, [UInt8](repeating: 0, count: r.area * s.format.bytesPerPixel)) }
+            }
+        } else if canvas.contains(s.tileBounds) {
+            return s
+        }
         var whole: [(TileCoord, Tile)] = []
         s.forEachTile { c, t in
             let r = c.rect.intersect(canvas)

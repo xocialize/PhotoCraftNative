@@ -7,6 +7,7 @@ import PCDocument
 @testable import PCEngine
 import PCFoundation
 import PCHistory
+import PCPlatform
 import Testing
 
 /// 80 × 60 pictures and what the tests read of them.
@@ -183,6 +184,39 @@ enum BeforeKit {
         try t.execute("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"])
         #expect(try K.aligned(t, "smaller, then larger") == K.rect(10, 15, 20, 35))
         #expect(try K.alpha(K.before(t), 25, 20) == 0)
+    }
+
+    /// What a smaller canvas cut off comes back in "before" where it does in the current image, and nowhere else: a free
+    /// rotation and a Perspective Crop read the Background's hidden pixels, a larger canvas covers them.
+    @Test(arguments: [false, true]) func whatASmallerCanvasCutOffComesBackAsInTheCurrentImage(_ layered: Bool) throws {
+        let after: [(String, JSONValue)] = [
+            ("image.rotation.arbitrary", ["angle": 20]), ("image.rotation.arbitrary", ["angle": 90]),
+            ("image.crop", ["x": 2, "y": 5, "width": 16, "height": 50, "angle": 12]), ("image.crop", ["x": -5, "y": 5, "width": 60, "height": 50, "angle": 12]),
+            ("image.perspectiveCrop", ["corners": [[2, 5], [60, 8], [65, 55], [0, 50]], "width": 60, "height": 50]),
+            ("image.crop", ["x": 0, "y": 0, "width": 60, "height": 60]), ("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"]),
+        ]
+        for cut in [("image.canvasSize", ["width": 20, "height": 60, "anchor": "topLeft"] as JSONValue),
+                    ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60, "deleteCroppedPixels": false]), ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60])] {
+            for (id, p) in after {
+                let what = "\(cut.0) \(cut.1.serialized()), then \(id) \(p.serialized())"
+                var doc = K.picture()
+                if layered { doc.layers.append(K.pixels(K.rect(14, 38, 50, 52))) }
+                let s = K.open(doc)
+                try s.execute(cut.0, cut.1)
+                try s.execute(id, p)
+                let now = try K.flat(#require(s.active?.doc)), was = try K.flat(K.before(s))
+                #expect(now.count == was.count, "\(what)")
+                // Where "before" is opaque the two are the same, and it has no colour the current image hasn't.
+                var off = 0, lost = 0
+                for (a, b) in zip(now, was) {
+                    if b.w > 0.999, (0..<3).contains(where: { abs(a[$0] - b[$0]) > 0.1 }) { off += 1 }
+                    let coloured = { (c: SIMD4<Float>) in c.w > 0.9 && (min(c.x, c.y, c.z) < 0.1) }
+                    if coloured(a) && !coloured(b) || coloured(b) && !coloured(a) { lost += 1 }
+                }
+                // Edges the rotation softens are mixed with white in one and with nothing in the other.
+                #expect(off <= 12 && lost <= 60, "\(what): \(off) pixels differ, \(lost) coloured in one only")
+            }
+        }
     }
 
     /// A flat file's Background can come without an alpha channel, whose empty area would read as opaque.
@@ -535,6 +569,27 @@ enum BeforeKit {
         }
         let inks = gradient(PCColor.rgb(0, 1, 1).converted(to: .cmyk), PCColor.rgb(1, 1, 0).converted(to: .cmyk))
         try K.addedAreaStaysTransparent("a CMYK gradient", K.document([inks], mode: .cmyk))
+    }
+
+    /// A gradient of a CMYK document mixes the inks of its stops, in "before" as in the opened image: black ink alone stays
+    /// so, also on a canvas so wide that it is drawn in bands, and with the document's own profile.
+    @Test func aCMYKGradientKeepsItsInksWhenTheCanvasGrows() throws {
+        func ink(_ c: Float, _ m: Float, _ y: Float, _ k: Float) -> PCColor { PCColor(mode: .cmyk, c: SIMD4(c, m, y, k), alpha: 1) }
+        for (a, b) in [(ink(0, 0, 0, 1), ink(0, 0, 0, 0.2)), (ink(1, 0, 0, 0), ink(0, 0, 1, 0))] {
+            for (w, h, icc) in [(80, 60, nil), (40_000, 2, nil), (80, 60, [UInt8](BuiltinProfile.coatedCMYK.profile.data))] as [(Int, Int, [UInt8]?)] {
+                var doc = Document(name: "page", size: PixelSize(width: w, height: h), mode: .cmyk, depth: .u8)
+                doc.iccProfile = icc
+                doc.layers = [Layer(name: "Gradient", content: .fill(.gradient(GradientFill(stops: [ColorStop(0, a), ColorStop(1, b)], angle: 0, scale: 1,
+                                                                                            style: .linear, reverse: false))))]
+                let renderer = EngineRenderer.shared, row = PixelRect(x: 0, y: 0, width: w, height: 1)
+                let opened = try renderer.compositeToSurface(doc, format: doc.pixelFormat).readRegion(row)
+                let s = K.open(doc)
+                try s.execute("image.canvasSize", ["width": .int(w + 20), "height": .int(h), "anchor": "topLeft"])
+                let was = try #require(K.before(s).layers.first?.surface).readRegion(row)
+                #expect(was.count == opened.count && was == opened, "\(w) wide, profile \(icc != nil)")
+                if a.c.w == 1 { #expect(stride(from: 0, to: was.count, by: 5).allSatisfy { was[$0] == 0 && was[$0 + 1] == 0 && was[$0 + 2] == 0 }, "black ink only") }
+            }
+        }
     }
 
     /// The opened image shows the pixels the file stored for a fill, so "before" does on any canvas.
