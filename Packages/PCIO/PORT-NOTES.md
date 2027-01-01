@@ -374,6 +374,15 @@ as pixel layers, 254 layers in 89 files:
   - **Files saved before** have a table and no profile: such a block isn't kept on the next save in
     an RGB document, but written again.
   - The name is under Photoshop's key `Nm  ` now (it was `NM  `, as photocraft writes it; still read).
+- **Layered TIFF: Photoshop's global layer mask (photocraft #9095, ported 2026-12-31).** An empty
+  `LMsk` block is fine in a PSD, but in tag 37724 Photoshop 28.1 rejects it: "There was a problem
+  reading the layer data. Read the composite data instead?" Every layered TIFF written before had it.
+  `TIFFLayers.source` writes Photoshop's 14 bytes (colour space 0, 65535/0/0/0, opacity 50, kind 128)
+  when the model's is empty. Filling in that block alone made the refused file open. Then 21 files
+  (RGB 8/16/32, CMYK and grayscale 8/16; one layer, a Color Lookup, a group) all opened with the
+  right layers. A Color Lookup follows the PSD rule above: a real layer in RGB, empty elsewhere.
+  Not checked: files with PSB-sized lengths (over 30,000 px or `forcePSB`). photocraft found that
+  Photoshop reads only their composite (#5514).
 
 Byte comparison against Photoshop's own patterns (ps-corpus `fill-pattern.psd`,
 `fx-pattern-overlay.psd`: one indexed 946² "Tree Tile 4"; the Photoshop 2026 preset `.pat` files,

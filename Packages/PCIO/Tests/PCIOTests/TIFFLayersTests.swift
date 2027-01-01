@@ -205,6 +205,19 @@ import Testing
         Self.expectSame(d, back)
     }
 
+    /// photocraft #9095: Photoshop reads only the composite of a layered TIFF whose `LMsk` block is empty ("There was a
+    /// problem reading the layer data"); it writes 14 bytes there itself. A PSD keeps its empty one.
+    @Test(arguments: [(ColorMode.rgb, SampleType.u8), (.rgb, .u16), (.rgb, .f32), (.cmyk, .u8), (.grayscale, .u8)])
+    func layeredTIFFWritesPhotoshopsGlobalLayerMask(_ mode: ColorMode, _ depth: SampleType) throws {
+        let d = genDoc(mode, depth, .pixels)
+        for psb in [false, true] {
+            let layers = try #require(Kit.tags(try Self.tiff(d, layers: true, forcePSB: psb).bytes).layers)
+            let mask = try #require(try PSDTIFF.ImageSourceData.fromBytes(layers).data.globalLayerMask)
+            #expect([UInt8](mask.data) == [0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 50, 128, 0], "\(mode) \(depth)")
+        }
+        #expect(try PSDFile(bytes: Kit.export(d, "x.psd").bytes).globalLayerMask?.data.isEmpty == true)
+    }
+
     /// Advanced Blending, fill opacity, channel restrictions and Blend If survive a layered TIFF
     /// with its layer data in either byte order: the encoder's own, and the other one made by
     /// transcoding the tag (the same length, spliced in place).

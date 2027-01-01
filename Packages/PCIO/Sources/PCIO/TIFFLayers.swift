@@ -105,6 +105,19 @@ enum TIFFLayers {
         return ImportResult(document: doc, warnings: warnings)
     }
 
+    /// The global layer mask Photoshop writes when none is set (big-endian, as `ImageSourceData` holds
+    /// it): overlay colour space 0, colour (65535, 0, 0, 0), opacity 50, kind 128 and a filler.
+    static let photoshopGlobalMask: [UInt8] = [0, 0, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 50, 128, 0]
+
+    /// The PSD model's layer data for tag 37724. An empty `LMsk` block is fine in a PSD, but Photoshop
+    /// rejects it in a TIFF ("There was a problem reading the layer data") and offers only the
+    /// composite (photocraft #9095), so it gets Photoshop's own.
+    static func source(_ file: PSDFile) -> PSDTIFF.ImageSourceData {
+        var d = PSDTIFF.ImageSourceData.fromPSD(file)
+        if let m = d.globalLayerMask, m.data.isEmpty { d.globalLayerMask = PSDGlobalLayerMask(data: photoshopGlobalMask) }
+        return d
+    }
+
     /// Saves `doc` as a layered TIFF. Documents whose colour mode a TIFF cannot hold here (Lab)
     /// are saved flat, with a warning.
     static func exportLayered(_ doc: Document, _ options: IOOptions) throws -> ExportResult {
@@ -127,7 +140,7 @@ enum TIFFLayers {
         let order: PSDTIFF.ByteOrder = LayeredTIFF.writesLittleEndian ? .little : .big
         let layers: [UInt8]
         do {
-            let (b, lw) = try PSDTIFF.ImageSourceData.fromPSD(file).toBytes(order)
+            let (b, lw) = try source(file).toBytes(order)
             layers = b
             warnings += lw.map { "layer data: \($0)" }
         } catch { throw PCIOError.wrap(error) }

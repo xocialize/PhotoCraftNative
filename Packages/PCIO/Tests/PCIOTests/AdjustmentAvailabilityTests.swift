@@ -9,6 +9,7 @@ import Foundation
 import PCDocument
 import PCFoundation
 import PCIOCore
+import PCIOFormats
 import PCIOMaps
 import PCPSD
 import Testing
@@ -126,6 +127,19 @@ import Testing
             #expect(r.warnings.filter { $0.contains("\"lut\"") && $0.contains("empty pixel layer") }.count == 1, "\(r.warnings)")
             #expect(try DocumentIO.importFile(name: "a.psd", bytes: r.bytes, options: options).document.layers.last?.content == .adjustment(adj))
         }
+    }
+
+    /// A layered TIFF holds the same Color Lookup as a PSD: with the profile in RGB, without one in CMYK.
+    @Test(arguments: [(ColorMode.rgb, SampleType.u8), (.rgb, .u16), (.cmyk, .u8)])
+    func aLayeredTIFFHoldsTheSameLookup(_ mode: ColorMode, _ depth: SampleType) throws {
+        var options = IOOptions(compositor: MapsKit.compositor)
+        options.tiffLayers = true
+        let lut: [Float] = (0 ..< 8).flatMap { i in [Float((i >> 2) & 1), Float(i & 1), Float((i >> 1) & 1)] }
+        let d = Self.lookupDocument(.colorLookup(.init(name: "turn.cube", lut: lut, size: 2, tetrahedral: false, dither: false)), depth, mode: mode)
+        let psd = try #require(try PSDFile(bytes: DocumentIO.export(d, as: "a.psd", options: options).bytes).layers.last?.block("clrL"))
+        let tags = try #require(LayeredTIFF.photoshopTags(DocumentIO.export(d, as: "a.tif", options: options).bytes)?.layers)
+        let tiff = try #require(try PSDTIFF.ImageSourceData.fromBytes(tags).data.layerInfo?.layers.last?.block("clrL"))
+        #expect(tiff.data == psd.data && AdjustMap.lookupLacksProfile([UInt8](tiff.data)) == (mode != .rgb), "\(mode) \(depth)")
     }
 
     /// A file saved before the profile was written gets one on its next save, though the layer didn't change. A block
