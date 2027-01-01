@@ -214,7 +214,8 @@ enum PerspectiveCropCommands: CommandModule {
         let bg = s.tools.background
         try AnalysisCommands.compound(s, "Perspective Crop") { s in
             if rasterize { _ = try ExtraCommands.rasterizeAll(s) }
-            try s.edit("Perspective Crop") { doc, _ in
+            let step = CanvasStep.perspective(corners: q, map: map, size: PixelSize(width: w, height: h), interpolation: interp, resolution: res)
+            try s.edit("Perspective Crop", canvas: step) { doc, _ in
                 apply(&doc, q, map, (w, h), interp, bg)
                 if let r = res { doc.resolutionDpi = r }
             }

@@ -146,6 +146,7 @@ extension Session {
             // File identity is not a history step; a stale revision (an edit since) stays dirty.
             try updateDocument(at: i) { d in
                 if d.revision == job.revision { d.savedTo(job.path) } else { d.path = job.path }
+                d.opened.saved = job.document.canvasTrail
                 d.sourceReadOnly = false
             }
             discardRecovery(job.docId)

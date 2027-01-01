@@ -1255,7 +1255,7 @@ enum VectorCommands: CommandModule {
             case .success:
                 st.history.setCurrentLayers(prior)
                 st.history.record(label, before: before, layers: st.layerTarget)
-                _ = st.history.trim(st.doc)
+                st.trimHistory()
                 st.coalesce = nil
             case .failure:
                 st.doc = before

@@ -299,6 +299,9 @@ public struct Document: Equatable, Sendable {
         public init(layer: LayerId, pixels: Surface, indices: Surface) { self.layer = layer; self.pixels = pixels; self.indices = indices }
     }
 
+    /// Where the document stands among the changes of its canvas since it was opened. No content: `==` ignores it.
+    public var canvasTrail = CanvasTrail()
+
     /// Lazily built `LayerId → LayerPath` index (shared by copies until either changes its tree).
     var index = LayerIndex()
 

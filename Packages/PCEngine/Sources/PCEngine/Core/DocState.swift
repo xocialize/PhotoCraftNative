@@ -57,8 +57,14 @@ public struct DocState: Sendable {
     /// Module view state (Channels-panel target, isolated layers, collapsed effects, floating
     /// selection, colour samplers, symmetry…): not history, not saved with the document.
     public var view = StateStore()
+    /// The document as it was opened or created, for `BeforeImage`: neither history nor saved with the document.
+    var opened: OpenedImage
 
     public init(doc: Document, path: String? = nil, maxStates: Int = 50, maxBytes: Int = 0) {
+        // A copy of another document starts afresh: that one's canvas changes are not its own.
+        var doc = doc
+        doc.canvasTrail = CanvasTrail()
+        opened = OpenedImage(doc)
         let active = doc.topLayer
         var h = History(maxStates: maxStates)
         h.maxBytes = maxBytes
@@ -104,6 +110,7 @@ public struct DocState: Sendable {
         if doc.name != name { doc.name = name }
         self.path = path
         savedRevision = revision
+        opened.saved = doc.canvasTrail
     }
 
     /// The last component of `path`, `/` or `\\` separated (photocraft `file_name`).

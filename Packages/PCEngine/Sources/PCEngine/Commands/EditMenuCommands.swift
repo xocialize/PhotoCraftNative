@@ -214,7 +214,8 @@ enum EditMenuCommands: CommandModule {
 
     static func historyBytes(_ s: Session, all: Bool) -> Int {
         let docs = all ? s.documents : (s.active.map { [$0] } ?? [])
-        return docs.reduce(0) { $0 + $1.history.uniqueBytes($1.doc) }
+        // What the opened image holds too is not freed with the history.
+        return docs.reduce(0) { $0 + $1.history.uniqueBytes($1.doc, and: $1.opened.documents) }
     }
 
     /// The session's clipboards: Edit › Copy's pixels (EditCommands) and Copy Layer Style's

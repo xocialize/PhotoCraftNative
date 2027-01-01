@@ -32,6 +32,7 @@ Both depend on `../PCFoundation` only. `PCHistory` depends on `PCDocument` (as o
 | `doc/src/lib.rs` `Guides`, `GuideColor`, `ColorIndicates`, `AlphaChannel`, `Metadata`, `Document`, `FileEncoding`, `LayerPath`, tree helpers | `PCDocument/Document.swift` | `from_rgba` → `PixelFormat.components(fromRGBA:)` |
 | (new) | `PCDocument/LayerTree.swift` | id → path index, navigation, placements, insert/move/group/ungroup, `reassignLayerIds` |
 | (new) | `PCDocument/LayerProperties.swift` | a layer's pixel-free properties as one value (`SetLayerProps`) |
+| (new) | `PCDocument/CanvasTrail.swift` | `Document.canvasTrail`: where PCEngine keeps the canvas changes since the document was opened; no content, `==` ignores it |
 | `doc/src/adjust.rs` | `PCDocument/Adjust.swift` | curve maps, `lut3d_len`, `HueRange` maths, every `Adjustment` |
 | (new; Compositor's settings, MIT, © 2026 Wonder Assembly LLC) | `PCDocument/FilterAdjustment.swift` | `Adjustment.filter(FilterAdjustment)`: Grain, Add Noise, Gaussian Blur, Motion Blur over the composite beneath (AB-T-0258); settings, ranges and defaults are Compositor's; JSON `{"Filter":{"Grain":{…}}}`; `.pcraft` format 3 |
 | `doc/src/advanced.rs` | `PCDocument/Advanced.swift` | |

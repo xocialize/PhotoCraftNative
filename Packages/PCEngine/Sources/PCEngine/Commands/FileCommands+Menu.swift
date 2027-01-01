@@ -96,6 +96,8 @@ extension FileCommands {
         }
         let layers = try s.updateActive { st -> Int in
             st.savedRevision = st.revision
+            // The file's canvas is the one it was saved with.
+            st.doc.canvasTrail = st.opened.saved
             return st.doc.layers.count
         }
         s.publish()
@@ -116,6 +118,7 @@ extension FileCommands {
         let path = try strParam(p, "path", cmd)
         guard var doc = s.active?.doc else { throw EngineError.noDocument }
         let saver = doc.id
+        let trail = doc.canvasTrail
         // A copy over the document's own file replaces it, and a flat or lossy format can't be
         // undone, so it takes an explicit `"overwrite": true` (photocraft #7437, `502d055c6`).
         if let own = s.active?.path, sameFile(path, own), p["overwrite"]?.boolValue != true {
@@ -129,6 +132,8 @@ extension FileCommands {
             doc.layers = [Layer(name: "Background", content: .raster(px))]
         }
         let warnings = try saveDoc(s, doc, path, opts) + s.detachOthers(from: path, savedBy: saver)
+        // Over the document's own file, the copy is what Revert reads.
+        if let own = s.active?.path, sameFile(path, own) { try s.updateActive { $0.opened.saved = trail } }
         return ["path": .string(path), "warnings": .strings(warnings)]
     }
 

@@ -68,7 +68,8 @@ extension Session {
             var history = before.history
             history.maxStates = st.history.maxStates
             history.maxBytes = st.history.maxBytes
-            if st.doc == before.doc {
+            // A canvas change that left the pixels alone (a blank canvas turned) is one all the same, for `BeforeImage`.
+            if st.doc == before.doc && st.doc.canvasTrail.last === before.doc.canvasTrail.last {
                 st.coalesce = before.coalesce
                 if before.clean { st.savedRevision = st.revision }
             } else {
@@ -77,7 +78,7 @@ extension Session {
                 st.coalesce = nil
             }
             st.history = history
-            st.history.trim(st.doc)
+            st.trimHistory()
             documents[i] = st
             hub.emit(.documentChanged(st.id, revision: st.revision, damage: .empty))
         }

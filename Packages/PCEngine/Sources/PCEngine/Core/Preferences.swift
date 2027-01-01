@@ -345,7 +345,7 @@ extension Session {
         for i in documents.indices {
             documents[i].history.maxStates = n
             documents[i].history.maxBytes = b
-            documents[i].history.trim(documents[i].doc)
+            documents[i].trimHistory()
         }
     }
 }

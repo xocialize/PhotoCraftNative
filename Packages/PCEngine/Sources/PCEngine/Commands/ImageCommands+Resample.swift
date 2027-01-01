@@ -129,9 +129,11 @@ extension ImageCommands {
             // Color Sampler points scale with the pixels (the same map `transformGeometry` applies).
             SamplerMap.set(s, samplerMap)
         }
-        try s.edit("Image Size") { doc, _ in
-            if let r = dpi { doc.resolutionDpi = min(max(r, 1), 10_000) }
-            guard let filter = resampleFilter(resample, up: nw > ow || nh > oh) else { return }
+        let filter = resampleFilter(resample, up: nw > ow || nh > oh)
+        let step = CanvasStep.resize(filter.map { ImageResample(size: PixelSize(width: nw, height: nh), filter: $0) }, resolution: dpi.map(clampedDpi))
+        try s.edit("Image Size", canvas: step) { doc, _ in
+            if let r = dpi { doc.resolutionDpi = clampedDpi(r) }
+            guard let filter else { return }
             resampleDocument(&doc, nw, nh, filter)
         }
         // The size the document has now: without resampling `width`/`height` are ignored (#1815).
@@ -140,6 +142,9 @@ extension ImageCommands {
         if let enlarger { out = out.setting("enlarger", enlarger) }
         return out
     }
+
+    /// The resolution (ppi) Image Size gives a document asked for `dpi`.
+    static func clampedDpi(_ dpi: Float) -> Float { min(max(dpi, 1), 10_000) }
 
     /// The filter `method` resamples with (nil: none); Automatic picks Preserve Details for an enlargement.
     static func resampleFilter(_ method: Method, up: Bool) -> Resample? {
@@ -167,6 +172,8 @@ extension ImageCommands {
         let lands = plan.lands(on: target)
         let (sx, sy) = (Double(target.width) / Double(mid.width), Double(target.height) / Double(mid.height))
         let label = "Image Size"
+        // "Before" is the opened image, which no enlarger has touched: it resamples as it would without one.
+        let step = CanvasStep.resize(ImageResample(size: target, filter: rest), resolution: dpi.map(clampedDpi))
         return try s.runAsyncJob(label, lockDocument: true, work: { ctx in
             var layers: [(LayerId, Surface, PixelRect)] = []
             func collect(_ ls: [Layer]) {
@@ -192,7 +199,7 @@ extension ImageCommands {
             }
             try ctx.check()
             var doc = base
-            if let r = dpi { doc.resolutionDpi = min(max(r, 1), 10_000) }
+            if let r = dpi { doc.resolutionDpi = clampedDpi(r) }
             // What the enlarger doesn't take (type, shape and smart object pixels) resamples from the old size.
             resampleDocument(&doc, target.width, target.height, rest, enlarged: enlarged)
             let t = TransactionBuilder.transaction(label, from: base, to: doc)
@@ -201,9 +208,9 @@ extension ImageCommands {
             // Set here, not when the job starts: a command run meanwhile would drop the map.
             SamplerMap.set(s, samplerMap)
             if rebased {
-                try s.commit(out.transaction, active: out.active)
+                try s.commit(out.transaction, active: out.active, canvas: step)
             } else {
-                try s.edit(label) { d, a in
+                try s.edit(label, canvas: step) { d, a in
                     d = out.doc
                     a = out.active
                 }
@@ -314,7 +321,7 @@ extension ImageCommands {
             // Color Sampler points follow the crop's origin shift too (the rotation moved them above).
             SamplerMap.set(s, .translate(-Double(target.x0), -Double(target.y0)))
             let ext = s.tools.background
-            try s.edit("Crop") { doc, _ in
+            try s.edit("Crop", canvas: .crop(target, delete: delete, target: cropTarget)) { doc, _ in
                 try cropDocument(&doc, cmd, target, deletePixels: delete, extension: ext)
                 doc.selection = nil
                 cropTarget.apply(&doc)

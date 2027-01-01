@@ -36,6 +36,7 @@ enum EngineModules {
         RedEyeCommands.self,
         ImageCommands.self,
         PerspectiveCropCommands.self,
+        BeforeImageCommands.self,
         SelectionCommands.self,
         SelectionBrushCommands.self,
         MagneticCommands.self,

@@ -176,10 +176,11 @@ public struct History: Sendable {
         ledger = nil
     }
 
-    /// Approximate unique pixel bytes held by history (tiles not shared with `current`).
-    public func uniqueBytes(_ current: Document) -> Int {
+    /// Approximate unique pixel bytes held by history (tiles not shared with `current`, nor with `others`).
+    public func uniqueBytes(_ current: Document, and others: [Document] = []) -> Int {
         var seen = Set<UInt64>()
         _ = tileBytes(current, &seen)
+        for d in others { _ = tileBytes(d, &seen) }
         return (undoStack + redoStack).reduce(0) { $0.addingSaturating(tileBytes($1.doc, &seen)) }
     }
 
@@ -190,6 +191,23 @@ public struct History: Sendable {
         var seen = Set<UInt64>()
         let own = tileBytes(current, &seen)
         return (undoStack + redoStack).reduce(own) { $0.addingSaturating(tileBytes($1.doc, &seen)) }
+    }
+
+    /// `pixelBytes` with the tiles only `others` hold.
+    public func pixelBytes(_ current: Document, and others: [Document]) -> Int {
+        var seen = Set<UInt64>()
+        if let ledger {
+            return ([current] + others).reduce(ledger.bytes) { total, doc in
+                var more = total
+                visitSurfaces(doc) { s in
+                    forEachTile(s) { key, size in
+                        if ledger.refs[key] == nil, seen.insert(key).inserted { more = more.addingSaturating(size) }
+                    }
+                }
+                return more
+            }
+        }
+        return ([current] + others + undoStack.map(\.doc) + redoStack.map(\.doc)).reduce(0) { $0.addingSaturating(tileBytes($1, &seen)) }
     }
 
     /// Keep pixel memory within `maxBytes`: the current document's tiles plus the tiles only

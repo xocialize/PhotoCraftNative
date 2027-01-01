@@ -398,34 +398,48 @@ public final class Session {
     /// `label`). When `body` throws, nothing changes.
     @discardableResult
     public func edit<R>(_ label: String, _ body: (inout Document, inout LayerId?) throws -> R) throws -> R {
+        try edit(label, canvas: nil, body)
+    }
+
+    /// `edit` for one that changes the canvas by `step`, which the document's `BeforeImage` takes along. An edit that
+    /// changes the canvas and names no step counts as a Canvas Size.
+    @discardableResult
+    func edit<R>(_ label: String, canvas step: CanvasStep?, _ body: (inout Document, inout LayerId?) throws -> R) throws -> R {
         guard let i = activeIndex, i < documents.count else { throw EngineError.noDocument }
         let before = documents[i].doc
         var doc = before
         var activeLayer = documents[i].activeLayer
         let r: R
         do { r = try body(&doc, &activeLayer) } catch { throw EngineError.wrap(error) }
-        finishEdit(index: i, label: label, before: before, after: doc, activeLayer: activeLayer, transaction: nil)
+        finishEdit(index: i, label: label, before: before, after: doc, activeLayer: activeLayer, transaction: nil, canvas: step)
         return r
     }
 
     /// Commits a prebuilt transaction (a brush stroke, an AI operation, a rebased job) to the
     /// active document as one step; `active` (when given) becomes the active layer.
     public func commit(_ transaction: EditTransaction, active newActive: LayerId?? = nil) throws {
+        try commit(transaction, active: newActive, canvas: nil)
+    }
+
+    /// `commit` for a transaction that changes the canvas by `step`, as `edit(_:canvas:_:)`.
+    func commit(_ transaction: EditTransaction, active newActive: LayerId?? = nil, canvas step: CanvasStep?) throws {
         guard let i = activeIndex, i < documents.count else { throw EngineError.noDocument }
         let before = documents[i].doc
         var doc = before
         do { _ = try transaction.apply(to: &doc) } catch { throw EngineError(error) }
         let a = newActive ?? documents[i].activeLayer
-        finishEdit(index: i, label: transaction.label, before: before, after: doc, activeLayer: a, transaction: transaction)
+        finishEdit(index: i, label: transaction.label, before: before, after: doc, activeLayer: a, transaction: transaction, canvas: step)
     }
 
-    func finishEdit(index i: Int, label: String, before: Document, after: Document, activeLayer: LayerId?, transaction: EditTransaction?) {
+    func finishEdit(index i: Int, label: String, before: Document, after: Document, activeLayer: LayerId?, transaction: EditTransaction?,
+                    canvas step: CanvasStep? = nil) {
         captureForHistoryGroup(index: i)
         var st = documents[i]
         let prior = st.layerTarget
         st.doc = after
         st.activeLayer = activeLayer
         for h in registry.hooks.afterEdit { h(self, &st, before) }
+        st.doc.canvasTrail = CanvasChange.trail(from: before, to: st.doc, by: step)
         st.fixSelection()
         // The hooks may have changed the document (colour-channel restriction): the transaction
         // is built from the final document unless the caller's still describes it.
@@ -437,7 +451,7 @@ public final class Session {
         if key == nil || st.coalesce != key || !st.history.canUndo {
             st.history.setCurrentLayers(prior)
             st.history.record(label, before: before, layers: layers)
-            st.history.trim(st.doc)
+            st.trimHistory()
         } else {
             st.history.setCurrentLayers(layers)
         }

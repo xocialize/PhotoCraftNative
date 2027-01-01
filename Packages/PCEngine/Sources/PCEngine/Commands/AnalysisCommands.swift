@@ -165,7 +165,7 @@ enum AnalysisCommands: CommandModule {
                 // As in `Session.edit`: undo targets what was selected just before the step (#1356).
                 st.history.setCurrentLayers(prior)
                 st.history.record(label, before: before, layers: st.layerTarget)
-                st.history.trim(st.doc)
+                st.trimHistory()
                 st.coalesce = nil
                 st.lastTransaction = TransactionBuilder.transaction(label, from: before, to: st.doc)
             case .failure:

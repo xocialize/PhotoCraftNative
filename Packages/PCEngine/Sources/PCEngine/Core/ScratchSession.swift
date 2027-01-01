@@ -134,6 +134,7 @@ public final class ScratchSession {
             scratch.selectedLayerIds = from.selectedLayerIds
             scratch.layerAnchor = from.layerAnchor
             scratch.view = from.view
+            scratch.opened = from.opened
         }
     }
 }

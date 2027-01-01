@@ -10,8 +10,8 @@ and error messages are kept verbatim, and photocraft's tests are ported one for 
 
 All 892 command ids of photocraft's catalogue are registered with photocraft's label, menu path,
 shortcut and params notation: **887 implemented, 5 stubbed** (`plugin.*`, the WebAssembly plug-in
-host), **0 not registered**. 22 more ids are registered that the catalogue doesn't have: the Selection Brush
-(`select.brush`, newer than the catalogue), the
+host), **0 not registered**. 24 more ids are registered that the catalogue doesn't have: the Selection Brush
+(`select.brush`) and the Before image (`document.before`, `document.openBefore`), newer than the catalogue, the
 seven File-menu ids its app shell owns (`file.open`, `file.save`, `file.saveAs`,
 `file.export.exportAs`, `file.export.quickExportAsPng`, `file.clearRecent`, `file.removeRecent`),
 nine PCIntelligence commands, `layer.layerMask.copy` (AB-T-0324, the Layers panel's mask drag), and the four filter adjustment layers (AB-T-0258:
@@ -45,6 +45,7 @@ option types PCIntelligence's operations take); the official MCP `swift-sdk` 0.1
   `ParamSchema.swift` (photocraft's params notation → JSON Schema), `Jobs.swift` (background jobs:
   progress, cancel, document lock, rebase), `Transactions.swift` (before/after → PCHistory
   `DocumentOp`s, damage), `DocState.swift` (per-document state, `StateKey` module state),
+  `BeforeImage.swift` (the opened image, carried along with the canvas),
   `Events.swift` (`SessionEvent`, `EventHub`, `SnapshotStore`), `ChannelTargets.swift` (Channels
   panel targets: masks, alpha channels, Quick Mask), `Preferences.swift` + `PersistedPreferences.swift`,
   `Services.swift` (file system, clipboard, clock, renderer, intelligence), `Inspect.swift`, `JSON.swift`,
@@ -517,6 +518,21 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
   a point that has a pressure is a pen's. Tests: `SmoothingCommandTests`.
 * **`path.deleteAnchor` fits the join** (photocraft #33144): the neighbours' facing handles are fitted to the two segments
   the new one replaces. Setting a path without the anchor (`path.set`) doesn't.
+* **The Before image** (photocraft #28251, `before_image_cmds.rs`). `Session.beforeImage()` is the document as it was opened
+  or created, with the canvas changes it has had since: rotation, flips, Image Size, Crop, Trim, Canvas Size and the room
+  an artboard makes. Nothing of it is in the history or a file. Every edit that changes the canvas passes its `CanvasStep`
+  to `edit(_:canvas:)`; without one, a change of `Document.size` counts as a Canvas Size. So **a new command that resizes,
+  turns or crops the canvas has to pass its step**. The steps hang on `Document.canvasTrail`, which `==` ignores, so undo,
+  redo and snapshots bring their own. Different from photocraft:
+  - Once a change uncovers area the opened image didn't have (a larger canvas, a free rotation, a Perspective Crop), the
+    changes are made on the opened image as **one layer**, where photocraft masks each layer at the opened canvas. All of it
+    then looks as opened, gradients, knockouts and filter layers too, and the new area is transparent. In exchange type and
+    shapes are resampled by a free rotation, and a shadow turns with the picture, where the current image keeps its light.
+  - A rotation by any angle drops the guides here, so "before" has none either.
+  - Image Size through an enlarger resamples "before" without it.
+  - The opened image and the last one made count towards `History.maxBytes` and go before an undo step does
+    (`DocState.trimHistory`); after that `beforeImage()` throws.
+  Tests: `BeforeImageTests`.
 * **Deep nesting.** Debug builds recurse through `Equatable` on 100 nested groups (photocraft's cap);
   the tests that build them run on an 8 MB thread. Release frames are far smaller.
 

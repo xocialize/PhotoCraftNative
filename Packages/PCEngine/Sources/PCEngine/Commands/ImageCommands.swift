@@ -139,6 +139,7 @@ public enum ImageCommands: CommandModule {
         for i in doc.channels.indices { doc.channels[i].surface = translateSurface(doc.channels[i].surface, dx, dy) }
         if var q = doc.quickMask { q.surface = translateSurface(q.surface, dx, dy); doc.quickMask = q }
         if let sel = doc.selection { doc.selection = translateSurface(sel, dx, dy) }
+        doc.canvasTrail.shift &+= SIMD2(dx, dy)
         // Type, shapes, smart objects, vector masks, paths, guides, slices, notes… (caches above
         // are already translated exactly).
         CanvasGeometry.transformGeometry(&doc, .translate(Double(dx), Double(dy)))
@@ -236,7 +237,7 @@ public enum ImageCommands: CommandModule {
             throw bad(cmd, "a document with a Background can't take a transparent extension: name a color, or make the Background a layer first")
         }
         SamplerMap.set(s, .translate(Double(dx), Double(dy)))
-        try s.edit("Canvas Size") { doc, _ in
+        try s.edit("Canvas Size", canvas: .canvas(shift: SIMD2(dx, dy), size: PixelSize(width: nw, height: nh))) { doc, _ in
             try translateDocument(&doc, cmd, dx, dy)
             doc.size = PixelSize(width: nw, height: nh)
             CanvasGeometry.refresh(&doc, .shapes)
@@ -381,7 +382,7 @@ public enum ImageCommands: CommandModule {
         if r.isEmpty { throw EngineError.other("nothing to crop: pass x/y/width/height or make a selection") }
         SamplerMap.set(s, .translate(-Double(r.x0), -Double(r.y0)))
         let ext = s.tools.background
-        try s.edit("Crop") { doc, _ in
+        try s.edit("Crop", canvas: .crop(r, delete: delete, target: target)) { doc, _ in
             try cropDocument(&doc, cmd, r, deletePixels: delete, extension: ext)
             doc.selection = nil
             target.apply(&doc)
@@ -421,7 +422,7 @@ public enum ImageCommands: CommandModule {
                           x1: side("right") ? canvas.x0 + Int32(x1) : canvas.x1, y1: side("bottom") ? canvas.y0 + Int32(y1) : canvas.y1)
         SamplerMap.set(s, .translate(-Double(r.x0), -Double(r.y0)))
         let ext = s.tools.background
-        try s.edit("Trim") { doc, _ in try cropDocument(&doc, "image.trim", r, deletePixels: true, extension: ext) }
+        try s.edit("Trim", canvas: .crop(r, delete: true, target: CropTarget(filter: .bicubic))) { doc, _ in try cropDocument(&doc, "image.trim", r, deletePixels: true, extension: ext) }
         return ["x": .int(Int(r.x0)), "y": .int(Int(r.y0)), "width": .int(r.width), "height": .int(r.height)]
     }
 

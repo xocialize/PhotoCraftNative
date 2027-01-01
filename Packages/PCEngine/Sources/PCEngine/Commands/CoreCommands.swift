@@ -695,7 +695,7 @@ enum CoreCommands: CommandModule {
         return items.map { id, label, step, t in
             CommandSpec(id, label, menu: ["Image", "Image Rotation"], module: m, enabled: Pre.hasDoc) { s, _ in
                 if let d = s.active { SamplerMap.set(s, t.affine(Double(d.doc.size.width), Double(d.doc.size.height))) }
-                try s.edit(step) { doc, _ in CanvasGeometry.turnCanvas(&doc, t) }
+                try s.edit(step, canvas: .turn(t)) { doc, _ in CanvasGeometry.turnCanvas(&doc, t) }
                 return .null
             }
         }

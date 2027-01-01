@@ -33,6 +33,55 @@ extension ModeCommands {
         return PCAffine(a: cs, b: sn, c: -sn, d: cs, e: nx - (cs * cx - sn * cy), f: ny - (sn * cx + cs * cy))
     }
 
+    /// Turns the whole document by `deg` clockwise on a canvas that grows to fit. The Background stays one, over `bg`.
+    static func rotateDocument(_ doc: inout Document, _ deg: Double, _ interp: Interp, background bg: SIMD4<Float>) throws {
+        let old = doc.size
+        let new = rotatedSize(old, deg)
+        let a = rotation(old, new, deg)
+        let h = Homography([a.a, a.c, a.e, a.b, a.d, a.f, 0, 0, 1])
+        doc.size = new
+        let canvas = doc.bounds
+        let fmt = doc.pixelFormat
+        let backgroundId = doc.background?.id
+        for i in doc.layers.indices {
+            try doc.updateLayer(at: [i]) { l in
+                if l.id == backgroundId, case .raster = l.content {
+                    // The Background stays a Background: rotated pixels over the background colour.
+                    l.withRaster { surf in
+                        let rotated = Transform.warpSurface(surf, srcRect: surf.contentBounds, h: h, interp: interp)
+                        var base = Surface(format: fmt)
+                        base.fill(canvas, with: fmt.components(fromRGBA: bg))
+                        FloatCommands.compositeOver(&base, rotated)
+                        base.prune()
+                        surf = base
+                    }
+                    if var m = l.mask {
+                        m.surface = TransformCommands.warpGray(m.surface, h, interp)
+                        l.mask = m
+                    }
+                } else {
+                    // Rotating the whole image moves locked layers too, including inside groups.
+                    try withReleasedMovementLocks(&l) { try TransformCommands.transformLayer(nil, Locks(), &$0, h, a, interp) }
+                }
+                // What Free Transform leaves alone: unlinked vector masks, gradient angles, artboards…
+                CanvasGeometry.transformLayerGeometry(&l, a, content: false)
+            }
+        }
+        CanvasGeometry.transformDocMarks(&doc, a)
+        for i in doc.channels.indices { doc.channels[i].surface = TransformCommands.warpGray(doc.channels[i].surface, h, interp) }
+        if var q = doc.quickMask {
+            q.surface = TransformCommands.warpGray(q.surface, h, interp)
+            doc.quickMask = q
+        }
+        if let sel = doc.selection {
+            let w = TransformCommands.warpGray(sel, h, .bilinear)
+            doc.selection = w.contentBounds.isEmpty ? nil : w
+        }
+        // Type, shapes and smart objects re-render from their new geometry.
+        CanvasGeometry.refresh(&doc, .all)
+        doc.guides = Guides()
+    }
+
     /// Image › Image Rotation › Arbitrary (photocraft `rotate_arbitrary`).
     static func rotateArbitrary(_ s: Session, _ p: JSONValue) throws -> JSONValue {
         let cmd = "image.rotation.arbitrary"
@@ -55,53 +104,9 @@ extension ModeCommands {
         guard let old = s.active?.doc.size else { throw EngineError.noDocument }
         SamplerMap.set(s, rotation(old, rotatedSize(old, deg), deg))
         let interp = Interp(parsing: p["interpolation"]?.stringValue ?? "bicubic")
-        let size = try s.edit("Rotate Canvas") { doc, _ -> PixelSize in
-            let old = doc.size
-            let new = rotatedSize(old, deg)
-            let a = rotation(old, new, deg)
-            let h = Homography([a.a, a.c, a.e, a.b, a.d, a.f, 0, 0, 1])
-            doc.size = new
-            let canvas = doc.bounds
-            let fmt = doc.pixelFormat
-            let backgroundId = doc.background?.id
-            for i in doc.layers.indices {
-                try doc.updateLayer(at: [i]) { l in
-                    if l.id == backgroundId, case .raster = l.content {
-                        // The Background stays a Background: rotated pixels over the background colour.
-                        l.withRaster { surf in
-                            let rotated = Transform.warpSurface(surf, srcRect: surf.contentBounds, h: h, interp: interp)
-                            var base = Surface(format: fmt)
-                            base.fill(canvas, with: fmt.components(fromRGBA: bg))
-                            FloatCommands.compositeOver(&base, rotated)
-                            base.prune()
-                            surf = base
-                        }
-                        if var m = l.mask {
-                            m.surface = TransformCommands.warpGray(m.surface, h, interp)
-                            l.mask = m
-                        }
-                    } else {
-                        // Rotating the whole image moves locked layers too, including inside groups.
-                        try withReleasedMovementLocks(&l) { try TransformCommands.transformLayer(nil, Locks(), &$0, h, a, interp) }
-                    }
-                    // What Free Transform leaves alone: unlinked vector masks, gradient angles, artboards…
-                    CanvasGeometry.transformLayerGeometry(&l, a, content: false)
-                }
-            }
-            CanvasGeometry.transformDocMarks(&doc, a)
-            for i in doc.channels.indices { doc.channels[i].surface = TransformCommands.warpGray(doc.channels[i].surface, h, interp) }
-            if var q = doc.quickMask {
-                q.surface = TransformCommands.warpGray(q.surface, h, interp)
-                doc.quickMask = q
-            }
-            if let sel = doc.selection {
-                let w = TransformCommands.warpGray(sel, h, .bilinear)
-                doc.selection = w.contentBounds.isEmpty ? nil : w
-            }
-            // Type, shapes and smart objects re-render from their new geometry.
-            CanvasGeometry.refresh(&doc, .all)
-            doc.guides = Guides()
-            return new
+        let size = try s.edit("Rotate Canvas", canvas: .rotate(degrees: deg, interpolation: interp)) { doc, _ -> PixelSize in
+            try rotateDocument(&doc, deg, interp, background: bg)
+            return doc.size
         }
         return ["width": .int(size.width), "height": .int(size.height)]
     }

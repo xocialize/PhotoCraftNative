@@ -237,7 +237,8 @@ public enum FloatCommands: CommandModule {
 
     /// Commands that leave a floating piece floating: its own, and ones that don't touch documents.
     static func keepsFloating(_ id: String) -> Bool {
-        id == "select.float" || id == "select.drop" || ["view.", "window.", "help.", "prefs."].contains { id.hasPrefix($0) }
+        [BeforeImageCommands.read, BeforeImageCommands.open, "select.float", "select.drop"].contains(id)
+            || ["view.", "window.", "help.", "prefs."].contains { id.hasPrefix($0) }
     }
 
     /// Before any command: Undo puts a floating piece back (and is used up: returns its result);
