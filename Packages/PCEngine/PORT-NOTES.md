@@ -528,6 +528,7 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
     changes are made on the opened image as **one layer**, where photocraft masks each layer at the opened canvas. All of it
     then looks as opened, gradients, knockouts and filter layers too, and the new area is transparent. In exchange type and
     shapes are resampled by a free rotation, and a shadow turns with the picture, where the current image keeps its light.
+  - An opened image past 2³⁰ pixels that has to be drawn as one layer first has no "before" (`FileCommands.maxFlattenPixels`).
   - A rotation by any angle drops the guides here, so "before" has none either.
   - Image Size through an enlarger resamples "before" without it.
   - The opened image and the last one made count towards `History.maxBytes` and go before an undo step does

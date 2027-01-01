@@ -233,6 +233,57 @@ enum BeforeKit {
         try K.aligned(s, "perspective crop over hidden pixels")
     }
 
+    /// What a crop only hid of a shape shows in "before" where a Perspective Crop reaches back over it. (The current image
+    /// loses it here: Perspective Crop makes pixels of what the shape shows on the canvas. photocraft keeps the shape.)
+    @Test func aPerspectiveCropReadsThePartOfAShapeAnEarlierCropHid() throws {
+        var doc = K.document([Layer(name: "Shape", content: .shape(ShapeLayer(path: K.path(10, 10, 50, 40), fill: .solid(.rgb(0, 1, 0)))))])
+        CanvasGeometry.refresh(&doc, .shapes)
+        let s = K.open(doc)
+        try s.execute("image.crop", ["x": 20, "y": 5, "width": 60, "height": 50, "deleteCroppedPixels": false])
+        try s.execute("image.perspectiveCrop", ["corners": [[-20, 5], [50, 5], [50, 45], [-20, 45]], "width": 70, "height": 40])
+        #expect(try K.bounds(#require(s.active?.doc), K.green) == K.rect(20, 0, 50, 30))
+        #expect(try K.bounds(K.before(s), K.green) == K.rect(10, 0, 50, 30))
+    }
+
+    /// A canvas change that runs in the background takes "before" along when it lands, and no edit of another document made
+    /// meanwhile does.
+    @Test func aCanvasChangeInTheBackgroundMovesBeforeOfItsOwnDocument() throws {
+        for (id, p) in [("image.imageSize", ["width": 40] as JSONValue), ("image.rotation.arbitrary", ["angle": 7]), ("image.imageRotation.90cw", [:]),
+                        ("image.canvasSize", ["width": 100, "height": 70]), ("image.crop", ["x": 5, "y": 5, "width": 60, "height": 50, "angle": 12])] {
+            let inline = K.open(K.picture())
+            try inline.execute(id, p)
+            let s = K.open(K.picture())
+            let started = try s.start(id, p)
+            s.addDocument(K.picture())
+            try K.paint(s)
+            let other = try K.before(s)
+            if case .job(let job) = started { _ = try s.waitJob(job) }
+            #expect(try K.before(s) == other, "\(id): the other document's")
+            let was = try s.beforeImage(0).document()
+            #expect(try K.flat(was) == K.flat(K.before(inline)), "\(id)")
+        }
+    }
+
+    /// A small crop of a canvas past the limit for drawing it whole has a "before" as long as the opened image is one layer.
+    /// What would have to be drawn first refuses, and says so.
+    @Test func aHugeCanvasHasABeforeWhereItNeedNotBeDrawnWhole() throws {
+        var doc = K.document([K.pixels(K.square, K.red)])
+        doc.size = PixelSize(width: 60_000, height: 60_000)
+        for (id, p) in [("image.crop", ["x": 0, "y": 0, "width": 60, "height": 50, "angle": 12] as JSONValue),
+                        ("image.perspectiveCrop", ["corners": [[5, 5], [70, 8], [75, 55], [2, 50]], "width": 70, "height": 50])] {
+            let s = K.open(doc)
+            try s.execute(id, p)
+            try K.aligned(s, id)
+        }
+        doc.layers.append(Layer(name: "Gradient", content: .fill(.gradient(GradientFill(stops: [ColorStop(0, .black), ColorStop(1, .white)], angle: 0,
+                                                                                         scale: 1, style: .linear, reverse: false, align: false)))))
+        let s = K.open(doc)
+        #expect(try s.beforeImage().document().size == doc.size, "as opened")
+        try s.execute("image.canvasSize", ["width": 60_100, "height": 60_000, "anchor": "topLeft"])
+        #expect(throws: (any Error).self) { try s.beforeImage().document() }
+        #expect(throws: (any Error).self) { try s.execute("document.before") }
+    }
+
     // MARK: What does not move it
 
     @Test func beforeNeedsNoSnapshotAndNoEarlyHistoryState() throws {
@@ -416,6 +467,23 @@ enum BeforeKit {
             ("a fill with a shadow", with(fill) { $0.effects = out }),
             ("a fill with both masks and a shadow", with(fill) { $0.vectorMask = wide; $0.mask = mask(); $0.effects = out }),
         ]
+        // What it is clipped to, what is clipped to it, and what is beneath its group where it knocks out to that.
+        let across2 = K.rect(5, 5, 98, 55)
+        let soft = { (c: SIMD4<Float>) in
+            with(K.pixels(K.rect(20, 20, 65, 40), c)) {
+                $0.vectorMask = VectorMask(path: K.path(20, 10, 90, 40), feather: 4)
+                $0.mask = .revealAll()
+                $0.effects = out
+                $0.advanced.vectorMaskHidesEffects = true
+            }
+        }
+        let clipped = { (l: Layer) in with(l) { $0.clipped = true; $0.blend = .multiply } }
+        let hole = with(soft(K.green)) { $0.fillOpacity = 0; $0.advanced.knockout = .shallow }
+        for (what, layers) in [("clipped to a base", [K.pixels(across2), clipped(soft(K.red))]),
+                               ("a base with a layer clipped to it", [soft(K.green), clipped(K.pixels(across2, K.red))]),
+                               ("a knockout in a group", [K.pixels(across2, K.red), Layer.group("Group", [K.pixels(across2), hole])])] {
+            try K.addedAreaStaysTransparent(what, K.document(layers))
+        }
         for (what, layer) in cases {
             var doc = K.document([layer])
             CanvasGeometry.refresh(&doc, .shapes)

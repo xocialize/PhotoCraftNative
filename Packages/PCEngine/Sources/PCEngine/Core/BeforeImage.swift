@@ -292,6 +292,10 @@ public struct BeforeImage: Sendable {
             // One layer is its own composite: its pixels stay the file's.
             pixels = own.cut(to: doc.bounds)
         } else {
+            let (w, h) = (doc.size.width, doc.size.height)
+            if UInt64(max(w, 0)) * UInt64(max(h, 0)) > FileCommands.maxFlattenPixels {
+                throw EngineError.other("the image as it was opened, \(w) × \(h) pixels, is too large to draw")
+            }
             pixels = try renderer.compositeToSurface(doc, format: doc.pixelFormat)
         }
         layer.withRaster { $0 = pixels }
