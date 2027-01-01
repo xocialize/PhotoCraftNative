@@ -304,9 +304,24 @@ public final class DocumentCompositor: @unchecked Sendable {
         try renderBands(doc, rect: rect ?? doc.bounds, effectArea: effectArea) { band in
             let b = background.map { band.over(background: $0) } ?? band
             var data = [Float](repeating: 0, count: b.px.count * n)
-            for (i, p) in b.px.enumerated() {
-                let v = format.alpha && (p.w <= 0 || p.w.isNaN) && empty.count == n ? empty : format.components(fromRGBA: p)
-                for k in 0..<n { data[i * n + k] = v[k] }
+            if format.mode == .rgb, empty.count == n {
+                // `components(fromRGBA:)` without an array for every pixel.
+                data.withUnsafeMutableBufferPointer { out in
+                    for (i, p) in b.px.enumerated() {
+                        let o = i * n
+                        if format.alpha && (p.w <= 0 || p.w.isNaN) {
+                            for k in 0..<n { out[o + k] = empty[k] }
+                            continue
+                        }
+                        (out[o], out[o + 1], out[o + 2]) = (p.x, p.y, p.z)
+                        if format.alpha { out[o + 3] = p.w }
+                    }
+                }
+            } else {
+                for (i, p) in b.px.enumerated() {
+                    let v = format.alpha && (p.w <= 0 || p.w.isNaN) && empty.count == n ? empty : format.components(fromRGBA: p)
+                    for k in 0..<n { data[i * n + k] = v[k] }
+                }
             }
             s.writeRegion(b.rect, data)
         }

@@ -63,21 +63,32 @@ enum CanvasStep: Sendable {
 }
 
 /// A canvas change a document has had, and the one before it. Immutable, and shared by every copy of the document that had it.
+/// The first one is the document as it was opened, with no step: every `DocState` begins its own.
 final class CanvasChange: Sendable {
     /// Only `deinit` changes it.
     nonisolated(unsafe) private(set) var previous: CanvasChange?
-    let step: CanvasStep
-    /// The canvas it left.
-    let size: PixelSize
+    let step: CanvasStep?
+    /// Which `DocState`'s trail this is.
+    private let origin: Origin
     let uncovers: Bool
     /// The document had a Background, which the change gave the new area its colour: what an earlier change only hid of it is
     /// gone there.
     let coversBackground: Bool
 
-    private init(_ step: CanvasStep, on before: Document, to after: Document) {
-        previous = before.canvasTrail.last as? CanvasChange
+    private final class Origin: Sendable {}
+
+    private init() {
+        previous = nil
+        step = nil
+        origin = Origin()
+        uncovers = false
+        coversBackground = false
+    }
+
+    private init(_ step: CanvasStep, after previous: CanvasChange, on before: Document) {
+        self.previous = previous
         self.step = step
-        size = after.size
+        origin = previous.origin
         uncovers = step.uncovers(from: before.bounds)
         switch step {
         case .canvas, .crop: coversBackground = uncovers && before.background != nil
@@ -91,15 +102,27 @@ final class CanvasChange: Sendable {
         while isKnownUniquelyReferenced(&link) { link = link?.previous.take() }
     }
 
+    /// The trail of a document just opened.
+    static func opened() -> CanvasTrail {
+        var trail = CanvasTrail()
+        trail.last = CanvasChange()
+        return trail
+    }
+
     /// Where `after` stands, made of `before` by an edit that changed the canvas by `step`, or that names no change: then
     /// what it did to the canvas by itself (artboards) counts as a Canvas Size.
     static func trail(from before: Document, to after: Document, by step: CanvasStep?) -> CanvasTrail {
-        var trail = CanvasTrail()
-        trail.last = after.canvasTrail.last
-        // Another document put in place (a snapshot) brings its own.
-        if trail.last !== before.canvasTrail.last { return trail }
+        let last = before.canvasTrail.last as? CanvasChange ?? CanvasChange()
+        // An earlier state of the document put in place (a snapshot) brings its own. One the edit built anew, or took from
+        // another document, has nothing to bring: it follows on `before`.
+        if let own = after.canvasTrail.last as? CanvasChange, own !== last, own.origin === last.origin {
+            var trail = CanvasTrail()
+            trail.last = own
+            return trail
+        }
         let step = step ?? .canvas(shift: after.canvasTrail.shift, size: after.size)
-        if !step.isNothing(on: before.size) { trail.last = CanvasChange(step, on: before, to: after) }
+        var trail = CanvasTrail()
+        trail.last = step.isNothing(on: before.size) ? last : CanvasChange(step, after: last, on: before)
         return trail
     }
 
@@ -113,6 +136,8 @@ final class CanvasChange: Sendable {
             }
         }
         switch step {
+        case nil:
+            break
         case .turn(let turn):
             CanvasGeometry.turnCanvas(&doc, turn)
         case .rotate(let degrees, let interpolation):
@@ -144,11 +169,14 @@ struct OpenedImage: Sendable {
     /// nil once `release` gave it up.
     private(set) var document: Document?
     /// The canvas the document's file has, which Revert goes back to.
-    var saved = CanvasTrail()
+    var saved: CanvasTrail
     /// The last image made from it.
     fileprivate let made = Made()
 
-    init(_ document: Document) { self.document = document }
+    init(_ document: Document) {
+        self.document = document
+        saved = document.canvasTrail
+    }
 
     /// The documents it keeps in memory.
     var documents: [Document] { [document, made.value.withLock { $0?.document }].compactMap { $0 } }
@@ -182,14 +210,17 @@ struct OpenedImage: Sendable {
 /// its snapshots. Get one from `Session.beforeImage()` where the session lives, and make its `document()` anywhere.
 public struct BeforeImage: Sendable {
     private let opened: Document
-    private let change: CanvasChange?
+    private let change: CanvasChange
+    /// The document's canvas, which the image has to have.
+    private let size: PixelSize
     private let made: OpenedImage.Made
     private let renderer: EngineRenderer
 
     fileprivate init?(_ state: DocState, _ renderer: EngineRenderer) {
-        guard let document = state.opened.document else { return nil }
+        guard let document = state.opened.document, let last = state.doc.canvasTrail.last as? CanvasChange else { return nil }
         opened = document
-        change = state.doc.canvasTrail.last as? CanvasChange
+        change = last
+        size = state.doc.size
         made = state.opened.made
         self.renderer = renderer
     }
@@ -199,7 +230,7 @@ public struct BeforeImage: Sendable {
 
     /// The image, if it is at hand: without a canvas change it always is, and else after `document()` made it.
     public var ready: Document? {
-        guard let change else { return Self.picture(opened) }
+        if change.step == nil { return opened.size == size ? Self.picture(opened) : nil }
         return made.value.withLock { $0?.change === change ? $0?.document : nil }
     }
 
@@ -217,11 +248,10 @@ public struct BeforeImage: Sendable {
     public func discard() { made.value.withLock { $0 = nil } }
 
     private func make() throws -> Document {
-        guard let change else { return Self.picture(opened) }
         var changes: [CanvasChange] = []
         var flat = false
         var at: CanvasChange? = change
-        while let c = at {
+        while let c = at, c.step != nil {
             changes.append(c)
             flat = flat || c.uncovers
             at = c.previous
@@ -237,7 +267,9 @@ public struct BeforeImage: Sendable {
             if flat { doc = try Self.flattened(doc, renderer) }
         }
         for c in changes { try c.run(on: &doc) }
-        if doc.size != change.size { throw EngineError.other("internal error: the opened image is \(doc.size), the document \(change.size)") }
+        if doc.size != size {
+            throw EngineError.other("internal error: the image as opened came out \(doc.size.width) × \(doc.size.height), the document is \(size.width) × \(size.height)")
+        }
         doc.canvasTrail = CanvasTrail()
         made.value.withLock { $0 = .init(change: change, document: doc, flat: flat) }
         return doc
@@ -290,7 +322,9 @@ extension DocState {
     mutating func trimHistory() {
         history.trim(doc)
         guard history.maxBytes > 0, opened.document != nil else { return }
-        if history.pixelBytes(doc, and: opened.documents) <= history.maxBytes { return }
+        let images = opened.documents
+        // The first state has the opened image's tiles, until it is dropped.
+        if history.holdsTiles(of: images) || history.pixelBytes(doc, and: images) <= history.maxBytes { return }
         opened.releaseMade()
         let all = history.pixelBytes(doc, and: opened.documents)
         if all > history.maxBytes && all > history.pixelBytes(doc) { opened.release() }

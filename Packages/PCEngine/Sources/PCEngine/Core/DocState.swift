@@ -63,7 +63,7 @@ public struct DocState: Sendable {
     public init(doc: Document, path: String? = nil, maxStates: Int = 50, maxBytes: Int = 0) {
         // A copy of another document starts afresh: that one's canvas changes are not its own.
         var doc = doc
-        doc.canvasTrail = CanvasTrail()
+        doc.canvasTrail = CanvasChange.opened()
         opened = OpenedImage(doc)
         let active = doc.topLayer
         var h = History(maxStates: maxStates)

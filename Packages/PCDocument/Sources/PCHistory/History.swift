@@ -193,6 +193,14 @@ public struct History: Sendable {
         return (undoStack + redoStack).reduce(own) { $0.addingSaturating(tileBytes($1.doc, &seen)) }
     }
 
+    /// Whether history's own states keep every tile of `docs`, so these cost no memory. False while it has no ledger.
+    public func holdsTiles(of docs: [Document]) -> Bool {
+        guard let ledger else { return false }
+        var held = true
+        for d in docs { visitSurfaces(d) { s in if held { held = s.tileCoords.allSatisfy { c in s.tile(c).map { ledger.refs[$0.generation] != nil } ?? true } } } }
+        return held
+    }
+
     /// `pixelBytes` with the tiles only `others` hold.
     public func pixelBytes(_ current: Document, and others: [Document]) -> Int {
         var seen = Set<UInt64>()

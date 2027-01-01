@@ -482,6 +482,83 @@ enum BeforeKit {
         }
     }
 
+    /// A white layer with `over` above it, whose fill the file stored as all green.
+    static func storedFill(_ fill: Fill) throws -> Document {
+        var l = Layer(name: "over", content: .fill(fill))
+        l.fillCache = FillCache(fill: fill, surface: try #require(K.pixels(K.page).surface))
+        return K.document([K.pixels(K.page, SIMD4(1, 1, 1, 1), name: "white"), l])
+    }
+
+    /// A turn by any angle draws a fill again from its settings, but "before" turns the pixels the file stored for it.
+    @Test func aTurnByAnyAngleKeepsTheStoredPixelsOfAFill() throws {
+        let s = K.open(try Self.storedFill(.solid(.white)))
+        try s.execute("image.rotation.arbitrary", ["angle": 20])
+        let was = try K.before(s)
+        let (x, y) = (Int32(was.size.width / 2), Int32(was.size.height / 2))
+        #expect(try EngineRenderer.shared.render(was, region: K.rect(x, y, x + 1, y + 1)).px[0] == K.green)
+        #expect(try K.alpha(was, 0, 0) == 0, "the added corner")
+    }
+
+    /// A new size that changes the proportions draws a pattern again, but "before" resizes the pixels the file stored for it.
+    @Test func aNewSizeKeepsTheStoredPixelsOfAPattern() throws {
+        for (id, p) in [("image.imageSize", ["width": 160, "height": 60, "resample": "nearest"] as JSONValue),
+                        ("image.crop", ["x": 0, "y": 0, "width": 80, "height": 60, "targetWidth": 160, "targetHeight": 60, "resample": "nearest"])] {
+            let s = K.open(try Self.storedFill(.pattern(PatternFill(name: "Checker", id: "checker"))))
+            try s.execute(id, p)
+            #expect(try K.bounds(K.before(s), K.green) == K.rect(0, 0, 160, 60), "\(id)")
+        }
+    }
+
+    /// What a crop deleted of an artboard's white must not come back with a larger canvas. What it only hid does. (Here the
+    /// current image keeps its artboard at the old size either way; photocraft's crop fits it to the frame.)
+    @Test(arguments: [true, false]) func aCropCutsTheCanvasArtboardOfBefore(_ delete: Bool) throws {
+        let s = K.open(K.document())
+        try s.execute("layer.new.artboard", ["rect": [0, 0, 80, 60]])
+        s.addDocument(try #require(s.active?.doc))
+        try s.execute("image.crop", ["x": 0, "y": 0, "width": 40, "height": 40, "deleteCroppedPixels": .bool(delete)])
+        try s.execute("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"])
+        #expect(try K.alpha(K.before(s), 20, 20) == 1)
+        #expect(try K.alpha(K.before(s), 60, 20) == (delete ? 0 : 1))
+        #expect(try K.alpha(#require(s.active?.doc), 60, 20) == 1)
+    }
+
+    // MARK: Linked files
+
+    /// The file a smart object links to can change after the document was opened, or be one the session may not open.
+    /// "Before" shows it as it was, whatever the canvas went through.
+    @Test func aChangedLinkedFileLeavesBeforeAsOpenedAndUnread() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "before-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appending(path: "linked.png").path
+        func write(_ c: PCColor) throws {
+            let doc = Document.withBackground(name: "linked", size: PixelSize(width: 80, height: 60), mode: .rgb, depth: .u8, fill: c)
+            try EngineRenderer.shared.png(doc, maxSide: 0).write(to: URL(filePath: path))
+        }
+        // Not the shared renderer, which notes what it could not draw for everybody.
+        let renderer = EngineRenderer()
+        for (id, p) in [("image.imageSize", ["width": 160, "height": 120] as JSONValue), ("image.imageRotation.90cw", [:]), ("image.rotation.arbitrary", ["angle": 90]),
+                        ("image.rotation.arbitrary", ["angle": 20]), ("image.canvasSize", ["width": 100, "height": 70]), ("image.crop", ["x": 5, "y": 5, "width": 60, "height": 50])] {
+            try write(.rgb(1, 0, 0))
+            let s = Session(services: EngineServices(renderer: renderer))
+            s.addDocument(K.document())
+            try s.execute("file.placeLinked", ["path": .string(path)])
+            s.addDocument(try #require(s.active?.doc))
+            try write(.rgb(0, 1, 0))
+            try s.execute(id, p)
+            let was = try K.before(s), mid = (Int32(was.size.width / 2), Int32(was.size.height / 2))
+            #expect(try renderer.render(was, region: K.rect(mid.0, mid.1, mid.0 + 1, mid.1 + 1)).px[0] == K.red, "\(id): as opened")
+            // Placed again without its pixels: nothing may be read for them here.
+            try write(.rgb(1, 0, 0))
+            var bare = try #require(s.documents.first?.doc)
+            for i in bare.layers.indices { bare.updateLayer(at: [i]) { l in if case .smart = l.content { l.withSmartObject { $0.cache = nil } } } }
+            s.addDocument(bare)
+            try s.execute(id, p)
+            let unread = try K.before(s)
+            #expect(try renderer.render(unread, region: unread.bounds).px.allSatisfy { $0.w == 0 }, "\(id): read a linked file")
+        }
+    }
+
     // MARK: Memory
 
     @Test func beforeSharesTheUnchangedTiles() throws {
@@ -681,6 +758,34 @@ enum BeforeKit {
         #expect(abs(at.x0 - 20) <= 1 && abs(at.y0 - 30) <= 1 && abs(at.x1 - 60) <= 1 && abs(at.y1 - 70) <= 1, "\(at)")
     }
 
+    /// An edit can hand back a document it built anew, or one of another document's: the canvas changes before it stay.
+    @Test func anEditThatReplacesTheDocumentKeepsItsTrail() throws {
+        let other = try K.painted()
+        try other.execute("image.imageRotation.180")
+        let foreign = try #require(other.active?.doc)
+        for (what, trail) in [("built anew", CanvasTrail()), ("another document's", foreign.canvasTrail)] {
+            let s = try K.painted()
+            try s.execute("image.imageRotation.90cw")
+            try s.edit("Rebuild") { doc, _ in
+                var out = Document(name: doc.name, size: doc.size, mode: doc.mode, depth: doc.depth)
+                out.layers = doc.layers
+                out.canvasTrail = trail
+                doc = out
+            }
+            #expect(try K.aligned(s, what) == K.rect(25, 10, 45, 30))
+            // One with another canvas counts as a Canvas Size.
+            try s.edit("Rebuild") { doc, _ in
+                var out = Document(name: doc.name, size: PixelSize(width: 70, height: 90), mode: doc.mode, depth: doc.depth)
+                out.layers = doc.layers
+                out.canvasTrail = trail
+                doc = out
+            }
+            #expect(try K.aligned(s, "\(what), larger") == K.rect(25, 10, 45, 30))
+            #expect(s.undo() && s.undo() && s.undo())
+            #expect(try K.aligned(s, "\(what), undone") == K.square)
+        }
+    }
+
     /// A script can turn a canvas any number of times: freeing the trail takes no stack for each.
     @Test func aVeryLongTrailIsFreedWithoutRecursion() {
         let doc = K.document()
@@ -697,7 +802,7 @@ enum BeforeKit {
         let opened = try #require(s.active?.doc)
         try s.execute("image.imageRotation.180")
         try s.execute("image.imageRotation.180")
-        #expect(s.active?.doc == opened && s.active?.doc.canvasTrail.last != nil)
+        #expect(s.active?.doc == opened && s.active?.doc.canvasTrail.last !== opened.canvasTrail.last)
         #expect(s.active?.doc.canvasTrail.shift == SIMD2(0, 0))
         try s.execute("image.canvasSize", ["width": 100, "height": 70])
         #expect(s.active?.doc.canvasTrail.shift == SIMD2(0, 0))
