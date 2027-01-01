@@ -4,18 +4,22 @@
     pack.py <measurements> <photocraft's tables> <out>
 
 <measurements> holds `tif/pair-v<V>-s<S>.tif` and `tif/tone-v0-s0-temp<T>-tint<I>.tif`: Photoshop's 8-bit sRGB picture of the
-33-level grid (red fastest, levels 0, 8 … 248, 255) under one Vibrance layer (see README.md). <photocraft's tables> holds
+33-level grid (red fastest, levels 0, 8 … 248, 255) under one Vibrance layer (see README.md); `flip[ab]-...` are the same near the
+line where its blue falls. <photocraft's tables> holds
 vibrance_modern.bin and temperature_tint.bin from its crates/compose/src/adjust (MIT OR Apache-2.0): the single sliders.
 
 The packed file is the tables one after another, in the order `VibranceResponse` reads them, as RGB bytes: Vibrance +, -,
-Saturation +, -; Temperature +, -, Tint +, -; the Vibrance and Saturation pairs; the Temperature and Tint pairs. Within a group a table is
-stored as its change from the one before of the same size (the first from nothing), and each byte of that minus the previous
+Saturation +, -; Temperature +, -, Tint +, -; the Vibrance and Saturation pairs; the Temperature and Tint pairs; the settings near the
+line. Within a group a table is stored as its change from the one before of the same size (the first from nothing), and each byte of that minus the previous
 triplet's along red, all wrapping; then xz."""
-import array, lzma, struct, sys, zlib
+import lzma, os, struct, sys, zlib
 POSITIVE = [1, 2, 3, 5, 7, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100]
 NEGATIVE = [1, 3, 10, 25, 50, 75, 90, 100]
 TONE = [1, 5, 10, 25, 40, 50, 60, 75, 90, 100]
 PAIR_V, PAIR_S, PAIR_T = [-100, -75, -50, -25, -10, 10, 25, 50, 75, 100], [10, 25, 50, 75, 100], [-100, -50, -25, 25, 50, 100]
+# Temperature: Tints, near the line where blue falls. Left out on purpose, so that PhotoshopVibranceTests has pictures the tables
+# don't know: -100 with 12 and -50 with 80.
+NEAR_LINE = {-100: [8, 16, 20], -75: [25, 32, 40, 50], -50: [57, 65, 72], -25: [75, 88]}
 LEVELS = [min(i * 8, 255) for i in range(33)]
 
 
@@ -71,6 +75,8 @@ def main(measured, tables, out):
     groups = photocraft(tables)
     groups.append([(33, picture(f'{measured}/tif/pair-v{v}-s{s}.tif')) for v in PAIR_V for s in PAIR_S])
     groups.append([(33, picture(f'{measured}/tif/tone-v0-s0-temp{t}-tint{i}.tif')) for t in PAIR_T for i in PAIR_T])
+    near = lambda t, i: next(p for p in (f'{measured}/tif/{k}-v0-s0-temp{t}-tint{i}.tif' for k in ('flipa', 'flipb')) if os.path.exists(p))
+    groups.append([(33, picture(near(t, i))) for t, tints in NEAR_LINE.items() for i in tints])
     raw = bytearray()
     for group in groups:
         last = {}

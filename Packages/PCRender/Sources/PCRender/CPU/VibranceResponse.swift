@@ -78,6 +78,19 @@ enum VibranceResponse {
         let runs: [Run]
         /// By Vibrance then Saturation, and by Temperature then Tint, without the zeros.
         let sliderPairs: [Table], tonePairs: [Table]
+        /// Cooling with a magenta tint: the pairs of `tonePairs` and those near the line where blue falls, by Temperature.
+        let cooled: [Cooled]
+
+        /// The pictures at one Temperature below 0, by Tint above 0.
+        struct Cooled {
+            let temperature: Float
+            /// The Tint at which blue falls.
+            let line: Float
+            let tints: [Float], tables: [Table]
+        }
+        /// Each Temperature's line, its Tints in `tonePairs` and those measured near the line.
+        static let cooling: [(temperature: Float, line: Float, pairs: [Float], near: [Float])] =
+            [(-100, 20.6, [25, 50, 100], [8, 16, 20]), (-75, 40.2, [], [25, 32, 40, 50]), (-50, 65.1, [25, 50, 100], [57, 65, 72]), (-25, 97.7, [25, 50, 100], [75, 88])]
 
         init?() {
             guard let url = Bundle.module.url(forResource: "vibrance", withExtension: "xz", subdirectory: "Tables"),
@@ -85,6 +98,7 @@ enum VibranceResponse {
             var groups: [(values: [Float], sizes: [Int])] = [Self.up, Self.down, Self.up, Self.down].map { ($0, $0.map { _ in 33 }) }
             groups += (0..<4).map { _ in (Self.tone, Self.tone.map { [25, 50, 100].contains($0) ? 33 : 17 }) }
             groups += [([], Array(repeating: 33, count: 10 * 5)), ([], Array(repeating: 33, count: 6 * 6))]
+            groups.append(([], Array(repeating: 33, count: Self.cooling.reduce(0) { $0 + $1.near.count })))
             guard data.count == groups.reduce(0, { $0 + $1.sizes.reduce(0) { $0 + $1 * $1 * $1 * 3 } }) else { return nil }
             var bytes = [UInt8](data), at = 0
             let tables = groups.map { g in g.sizes.map { n in defer { at += n * n * n * 3 }; return Table(start: at, n: n) } }
@@ -116,6 +130,13 @@ enum VibranceResponse {
             runs = zip(groups, tables).prefix(8).map { Run(values: $0.values, tables: $1) }
             sliderPairs = tables[8]
             tonePairs = tables[9]
+            var near = tables[10][...]
+            cooled = Self.cooling.map { row in
+                let pairs = row.pairs.map { i in tables[9][Self.tones.firstIndex(of: row.temperature)! * 6 + Self.tones.firstIndex(of: i)! - 1] }
+                let all = zip(row.pairs + row.near, pairs + near.prefix(row.near.count)).sorted { $0.0 < $1.0 }
+                near = near.dropFirst(row.near.count)
+                return Cooled(temperature: row.temperature, line: row.line, tints: all.map(\.0), tables: all.map(\.1))
+            }
         }
 
         // MARK: One setting's table
@@ -140,6 +161,14 @@ enum VibranceResponse {
                     r.grid { i, _ in VibranceResponse.apply(t, SIMD3(tones[i * 3], tones[i * 3 + 1], tones[i * 3 + 2])) }
                 }
             }
+        }
+    }
+
+    /// The Tint at which blue falls for a Temperature below 0: a cubic through the four measured ones.
+    static func line(_ t: Float) -> Float {
+        let rows = Measured.cooling
+        return rows.indices.reduce(0) { sum, a in
+            sum + rows.indices.reduce(rows[a].line) { w, b in a == b ? w : w * (t - rows[b].temperature) / (rows[a].temperature - rows[b].temperature) }
         }
     }
 
@@ -214,27 +243,73 @@ enum VibranceResponse {
             self.at(m.tonePairs[(t > 3 ? t - 1 : t) * 6 + (i > 3 ? i - 1 : i)], at)
         }
 
-        /// Pairs where Photoshop's cooling with a magenta tint has tipped over into a strong warm cast. Measured at these
-        /// values; where between them and the next it tips isn't known.
-        static func tipped(_ t: Int, _ i: Int) -> Bool { i == 6 ? t < 3 : t == 0 && i > 3 }
-
-        /// Temperature then Tint, plus what the measured pairs around them differ from that. Tipped pairs never mix with the
-        /// others: the nearest pair says which side a setting is on.
+        /// Temperature then Tint, plus what the measured pairs around them differ from that.
         func tone(_ t: Float, _ i: Float, _ place: Int, _ c: SIMD3<Float>) -> SIMD3<Float> {
-            let base = toneChain(t, i, c)
-            if t == 0 || i == 0 { return base }
+            var o = toneChain(t, i, c)
+            if t == 0 || i == 0 { return o }
+            if t < 0 && i > 0 { return o + cooled(t, i, place, c, o) }
             let (ts, tis) = (VibranceResponse.around(Measured.tones, t), VibranceResponse.around(Measured.tones, i))
-            let over = Self.tipped(ts.w < 0.5 ? ts.lo : ts.hi, tis.w < 0.5 ? tis.lo : tis.hi)
-            var sum = SIMD3<Float>.zero, share: Float = 0
-            for (a, p) in [(ts.lo, 1 - ts.w), (ts.hi, ts.w)] where p > 0 {
-                for (b, q) in [(tis.lo, 1 - tis.w), (tis.hi, tis.w)] where q > 0 && Self.tipped(a, b) == over {
-                    share += p * q
-                    if a == 3 || b == 3 { continue }
-                    let pair = tonePair(a, b, place)
-                    sum += p * q * (over ? pair : pair - toneChain(Measured.tones[a], Measured.tones[b], c))
+            for (a, p) in [(ts.lo, 1 - ts.w), (ts.hi, ts.w)] where p > 0 && a != 3 {
+                for (b, q) in [(tis.lo, 1 - tis.w), (tis.hi, tis.w)] where q > 0 && b != 3 {
+                    o += p * q * (tonePair(a, b, place) - toneChain(Measured.tones[a], Measured.tones[b], c))
                 }
             }
-            return over ? sum / share : base + sum / share
+            return o
+        }
+
+        // MARK: Cooling with a magenta tint
+
+        // Photoshop's blue, at 255 for most colours here, falls to 0 within about ten steps of Tint, along a line that runs from
+        // Temperature −100 and Tint 21 to −25 and 98. Between two measured Temperatures the same happens the same way from the
+        // line, not at the same Tint, so that is how their pictures are put together (ps-measure/M9-vibrance/line.py).
+
+        /// How far from the line a picture still moves with it, in Tint; past `over` blue has fallen.
+        static let near: Float = 8, over: Float = 4
+        /// The fall's shape by the distance from the line: slow at first, then steep, and done at `over` (22 % of colours have fallen
+        /// 2.3 past it, at −25 and 100; all that do have at 4.4, at −100 and 25).
+        static func fall(_ d: Float) -> Float { 1 / (6 - min(d, over)) }
+
+        /// What Photoshop's answer differs from `chain`, Temperature then Tint, by: from the measured Temperatures on both sides.
+        func cooled(_ t: Float, _ i: Float, _ place: Int, _ c: SIMD3<Float>, _ chain: SIMD3<Float>) -> SIMD3<Float> {
+            let hi = m.cooled.firstIndex { $0.temperature >= t } ?? m.cooled.count, to = hi < m.cooled.count ? m.cooled[hi].temperature : 0
+            if to == t { return change(hi, i, place, c, chain) }
+            let w = (t - m.cooled[hi - 1].temperature) / (to - m.cooled[hi - 1].temperature), line = VibranceResponse.line(t)
+            var sum = SIMD3<Float>.zero
+            // At Temperature 0 there is nothing to add.
+            for (row, p) in [(hi - 1, 1 - w), (hi, w)] where row < m.cooled.count {
+                let its = m.cooled[row].line
+                sum += p * change(row, i >= line - Self.near ? i - line + its : i * (its - Self.near) / (line - Self.near), place, c, chain)
+            }
+            return sum
+        }
+
+        /// The same at a measured Temperature, for any Tint.
+        func change(_ row: Int, _ i: Float, _ place: Int, _ c: SIMD3<Float>, _ chain: SIMD3<Float>) -> SIMD3<Float> {
+            let r = m.cooled[row], last = r.tints.count - 1
+            func measured(_ row: Int, _ k: Int) -> SIMD3<Float> {
+                let r = m.cooled[row]
+                // Past the fall a picture counts as it is: blue is 0 there, whatever `chain` has.
+                return at(r.tables[k], place) - (r.tints[k] - r.line >= Self.over ? chain : toneChain(r.temperature, r.tints[k], c))
+            }
+            guard let hi = r.tints.firstIndex(where: { $0 >= i }) else {
+                switch row {
+                case 1:
+                    // Nothing was measured at −75 past Tint 50: from there it goes to the middle of −100 and −50 at 100.
+                    let w = min((i - r.tints[last]) / (100 - r.tints[last]), 1), end = (measured(0, m.cooled[0].tints.count - 1) + measured(2, m.cooled[2].tints.count - 1)) / 2
+                    return measured(row, last) * (1 - w) + end * w
+                case 3:
+                    // At −25 Tint ends within the fall: −50, as far past its line, has the rest of it.
+                    let d = i - r.line, from = Self.fall(r.tints[last] - r.line), w = (Self.fall(d) - from) / (Self.fall(Self.over) - from)
+                    return measured(row, last) * (1 - w) + change(2, m.cooled[2].line + max(d, Self.over), place, c, chain) * w
+                default: return measured(row, last)
+                }
+            }
+            if r.tints[hi] == i { return measured(row, hi) }
+            let lo = hi > 0 ? r.tints[hi - 1] : 0, straight = lo - r.line >= Self.over || r.tints[hi] - r.line < -Self.near
+            let w = straight ? (i - lo) / (r.tints[hi] - lo)
+                : (Self.fall(i - r.line) - Self.fall(lo - r.line)) / (Self.fall(r.tints[hi] - r.line) - Self.fall(lo - r.line))
+            let above = measured(row, hi) * w
+            return hi > 0 ? measured(row, hi - 1) * (1 - w) + above : above
         }
 
         // MARK: Vibrance and Saturation

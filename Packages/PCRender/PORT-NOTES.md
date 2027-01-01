@@ -909,16 +909,23 @@ What to know:
 
 * **Between measured pairs** the rules were chosen by leaving each pair out in turn, so with twice the real spacing: means of 1.3
   levels for a positive Vibrance with a positive Saturation, 3.7 for a negative Vibrance with a positive Saturation, 8 for
-  Temperature with Tint. The real gaps are half as wide; nobody has measured between them.
-* **Cooling with a magenta tint tips over.** At Temperature −100 with Tint 25 and up, −50 with 100, and for some colours −25 with
-  100, Photoshop's blue falls to 0 where the neighbouring settings have it at 255: grey 128 becomes (63, 181, 0) at −100 / 25.
-  It is Photoshop's own result, so measured settings show it. Where between two of them it tips isn't known: the nearest one
-  decides, and the two sides are never blended.
+  Temperature with Tint. The real gaps are half as wide. At six settings between the pairs a negative Vibrance with a positive
+  Saturation is 1.1–3.1 off (`dulled`); the others nobody has measured between.
+* **Cooling with a magenta tint turns a picture olive or green.** As Tint goes up, Photoshop's blue, at 255 for most colours there,
+  falls to 0 within about ten steps: grey 128 is (142, 160, 255) at Temperature −75 with Tint 32, (100, 154, 200) with 40 and
+  (110, 156, 0) with 50. It is Photoshop's own result, in 8 and 16 bits alike. The fall is at Tint 21, 40, 65 and 98 for
+  Temperature −100, −75, −50 and −25; `line` is the cubic through those. Between two measured Temperatures a setting takes what
+  their pictures show at the same distance from the line, not at the same Tint (`Reader.cooled`).
+  Around it there are pictures every 4 to 15 steps of Tint. Left out of the tables in turn (`ps-measure/M9-vibrance/base.py`), a
+  picture is 3–27 off on average, and 48–79 in the middle of the fall, where one step of Tint can be 100 levels; a whole
+  Temperature left out 9–28 up to the line and 11–65 past it. With a Temperature left out the line itself moves 1 to 2.5 steps. The
+  constants were chosen on the same pictures. Two that the tables don't know are 6.0 and 5.2 off (`aroundTheLine`).
+  No picture lies between the four Temperatures, nor at −75 past Tint 50, where the middle of −100 and −50 stands in.
 * Photoshop has no such layer in CMYK, Lab, Grayscale and 32-bit documents. There the older formula runs without Temperature and
   Tint, as before. So a layer with the newer method changes its look when its RGB document goes to one of those: the mode commands
   keep the layer. photocraft measured that Photoshop discards it, and does so too from 8 bits; that isn't ported.
 * RGB profiles other than sRGB use the same tables, unmeasured.
-* The first Vibrance layer drawn unpacks the tables: 0.13 s once, 16 MB. A new setting takes 0.3–5 ms, and drawing
+* The first Vibrance layer drawn unpacks the tables: under 0.2 s once (on a busy Mac), 18 MB. A new setting takes 0.3–5 ms, and drawing
   is no slower than with the older formula: 28 and 29 ms for 20 layers at 4096², 30 ms while dragging with all four set (Release, M5 Max).
 
 ## For the next phase

@@ -26,7 +26,8 @@ import PCFoundation
     @Test func theTablesAreInTheBundle() throws {
         let m = try #require(VibranceResponse.measured)
         #expect(m.runs.map(\.tables.count) == [17, 8, 17, 8, 10, 10, 10, 10] && m.sliderPairs.count == 50 && m.tonePairs.count == 36)
-        let last = try #require(m.tonePairs.last)
+        #expect(m.cooled.map(\.tints) == [[8, 16, 20, 25, 50, 100], [25, 32, 40, 50], [25, 50, 57, 65, 72, 100], [25, 50, 75, 88, 100]])
+        let last = try #require(m.cooled.last?.tables[3])
         #expect(last.start + 33 * 33 * 33 * 3 == m.bytes.count)
     }
 
@@ -38,7 +39,10 @@ import PCFoundation
         #expect(Self.levels(Self.through(V(vibrance: 50, saturation: 50, useLegacy: false), soft)) == SIMD3(214, 113, 113))
         #expect(Self.levels(Self.through(V(vibrance: -50, saturation: 50, useLegacy: false), soft)) == SIMD3(180, 130, 130))
         #expect(Self.levels(Self.through(V(temperature: 25, tint: -25, useLegacy: false), grey)) == SIMD3(167, 160, 122))
-        // Photoshop's own: strong cooling with a magenta tint tips over into a warm cast.
+        // Photoshop's own: under strong cooling blue falls as the tint goes to magenta, and the picture turns olive or green.
+        #expect(Self.levels(Self.through(V(temperature: -75, tint: 32, useLegacy: false), grey)) == SIMD3(142, 160, 255))
+        #expect(Self.levels(Self.through(V(temperature: -75, tint: 40, useLegacy: false), grey)) == SIMD3(100, 154, 200))
+        #expect(Self.levels(Self.through(V(temperature: -75, tint: 50, useLegacy: false), grey)) == SIMD3(110, 156, 0))
         #expect(Self.levels(Self.through(V(temperature: -50, tint: 50, useLegacy: false), grey)) == SIMD3(133, 144, 255))
         #expect(Self.levels(Self.through(V(temperature: -50, tint: 100, useLegacy: false), grey)) == SIMD3(137, 128, 0))
     }
@@ -73,37 +77,60 @@ import PCFoundation
     }
 
     /// Moving a slider by one never jumps, over the zeros and the measured values, where the way of filling in changes.
-    @Test func aSliderMovesSmoothly() throws {
+    /// 0 stands for the single sliders and for Temperatures and Tints near the line where blue falls.
+    @Test(arguments: [-100, -60, -30, -5, 0, 5, 30, 60, 100] as [Float])
+    func aSliderMovesSmoothly(_ fixed: Float) throws {
         let m = try #require(VibranceResponse.measured), n = VibranceResponse.size
         let nodes = [(28, 22, 18), (8, 24, 8), (15, 22, 28), (28, 8, 8), (11, 11, 25), (16, 16, 16), (32, 0, 0), (24, 16, 16)].map { ($0.2 * n + $0.1) * n + $0.0 }
-        func sweep(_ name: String, from: Float = -100, _ at: (Float) -> SIMD4<Float>) {
-            var worst: Float = 0, place: Float = 0, what = ""
+        /// The distance from the line where blue falls. Photoshop's own goes 40 to 50 levels a Tint there, and steeper at its end.
+        func past(_ s: SIMD4<Float>) -> Float { s.x < 0 && s.y > 0 ? s.y - VibranceResponse.line(s.x) : -100 }
+        func sweep(_ name: String, _ at: (Float) -> SIMD4<Float>) {
+            var worst: Float = 0, place: Float = 0, what = "", steepest: Float = 0
             var last: [SIMD3<Float>]?
-            for x in stride(from: from, through: 100, by: 1) {
+            for x in stride(from: -100, through: 100, by: 1) as StrideThrough<Float> {
                 let now = nodes.map { m.entry(at(x), $0) }
-                if let last { for (a, b) in zip(last, now) { let d = simd_reduce_max(simd_abs(a - b)) * 255; if d > worst { (worst, place, what) = (d, x, "\(a * 255) to \(b * 255)") } } }
+                if let last { for (a, b) in zip(last, now) { let d = simd_reduce_max(simd_abs(a - b)) * 255; if (-10...5).contains(past(at(x))) { steepest = max(steepest, d / max(abs(past(at(x)) - past(at(x - 1))), 1)) } else if d > worst { (worst, place, what) = (d, x, "\(a * 255) to \(b * 255)") } } }
                 last = now
             }
-            M1.say("sweep \(name): largest step \(worst) at \(place), \(what)")
+            M1.say("sweep \(name): largest step \(worst) at \(place), \(what); in the fall \(steepest)")
             // The largest are a nearly black channel reaching 0 beside a bright one (20 levels there are 0.7 % of the light).
             #expect(worst < 24, "\(name): \(worst) levels at \(place)")
+            #expect(steepest < 140, "\(name): \(steepest) levels a Tint in the fall")
         }
-        // A dark green's red and blue reach 0 between Saturation 15 and 25: without a jump, also just below Vibrance 0.
-        let green = [nodes[1]]
+        // Temperature, Tint, Vibrance, Saturation.
+        if fixed == 0 {
+            sweep("Saturation alone") { SIMD4(0, 0, 0, $0) }
+            sweep("Vibrance alone") { SIMD4(0, 0, $0, 0) }
+            for t in [-90, -75, -50, -40, -25, -15] as [Float] { sweep("Tint, Temperature \(t)") { SIMD4(t, $0, 0, 0) } }
+            for i in [15, 20, 45, 75, 90] as [Float] { sweep("Temperature, Tint \(i)") { SIMD4($0, i, 0, 0) } }
+        } else {
+            sweep("Vibrance, Saturation \(fixed)") { SIMD4(0, 0, $0, fixed) }
+            sweep("Saturation, Vibrance \(fixed)") { SIMD4(0, 0, fixed, $0) }
+            sweep("Tint, Temperature \(fixed)") { SIMD4(fixed, $0, 0, 0) }
+            sweep("Temperature, Tint \(fixed)") { SIMD4($0, fixed, 0, 0) }
+        }
+    }
+
+    /// A dark green's red and blue reach 0 between Saturation 15 and 25: without a jump, also just below Vibrance 0.
+    @Test func aChannelRunsOutEvenly() throws {
+        let m = try #require(VibranceResponse.measured), n = VibranceResponse.size, green = (8 * n + 24) * n + 8
         for v in [-2, -5, -8, -10] as [Float] {
-            let red = (10...30).map { m.entry(SIMD4(0, 0, v, Float($0)), green[0]).x }
+            let red = (10...30).map { m.entry(SIMD4(0, 0, v, Float($0)), green).x }
             for (a, b) in zip(red, red.dropFirst()) {
                 #expect(b <= a && ColorConvert.srgbToLinear(a) - ColorConvert.srgbToLinear(b) < 0.005, "Vibrance \(v): \(red.map { ($0 * 255).rounded() })")
             }
         }
-        // Temperature, Tint, Vibrance, Saturation.
-        sweep("Saturation alone") { SIMD4(0, 0, 0, $0) }
-        sweep("Vibrance alone") { SIMD4(0, 0, $0, 0) }
-        for fixed in [-100, -60, -30, -5, 5, 30, 60, 100] as [Float] {
-            sweep("Vibrance, Saturation \(fixed)") { SIMD4(0, 0, $0, fixed) }
-            sweep("Saturation, Vibrance \(fixed)") { SIMD4(0, 0, fixed, $0) }
-            sweep("Tint, Temperature \(max(fixed, -10))") { SIMD4(max(fixed, -10), $0, 0, 0) }
-            sweep("Temperature, Tint \(fixed)", from: fixed > 0 ? -10 : -100) { SIMD4($0, fixed, 0, 0) }
+    }
+
+    /// Where blue falls under strong cooling: along one line, at every Temperature, within a few steps of Tint and never back up.
+    @Test func blueFallsAlongTheLine() throws {
+        let m = try #require(VibranceResponse.measured), n = VibranceResponse.size, grey = (16 * n + 16) * n + 16
+        for t in stride(from: -100, through: -20, by: 5) as StrideThrough<Float> {
+            let blue = (0...100).map { m.entry(SIMD4(t, Float($0), 0, 0), grey).z * 255 }
+            let line = VibranceResponse.line(t), before = Int(line - 9), after = Int((line + 4).rounded(.up))
+            #expect(blue[before] > 240, "Temperature \(t), Tint \(before): \(blue[before])")
+            if after <= 100 { for i in after...100 { #expect(blue[i] < 2, "Temperature \(t), Tint \(i): \(blue[i])") } }
+            for i in before..<min(after, 100) { #expect(blue[i + 1] <= blue[i] + 0.5, "Temperature \(t), Tint \(i) to \(i + 1): \(blue[i]) to \(blue[i + 1])") }
         }
     }
 
@@ -193,6 +220,23 @@ struct PhotoshopVibranceTests {
     func temperatureAndTint(_ id: String, _ t: Float, _ i: Float) throws {
         let f = try M9.compare(id, V(temperature: t, tint: i, useLegacy: false), over: Self.base.get())
         #expect(f.mean < 1 && f.most < 10, "\(id): \(f)")
+    }
+
+    /// Around the line where blue falls. The tables don't know the first three pictures, nor the colours of the fourth.
+    @Test func aroundTheLine() throws {
+        for (id, t, i, mean, most) in [("flipb-v0-s0-temp-100-tint12", -100, 12, 7, 80), ("flipa-v0-s0-temp-50-tint80", -50, 80, 6, 75), ("flipc-v0-s0-temp-50-tint80", -50, 80, 6, 75),
+                                       ("flipc-v0-s0-temp-50-tint65", -50, 65, 1.5, 30)] as [(String, Float, Float, Float, Float)] {
+            let f = try M9.compare(id, V(temperature: t, tint: i, useLegacy: false), over: (id.hasPrefix("flipc") ? Self.base16 : Self.grid).get())
+            #expect(f.mean < mean && f.most < most, "\(id): \(f)")
+        }
+    }
+
+    /// A negative Vibrance with a positive Saturation, between the pairs the tables know.
+    @Test(arguments: [(-5, 15), (-15, 18), (-35, 35), (-40, 85), (-60, 60), (-85, 40)] as [(Float, Float)])
+    func dulled(_ v: Float, _ s: Float) throws {
+        let id = "dull-v\(Int(v))-s\(Int(s))-temp0-tint0"
+        let f = try M9.compare(id, V(vibrance: v, saturation: s, useLegacy: false), over: Self.grid.get())
+        #expect(f.mean < 3.5 && f.most < 65, "\(id): \(f)")
     }
 
     /// Temperature or Tint with the sliders: they come first, and what they clip the sliders no longer see.
