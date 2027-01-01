@@ -354,7 +354,12 @@ extension RetouchCommands {
     /// Refuse a sequential-dab stroke `Retouch.applyDabStroke` has no room for, which would paint nothing (photocraft
     /// `reject_huge_extent`, #8666). `planes`: the working copies the tool holds, the composite's among them.
     static func rejectHugeDabs(_ cmd: String, _ stroke: Stroke, halo: Int32 = 0, _ fmt: PixelFormat, planes: Int = 1) throws {
-        if Retouch.dabStrokeFits(stroke, halo: halo, channels: fmt.channels * planes) { return }
+        try rejectHugeDabs(cmd, dabs(stroke), stroke.brush, halo: halo, fmt, planes: planes)
+    }
+
+    static func rejectHugeDabs(_ cmd: String, _ ds: [Dab], _ brush: BrushSettings, halo: Int32 = 0, _ fmt: PixelFormat, planes: Int = 1) throws {
+        let ctx = BrushContext(brush), bounds = ds.reduce(PixelRect.empty) { $0.union(ctx.dabRect($1, dual: false)) }
+        if Retouch.dabStrokeFits(bounds, halo: halo, channels: fmt.channels * planes) { return }
         throw tooLarge(cmd, dabRoom(fmt, planes: planes))
     }
 

@@ -44,6 +44,31 @@ procedural, symmetry, outline and presets tests), `RenderReferenceTests`, and `T
 (retouch, mixer, replace and bg_erase tests) are ports. `MetalParityTests`, `SessionTests`, `RoundTipTests` and
 `TipOracleTests` (177 of Photoshop's own strokes, when the measurement batch is at hand) are new.
 
+## Smudge
+
+Measured in Photoshop 28.1 (batch M10, 105 strokes, 5 to 200 px; AB-T-0826). photocraft's Smudge, which the port had, picked
+colour up after laying its own down and followed Spacing; its later rule (`transport_smudge`, 325192e9f8) is right at 20 px
+only, as its step grows with the size.
+
+- **A dab on every pixel of the path**, on whole pixels, whatever Spacing says (`Smudge.step`, `placed`): 1 to 50 % gave the
+  same picture, and 1000 % in photocraft's #2140. With Spacing off the pointer's speed still sets it, and with Scattering or
+  Shape Dynamics the brush's Spacing does; neither was measured. Nor were brushes over 200 px; over 1000 px the step is a
+  thousandth of the size, to bound the work.
+- **Pick up, then lay down.** Each pixel goes into the carried colour as it was before the dab. So at Strength s colour
+  moves s times as fast as the brush, and a hard smear is half faded s / (1 − s) brush sizes on.
+- **How close.** About one level of 255 on average in 16-bit (`SmudgeOracleTests`), 3 at 5 px. The largest differences are at
+  a tip's rim. Transparency and Finger Painting follow photocraft's measurements at 20 px.
+- **Left out.** In 8-bit Photoshop leaves a grey film along a large smear, up to 17 levels dark at 80 px and 50 %, which its
+  16-bit result doesn't have.
+- **Not measured:** strokes that touch the canvas's edge (they paint the same live and committed), pen pressure, and in
+  Photoshop anything but colour and grey pixels. Here transparency, CMYK and masks fade exactly as colour does.
+- **Speed.** Dabs on whole pixels are one picture moved (`StampCache`), rows are shared between the cores from 30,000 pixels.
+  On a Mac Studio in release, with some other work running: against the old tool with dabs 1 px apart, as the editor drew it,
+  a 10 px live move is faster at every size (200 px soft 6.2 to 1.9 ms, 600 px 28 to 13 ms). Against the old tool at 25 %
+  Spacing a whole stroke takes longer, as there are more dabs (80 px soft 11 to 28 ms, 600 px 115 to 283 ms). Brushes whose
+  dabs differ (noise, a texture in each tip, pressure on the size) are drawn dab by dab: with noise 200 px is a little
+  faster, 600 px half as fast (31 to 48 ms a move).
+
 ## The round tip
 
 photocraft's round tip ended at the brush's size. Photoshop's doesn't: `RoundTip` follows single clicks of Photoshop 28.1

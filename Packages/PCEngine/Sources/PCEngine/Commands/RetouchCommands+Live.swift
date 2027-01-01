@@ -232,6 +232,7 @@ struct LiveDabs {
     struct Config {
         let cmd: String
         let fmt: PixelFormat
+        let tool: RetouchCommands.DabTool
         let ctx: BrushContext
         let halo: Int32
         /// Blur's or Sharpen's per-dab edit (they keep nothing between dabs); Smudge keeps `Working.smudge`, and Sponge
@@ -251,7 +252,7 @@ struct LiveDabs {
         func run(_ ds: [Dab], _ st: inout Working) -> PixelRect {
             var b = PixelRect.empty
             for d in ds {
-                let fp = ctx.footprint(d, index: st.count)
+                let fp = tool.onWholePixels ? st.stamp.footprint(ctx, d, index: st.count) : ctx.footprint(d, index: st.count)
                 st.count += 1
                 b = b.union(ctx.dabRect(d, dual: false))
                 if var v = st.visible {
@@ -346,6 +347,7 @@ struct LiveDabs {
         var visible: Region?
         var smudge: Smudge?
         var buildUp: RetouchCommands.BuildUp?
+        var stamp = StampCache()
         /// Dabs run so far (each footprint's index).
         var count = 0
     }
@@ -354,9 +356,9 @@ struct LiveDabs {
          selection: Surface?, lockTransparency: Bool) {
         let fmt = pre.format
         let smudge = tool.smudgeState(fmt), buildUp = tool.buildUp(fmt)
-        cfg = Config(cmd: cmd, fmt: fmt, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil && buildUp == nil ? tool.effect(fmt, brush.spacing, canvas: preDoc.bounds) : nil, pre: pre,
+        cfg = Config(cmd: cmd, fmt: fmt, tool: tool, ctx: BrushContext(brush), halo: tool.halo, effect: smudge == nil && buildUp == nil ? tool.effect(fmt, brush.spacing, canvas: preDoc.bounds) : nil, pre: pre,
                      preDoc: preDoc, renderer: renderer, sel: selection, lock: lockTransparency, opacity: brush.opacity)
-        gen = DabGenerator(brush: brush, zoom: 1)
+        gen = DabGenerator(brush: brush, zoom: 1, every: tool.step)
         state = Working(work: Region(rect: .empty, ch: fmt.channels), visible: all ? Region(rect: .empty, ch: fmt.channels) : nil, smudge: smudge,
                         buildUp: buildUp)
     }
@@ -368,6 +370,7 @@ struct LiveDabs {
         tail = .empty
         var ds: [Dab] = [], dual: [Dab] = []
         gen.push(pts, &ds, &dual)
+        ds = cfg.tool.placed(ds, cfg.ctx.brush)
         try cfg.grow(&state, cfg.reach(ds))
         let r = cfg.run(ds, &state)
         bounds = bounds.union(r)
@@ -377,6 +380,7 @@ struct LiveDabs {
         var g = gen
         var td: [Dab] = []
         g.finish(&td, &dual)
+        td = cfg.tool.placed(td, cfg.ctx.brush)
         if !td.isEmpty {
             let need = cfg.reach(td)
             try cfg.grow(&state, need)
@@ -395,6 +399,7 @@ struct LiveDabs {
         var g = gen, st = state
         var td: [Dab] = [], dual: [Dab] = []
         g.finish(&td, &dual)
+        td = cfg.tool.placed(td, cfg.ctx.brush)
         try cfg.grow(&st, cfg.reach(td))
         let b = bounds.union(cfg.run(td, &st))
         var surf = cfg.pre

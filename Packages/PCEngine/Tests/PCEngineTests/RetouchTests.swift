@@ -398,25 +398,7 @@ import Testing
         }
     }
 
-    @Test func smudgeUsesTheBrushSettingsSpacing() throws {
-        // #2140: the Brush Settings spacing drives Smudge dabs when the stroke has no `spacing`.
-        func run(_ spacing: Float, _ p: JSONValue) throws -> [Float] {
-            let s = try session(100, 30, 8, "rgb")
-            try paintLayer(s) { x, _ in x < 30 ? SIMD4(1, 0, 0, 1) : SIMD4(1, 1, 1, 1) }
-            s.tools.brush.spacing = spacing
-            try s.execute("paint.smudge", p.setting("points", [[20, 15], [90, 15]]))
-            return (30..<95).map { rgba(s, Int32($0), 15).y }
-        }
-        let base: JSONValue = ["size": 12, "hardness": 100, "strength": 80]
-        let dense = try run(0.01, base)
-        let sparse = try run(10, base)
-        // 1000% of 12 px puts the next dab 120 px away: only the first dab, behind the edge, lands.
-        #expect(sparse.allSatisfy { $0 > 0.99 }, "1000% spacing: nothing dragged past the edge")
-        #expect((dense.first ?? 1) < 0.6, "1% spacing: red dragged right (\(String(describing: dense.first)))")
-        #expect(try dense != run(0.25, base), "1% and 25% differ")
-        // An explicit `spacing` param still wins over the Brush Settings value.
-        #expect(try run(0.01, base.setting("spacing", 1000)) == sparse)
-    }
+    // photocraft's #2140 makes Smudge follow Spacing; Photoshop's doesn't, and nor does the port (`SmudgeTests`).
 
     // MARK: History Brush
 

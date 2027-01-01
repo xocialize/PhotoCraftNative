@@ -156,7 +156,8 @@ let i = try EngineIO.importFile(name: "x.psd", bytes: bytes, services: session.s
   sampler for the composite. Not live yet: the Healing Brush (its Poisson solve covers the whole
   stroke), Dodge and Burn (they remember each pixel's first colour), Liquify.
 
-  Timings (`LiveRetouchTimingTests`, opt-in; release, no other build running, 2026-10-16): a
+  Timings (`LiveRetouchTimingTests`, opt-in; release, no other build running, 2026-10-16; Smudge has changed since, see
+  PCPaint's notes): a
   2000 × 1500 layer, a 60 px brush at hardness 50, a 600 px stroke at a point a pixel. Each cell is
   a rerun of the whole stroke against one live push of the next 10 px:
 
@@ -366,6 +367,8 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
   - Smudge reads a halo the width of its carried colour's radius (photocraft's halo is 0). Its first
     pick-up used to be clamped to the stroke's bounding box, so pixels near that box's edge change. The
     change lets a live stroke, which can't know the box, give the command's pixels.
+  - `paint.smudge` smears as Photoshop does (AB-T-0826; PCPaint's notes, "Smudge"): `"spacing"` and the brush's Spacing
+    change nothing unless Scattering or Shape Dynamics is on, and below 100 % Strength a smear is shorter than before.
 * **Image Size's enlarger (AB-T-0292, AB-D-0119's chain).** `image.imageSize` takes `"enlarger": true`
   (default false). It applies only when the slot holds an available `ImageEnlarger` and the target is larger
   than the image on both axes.

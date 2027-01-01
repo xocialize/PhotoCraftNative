@@ -16,6 +16,7 @@
 // All pixel data here is the surface's native channels as normalised Float (any depth, any colour
 // model); colour-space-specific work happens in the callbacks.
 
+import Dispatch
 import PCFoundation
 
 /// The box a stroke's points span, grown as a live stroke is pushed to (photocraft `PointBounds`).
@@ -261,9 +262,16 @@ public enum Retouch {
     @discardableResult
     public static func applyDabStroke(_ target: inout Surface, _ stroke: Stroke, selection: Surface?, lockTransparency: Bool, halo: Int32,
                                       _ effect: (inout Region, Footprint) -> Void) -> PixelRect {
-        let ds = dabs(stroke)
+        applyDabs(&target, dabs(stroke), brush: stroke.brush, selection: selection, lockTransparency: lockTransparency, halo: halo, effect)
+    }
+
+    /// `applyDabStroke` for dabs the tool placed itself. `stamps`: they lie on whole pixels, so the same dab is drawn once
+    /// and moved.
+    public static func applyDabs(_ target: inout Surface, _ ds: [Dab], brush: BrushSettings, selection: Surface?, lockTransparency: Bool, halo: Int32,
+                                 stamps: Bool = false, _ effect: (inout Region, Footprint) -> Void) -> PixelRect {
         if ds.isEmpty { return .empty }
-        let ctx = BrushContext(stroke.brush)
+        let ctx = BrushContext(brush)
+        var stamp = StampCache()
         let bounds = ds.reduce(PixelRect.empty) { $0.union(ctx.dabRect($1, dual: false)) }
         // The working copy is dense and sized by the area between the dabs, not by what they paint: two distant
         // points on a sparse document would ask for gigabytes. Past the budget nothing is painted (photocraft #11070,
@@ -273,9 +281,9 @@ public enum Retouch {
         // One plane: the originals stay in `target`, which no effect writes, and the mix back reads them again a row of
         // tiles at a time (photocraft #11135).
         var work = Region.read(target, outer)
-        for (i, d) in ds.enumerated() { effect(&work, ctx.footprint(d, index: i)) }
+        for (i, d) in ds.enumerated() { effect(&work, stamps ? stamp.footprint(ctx, d, index: i) : ctx.footprint(d, index: i)) }
         for band in tileRows(bounds) {
-            mixBack(&target, orig: Region.read(target, band), work: work, rect: band, opacity: stroke.brush.opacity, selection: selection,
+            mixBack(&target, orig: Region.read(target, band), work: work, rect: band, opacity: brush.opacity, selection: selection,
                     lockTransparency: lockTransparency)
         }
         return bounds
@@ -351,8 +359,36 @@ public enum Retouch {
     }
 }
 
-/// Smudge state: a colour buffer carried from dab to dab (centred on the dab), which is laid down
-/// at `strength` and then re-picks-up the pixels under the dab. Use with `Retouch.applyDabStroke`.
+/// The footprint of the last dab on whole pixels. The next one is the same picture moved, unless the dab itself or
+/// something that stays with the document (noise, a texture in each tip) changes it.
+public struct StampCache: Sendable {
+    private var dab: Dab?
+    private var print: Footprint?
+
+    public init() {}
+
+    public mutating func footprint(_ ctx: BrushContext, _ d: Dab, index: Int) -> Footprint {
+        let (x, y) = (d.center.x, d.center.y), b = ctx.brush
+        guard x == x.rounded(), y == y.rounded(), abs(x) < 1e9, abs(y) < 1e9, !b.noise, !b.aliased, !(b.texture.enabled && b.texture.eachTip) else {
+            return ctx.footprint(d, index: index)
+        }
+        // Drawn at the origin always, so it doesn't matter which dab of the stroke was drawn first.
+        var still = d
+        still.center = PaintPoint(0, 0)
+        still.index = 0
+        if dab != still { (dab, print) = (still, ctx.footprint(still, index: 0)) }
+        var f = print!
+        f.dab = d
+        f.index = index
+        f.rect = f.rect.offsetBy(dx: asI32(x), dy: asI32(y))
+        return f
+    }
+}
+
+/// Smudge as Photoshop 28.1 smears (measured, AB-T-0826): a dab on every pixel of the path (`step`, `placed`), each of
+/// which picks up the colour under it and then lays down what it carried there. Picking up first is what makes the
+/// colour trail the brush: at Strength s it moves s times as fast, so a hard smear is half faded s / (1 − s) brush sizes
+/// on. Use with `Retouch.applyDabs`.
 public struct Smudge: Sendable {
     /// 0…1: how much carried colour each dab lays down (and keeps).
     public var strength: Float
@@ -361,7 +397,7 @@ public struct Smudge: Sendable {
     var radius: Int32
     /// Alpha channel index: when set, the carried colour is premultiplied.
     var alpha: Int?
-    /// Carried colour (premultiplied when `alpha` is set).
+    /// The colour carried at each pixel around the dab's middle (premultiplied when `alpha` is set).
     var carry: [Float]?
 
     /// For a brush up to `maxBrushSize` across with a tip of `hardness` (the softest reaches furthest).
@@ -369,6 +405,25 @@ public struct Smudge: Sendable {
         self.strength = clampR(strength, 0, 1)
         self.finger = finger
         radius = Self.carryRadius(maxBrushSize: maxBrushSize, hardness: hardness)
+    }
+
+    /// The distance between dabs, in pixels: one, whatever Spacing says. Brushes over 1000 px, not measured, take a
+    /// thousandth of their size, which changes how far a smear reaches by nothing and how it fades by little. Nil where
+    /// the brush's own spacing counts: with Spacing off (the pointer's speed), and with Scattering or Shape Dynamics,
+    /// whose dabs differ from each other (not measured).
+    public static func step(_ brush: BrushSettings) -> Double? {
+        if !brush.spacingEnabled || brush.scattering.enabled || brush.shapeDynamics.enabled || !brush.size.isFinite { return nil }
+        return max(1, Double(brush.size) / 1000)
+    }
+
+    /// `d` where the tool puts it: on the nearest whole pixel (an aliased tip has its own grid).
+    public static func placed(_ d: Dab, _ brush: BrushSettings) -> Dab {
+        if brush.aliased { return d }
+        var p = d
+        // A path along the half pixels doesn't jump between its neighbours by a rounding error.
+        p.center.x = (d.center.x + 0.5 + 1e-6).rounded(.down)
+        p.center.y = (d.center.y + 0.5 + 1e-6).rounded(.down)
+        return p
     }
 
     /// How far from a dab's middle colour is carried and picked up: as far as the tip leaves any paint.
@@ -386,79 +441,138 @@ public struct Smudge: Sendable {
 
     /// Apply one dab to the working copy.
     public mutating func dab(_ work: inout Region, _ fp: Footprint) {
-        let r = radius, n = work.ch
-        let side = Int(2 * r + 1)
+        let r = radius, n = work.ch, side = Int(2 * r + 1), wr = work.rect
+        if n == 0 || wr.isEmpty { return }
         let cx = asI32(fp.dab.center.x.rounded(.down)), cy = asI32(fp.dab.center.y.rounded(.down))
-        let wr = work.rect
         let alpha = self.alpha.flatMap { $0 < n ? $0 : nil }
-        func clampPx(_ x: Int32, _ y: Int32) -> [Float] {
-            var v = Array(work.px(min(max(x, wr.x0), wr.x1 - 1), min(max(y, wr.y0), wr.y1 - 1)))
-            Retouch.premultiply(&v, alpha)
-            return v
-        }
-        if carry == nil {
-            var c = [Float](repeating: 0, count: side * side * n)
-            for qy in 0..<side {
-                for qx in 0..<side {
-                    let v: [Float]
-                    if var f = finger {
-                        if f.count < n { f.append(contentsOf: repeatElement(1, count: n - f.count)) } else { f = Array(f[0..<n]) }
-                        Retouch.premultiply(&f, alpha)
-                        v = f
-                    } else {
-                        v = clampPx(cx + Int32(qx) - r, cy + Int32(qy) - r)
-                    }
-                    for k in 0..<n { c[(qy * side + qx) * n + k] = v[k] }
-                }
-            }
-            carry = c
-        }
-        // Lay down the carried colour.
-        let ys = max(fp.rect.y0, wr.y0), ye = min(fp.rect.y1, wr.y1)
-        let xs = max(fp.rect.x0, wr.x0), xe = min(fp.rect.x1, wr.x1)
-        let strength = self.strength
+        if carry == nil { carry = loaded(work, cx, cy, alpha) }
+        // The part of the square around the dab that lies in the working copy, and the part of that the tip covers.
+        let box = PixelRect(x0: cx - r, y0: cy - r, x1: cx + r + 1, y1: cy + r + 1).intersect(wr)
+        if box.isEmpty { return }
+        let tip = fp.rect.intersect(box), strength = strength
         carry!.withUnsafeMutableBufferPointer { cr in
-            withUnsafeTemporaryAllocation(of: Float.self, capacity: n) { src in
-                if ys < ye && xs < xe {
-                    for y in ys..<ye {
-                        for x in xs..<xe {
-                            let k = fp.at(x, y) * strength
-                            let qx = x - cx + r, qy = y - cy + r
-                            if k <= 0 || qx < 0 || qy < 0 || qx >= Int32(side) || qy >= Int32(side) { continue }
-                            let q = (Int(qy) * side + Int(qx)) * n
-                            work.withPixel(x, y) { px in
-                                if let a = alpha {
-                                    // Back to straight for the mix (premultiplied lerp towards the carried colour).
-                                    let ca = cr[q + a]
-                                    for c in 0..<n { src[c] = ca > 1e-6 && c != a ? cr[q + c] / ca : cr[q + c] }
-                                    Retouch.mixPremultiplied(px, UnsafeBufferPointer(src), a, k)
-                                } else {
-                                    for c in 0..<n { px[c] += (cr[q + c] - px[c]) * k }
-                                }
-                            }
-                        }
+            work.data.withUnsafeMutableBufferPointer { wd in
+                fp.cov.withUnsafeBufferPointer { cov in
+                    let rows = Rows(strength: strength, channels: n, alpha: alpha, box: box, tip: tip, work: wd.baseAddress!, workRect: wr, carry: cr.baseAddress!,
+                                    side: side, origin: (cx - r, cy - r), cov: cov.baseAddress, covRect: fp.rect)
+                    let h = box.height
+                    // Rows don't read each other, so a large dab is shared between the cores.
+                    let bands = h * box.width < 30_000 ? 1 : min(h, 8)
+                    if bands == 1 { rows.run(0, h) } else {
+                        DispatchQueue.concurrentPerform(iterations: bands) { rows.run($0 * h / bands, ($0 + 1) * h / bands) }
                     }
                 }
             }
-            // Pick up: the carried colour keeps `strength` of itself.
-            let keep = strength
-            let x0 = max(cx - r, wr.x0), x1 = min(cx + r + 1, wr.x1), y0 = max(cy - r, wr.y0), y1 = min(cy + r + 1, wr.y1)
-            if x0 >= x1 || y0 >= y1 { return }
-            for y in y0..<y1 {
-                var q = (Int(y - cy + r) * side + Int(x0 - cx + r)) * n
-                var base = work.index(x0, y) * n
-                work.data.withUnsafeBufferPointer { data in
-                    for _ in x0..<x1 {
-                        let pa: Float = alpha.map { data[base + $0] } ?? 1
-                        for c in 0..<n {
-                            let pv = data[base + c]
-                            let v = (alpha != nil && alpha != c) ? pv * pa : pv
-                            cr[q + c] = cr[q + c] * keep + v * (1 - keep)
-                        }
-                        q += n
-                        base += n
+        }
+    }
+
+    /// What the stroke starts with: the pixels around its first dab, or the finger's colour.
+    private func loaded(_ work: Region, _ cx: Int32, _ cy: Int32, _ alpha: Int?) -> [Float] {
+        let side = Int(2 * radius + 1), n = work.ch, wr = work.rect
+        var c = [Float](repeating: 0, count: side * side * n)
+        if var f = finger {
+            f = f.count < n ? f + [Float](repeating: 1, count: n - f.count) : Array(f[0..<n])
+            Retouch.premultiply(&f, alpha)
+            for i in c.indices { c[i] = f[i % n] }
+            return c
+        }
+        for qy in 0..<side {
+            let y = min(max(cy + Int32(qy) - radius, wr.y0), wr.y1 - 1)
+            for qx in 0..<side {
+                let p = work.index(min(max(cx + Int32(qx) - radius, wr.x0), wr.x1 - 1), y) * n, q = (qy * side + qx) * n
+                let pa = alpha.map { work.data[p + $0] } ?? 1
+                for k in 0..<n { c[q + k] = k == alpha ? pa : work.data[p + k] * pa }
+            }
+        }
+        return c
+    }
+
+    /// One dab's work on the rows of `box`. Each row reads and writes only its own pixels and carried colours.
+    private struct Rows: @unchecked Sendable {
+        let strength: Float, channels: Int, alpha: Int?
+        let box: PixelRect, tip: PixelRect
+        let work: UnsafeMutablePointer<Float>, workRect: PixelRect
+        let carry: UnsafeMutablePointer<Float>, side: Int, origin: (Int32, Int32)
+        let cov: UnsafePointer<Float>?, covRect: PixelRect
+
+        func run(_ from: Int, _ to: Int) {
+            for i in from..<to {
+                let y = box.y0 + Int32(i), n = channels
+                let p = work + (Int(y - workRect.y0) * workRect.width + Int(box.x0 - workRect.x0)) * n
+                let q = carry + (Int(y - origin.1) * side + Int(box.x0 - origin.0)) * n
+                // Columns of `box` the tip may paint in this row; the rest only picks up.
+                let painted = y >= tip.y0 && y < tip.y1 && !tip.isEmpty
+                let a = painted ? Int(tip.x0 - box.x0) : box.width, b = painted ? Int(tip.x1 - box.x0) : box.width
+                // Full Strength keeps what it carries.
+                if strength < 1 { pickUp(p, q, 0, a); pickUp(p, q, b, box.width) }
+                if painted {
+                    let c = cov! + Int(y - covRect.y0) * covRect.width + Int(tip.x0 - covRect.x0)
+                    if n == 4 && (alpha == nil || alpha == 3) { smear4(p, q, c, a, b) } else { smear(p, q, c, a, b) }
+                }
+            }
+        }
+
+        /// carried += (pixel − carried) × (1 − Strength): equal colours stay equal to the last bit.
+        func pickUp(_ p: UnsafeMutablePointer<Float>, _ q: UnsafeMutablePointer<Float>, _ a: Int, _ b: Int) {
+            let n = channels, s = strength
+            if a >= b { return }
+            guard let al = alpha else {
+                for i in a * n..<b * n { q[i] = p[i] + (q[i] - p[i]) * s }
+                return
+            }
+            for x in a..<b {
+                let pa = p[x * n + al]
+                for c in 0..<n {
+                    let i = x * n + c, v = c == al ? pa : p[i] * pa
+                    q[i] = v + (q[i] - v) * s
+                }
+            }
+        }
+
+        /// Pixels `a..<b` under the tip: each is picked up as it was, and takes the carried colour by coverage × Strength.
+        func smear(_ p: UnsafeMutablePointer<Float>, _ q: UnsafeMutablePointer<Float>, _ cov: UnsafePointer<Float>, _ a: Int, _ b: Int) {
+            let n = channels, s = strength
+            for x in a..<b {
+                let px = p + x * n, cr = q + x * n, k = cov[x - a] * s
+                guard let al = alpha else {
+                    for c in 0..<n {
+                        let old = px[c], carried = cr[c]
+                        px[c] = old + (carried - old) * k
+                        cr[c] = old + (carried - old) * s
+                    }
+                    continue
+                }
+                let pa = px[al], na = pa + (cr[al] - pa) * k
+                for c in 0..<n where c != al {
+                    let old = px[c] * pa, carried = cr[c]
+                    let new = old + (carried - old) * k
+                    if k > 0 && na > 1e-6 && (new != old || na != pa) { px[c] = new / na }
+                    cr[c] = old + (carried - old) * s
+                }
+                px[al] = na
+                cr[al] = pa + (cr[al] - pa) * s
+            }
+        }
+
+        /// `smear` for four channels, the last of them alpha or none.
+        func smear4(_ p: UnsafeMutablePointer<Float>, _ q: UnsafeMutablePointer<Float>, _ cov: UnsafePointer<Float>, _ a: Int, _ b: Int) {
+            let s = strength, pr = UnsafeMutableRawPointer(p), qr = UnsafeMutableRawPointer(q), straight = alpha == nil
+            for x in a..<b {
+                let k = cov[x - a] * s
+                let px = pr.loadUnaligned(fromByteOffset: x * 16, as: SIMD4<Float>.self)
+                let carried = qr.loadUnaligned(fromByteOffset: x * 16, as: SIMD4<Float>.self)
+                var old = px
+                if !straight { old *= px.w; old.w = px.w }
+                let d = carried - old
+                if k > 0 {
+                    let new = old + d * k
+                    if new != old {
+                        var out = new
+                        if !straight { out = new.w > 1e-6 ? new / new.w : px; out.w = new.w }
+                        pr.storeBytes(of: out, toByteOffset: x * 16, as: SIMD4<Float>.self)
                     }
                 }
+                if s < 1 { qr.storeBytes(of: old + d * s, toByteOffset: x * 16, as: SIMD4<Float>.self) }
             }
         }
     }

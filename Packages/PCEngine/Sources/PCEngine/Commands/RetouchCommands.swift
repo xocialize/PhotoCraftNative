@@ -523,7 +523,8 @@ enum RetouchCommands: CommandModule {
         case sponge(saturate: Bool, vibrance: Bool)
         /// `radius` is the command's own, or nil for Photoshop's kernels; `size` is the brush's.
         case focus(sharpen: Bool, strength: Float, protect: Bool, radius: Float?, size: Float)
-        case smudge(strength: Float, finger: SIMD4<Float>?, maxSize: Float, hardness: Float)
+        /// `step`: its own distance between dabs (`Smudge.step`), nil for the brush's.
+        case smudge(strength: Float, finger: SIMD4<Float>?, maxSize: Float, hardness: Float, step: Double?)
 
         /// The tool for `cmd` and its history label.
         static func parse(_ s: Session, _ cmd: String, _ p: JSONValue, _ stroke: Stroke) throws -> (DabTool, String) {
@@ -549,7 +550,7 @@ enum RetouchCommands: CommandModule {
             case "paint.smudge":
                 let finger = flag(p, "fingerPainting", false) ? s.tools.foreground : nil
                 return (.smudge(strength: clampR(num(p, "strength", 50), 1, 100) / 100, finger: finger, maxSize: stroke.brush.size,
-                                hardness: stroke.brush.hardness), "Smudge Tool")
+                                hardness: stroke.brush.hardness, step: Smudge.step(stroke.brush)), "Smudge Tool")
             default:
                 throw bad(cmd, "not a sequential-dab tool")
             }
@@ -570,10 +571,19 @@ enum RetouchCommands: CommandModule {
             switch self {
             case let .focus(sharpen, _, protect, radius, size):
                 max(Int32((Self.sigma(sharpen: sharpen, radius, size) * 3).rounded(.up)), Int32(Self.kernel(sharpen: sharpen, protect: protect, size).reach)) + 1
-            case .smudge(_, _, let maxSize, let hardness): Smudge.carryRadius(maxBrushSize: maxSize, hardness: hardness)
+            case .smudge(_, _, let maxSize, let hardness, _): Smudge.carryRadius(maxBrushSize: maxSize, hardness: hardness)
             default: 0
             }
         }
+
+        /// The tool's own distance between dabs, in place of the brush's Spacing.
+        var step: Double? { if case let .smudge(_, _, _, _, step) = self { step } else { nil } }
+
+        /// Whether the tool's dabs lie on whole pixels.
+        var onWholePixels: Bool { if case .smudge = self { true } else { false } }
+
+        /// `ds` where the tool puts them.
+        func placed(_ ds: [Dab], _ brush: BrushSettings) -> [Dab] { onWholePixels ? ds.map { Smudge.placed($0, brush) } : ds }
 
         /// The Gaussian's σ where Blur and Sharpen use one: the command's radius, or on 32-bit pixels 3 % of the brush for
         /// Blur and 1 px for Sharpen's unsharp mask.
@@ -596,7 +606,7 @@ enum RetouchCommands: CommandModule {
 
         /// Smudge's state at the start of a stroke in `fmt` (nil for the other tools).
         func smudgeState(_ fmt: PixelFormat) -> Smudge? {
-            guard case let .smudge(strength, finger, maxSize, hardness) = self else { return nil }
+            guard case let .smudge(strength, finger, maxSize, hardness, _) = self else { return nil }
             // Premultiplied mixing: transparent pixels carry no colour, so no dark fringes.
             return Smudge(strength: strength, finger: finger.map { fromRGBA(fmt, $0) }, maxBrushSize: maxSize, hardness: hardness)
                 .withAlpha(alphaIndex(fmt))
@@ -699,10 +709,11 @@ enum RetouchCommands: CommandModule {
         let renderer = s.services.renderer
         let dmg = try runStroke(s, label, id, p) { pre, surf, sel, lock in
             let fmt = surf.format
-            try rejectHugeDabs(cmd, stroke, halo: tool.halo, fmt, planes: all ? 2 : 1)
+            let ds = tool.placed(dabs(stroke, every: tool.step), stroke.brush)
+            try rejectHugeDabs(cmd, ds, stroke.brush, halo: tool.halo, fmt, planes: all ? 2 : 1)
             let effect = tool.effect(fmt, stroke.brush.spacing, canvas: pre.bounds)
             var sampler: AllLayers? = all ? AllLayers(renderer: renderer, pre: pre, fmt: fmt) : nil
-            let d = Retouch.applyDabStroke(&surf, stroke, selection: sel, lockTransparency: lock, halo: tool.halo) { work, fp in
+            let d = Retouch.applyDabs(&surf, ds, brush: stroke.brush, selection: sel, lockTransparency: lock, halo: tool.halo, stamps: tool.onWholePixels) { work, fp in
                 if sampler != nil { sampler!.dab(&work, fp, effect) } else { effect(&work, fp) }
             }
             if let e = sampler?.failure { throw e }
@@ -747,7 +758,7 @@ enum RetouchCommands: CommandModule {
             dab("paint.sponge", "Sponge", #","mode":"desaturate|saturate"="desaturate","vibrance":bool=true (flow = sponge strength; dabs build up, so a drag is as strong as its spacing is close: Photoshop's round brushes use 25)"#),
             dab("paint.blur", "Blur", #","strength":1..100=50,"radius":0.1..100 px (each dab a Gaussian blur of this sigma; without it Photoshop's, a 3 x 3 blur a dab),"sampleAllLayers":bool=false"#),
             dab("paint.sharpen", "Sharpen", #","strength":1..100=50,"radius":0.1..100 px (each dab an unsharp mask of this sigma; without it Photoshop's sharpening),"protectDetail":bool=true,"sampleAllLayers":bool=false"#),
-            dab("paint.smudge", "Smudge", #","strength":1..100=50,"fingerPainting":bool=false (starts with the foreground colour),"sampleAllLayers":bool=false"#),
+            dab("paint.smudge", "Smudge", #","strength":1..100=50 (how fast the colour moves with the brush: at 50 a hard smear is half faded one brush size on),"fingerPainting":bool=false (starts with the foreground colour),"sampleAllLayers":bool=false (Smudge lays a dab on every pixel: spacing counts only with scattering or shape dynamics)"#),
             CommandSpec("paint.historyBrush", "History Brush",
                         params: brushParams(#","state":index (into history.entries; default 0 = the oldest held state, normally the Open snapshot)"#),
                         module: m, enabled: hasPixelLayer, run: historyBrush),

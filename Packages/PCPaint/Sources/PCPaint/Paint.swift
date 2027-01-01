@@ -128,8 +128,8 @@ public struct Dab: Hashable, Sendable {
 }
 
 /// All primary dabs of a stroke (smoothing, pose, spacing, build-up and dynamics applied).
-public func dabs(_ stroke: Stroke) -> [Dab] {
-    var g = DabGenerator(brush: stroke.brush, zoom: 1)
+public func dabs(_ stroke: Stroke, every: Double? = nil) -> [Dab] {
+    var g = DabGenerator(brush: stroke.brush, zoom: 1, every: every)
     var out: [Dab] = [], dual: [Dab] = []
     g.push(stroke.points, &out, &dual)
     g.finish(&out, &dual)

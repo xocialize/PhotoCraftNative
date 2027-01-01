@@ -528,10 +528,13 @@ public struct DabBuilder: Sendable {
     /// Per-stroke colour (Color Dynamics with per-tip off), computed at the first step.
     var strokeColor: SIMD4<Float>?
     var nextIndex: UInt64 = 0
+    /// A tool's own distance between dabs, in pixels, in place of the brush's Spacing (`Smudge.step`).
+    let every: Double?
 
-    public init(_ brush: BrushSettings) {
+    public init(_ brush: BrushSettings, every: Double? = nil) {
         self.brush = brush
         self.seed = brush.seed
+        self.every = every
     }
 
     public func stepLen(_ p: StrokePoint) -> Double { stepLen(p, after: 0) }
@@ -541,6 +544,7 @@ public struct DabBuilder: Sendable {
     /// #17310). The Block's square ignores roundness, and so does Spacing unchecked, which falls back to distance where
     /// a segment has no usable timestamps.
     func stepLen(_ p: StrokePoint, after step: UInt64) -> Double {
+        if let every { return every }
         let s = StepInput(point: p, direction: 0, initialDirection: 0, step: step)
         let d = maxR(baseDiameter(brush, s), 1)
         let across = !brush.spacingEnabled || (brush.aliased && brush.square) ? d : d * clampR(brush.roundness, 0.01, 1)
@@ -722,14 +726,15 @@ public struct DabGenerator: Sendable {
     public private(set) var builder: DabBuilder
     var dual: DualBuilder?
 
-    public init(brush brush0: BrushSettings, zoom: Float) {
+    /// `every`: a tool's own distance between dabs, in pixels, in place of the brush's Spacing (`Smudge.step`).
+    public init(brush brush0: BrushSettings, zoom: Float, every: Double? = nil) {
         let brush = brush0.boundedForRender()
         let interval: Double? = brush.buildUp ? 1000 / Double(clampR(brush.buildUpRate, 0.1, 1000)) : nil
         let dualOn = brush.dualBrush.enabled
         var walker = brush.spacingEnabled ? PathWalker(buildUpIntervalMs: interval)
             : PathWalker(buildUpIntervalMs: interval).speedSpacing(speedSpacingMs)
         // A small aliased tip whose dabs are at most a pixel apart steps pixel by pixel (#2139).
-        if brush.aliased && brush.size * maxR(brush.spacing, 0.01) <= 1 {
+        if brush.aliased && every ?? Double(brush.size * maxR(brush.spacing, 0.01)) <= 1 {
             walker = walker.pixelGrid(Double(gridCenter(0, 0, brush.size).0))
         }
         // Build-up lays dabs in time from the press on, before there is a direction, as in the reference.
@@ -743,7 +748,7 @@ public struct DabGenerator: Sendable {
         }
         self.walker = walker
         dualWalker = dualOn ? PathWalker(buildUpIntervalMs: nil) : nil
-        builder = DabBuilder(brush)
+        builder = DabBuilder(brush, every: every)
         dual = dualOn ? DualBuilder(brush) : nil
     }
 
