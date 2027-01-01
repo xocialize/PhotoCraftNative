@@ -551,8 +551,9 @@ loaded. Settled with the same document saved (`ps-measure/lut-probe/lut-probe-cu
 - its `clrL` is 24 bytes, Photoshop's table-less block;
 - its composite equals Base over Background exactly (0 levels; `LUTProbeTests`).
 
-The earlier route, passing `LUT3DFileData` from a script, was refused. **Color Lookup tables stay a
-known gap**, unless the operator makes one by hand. The corpus items (`adj-colorLookup-cube`,
+The earlier route, passing `LUT3DFileData` from a script, was refused. **Color Lookup tables stayed a
+known gap** until 2026-12-31, when PCIO learned to write the profile itself (AB-T-0830; PCIO's PORT-NOTES,
+"Color Lookup with a table"). No Photoshop-authored layer with a table has been made. The corpus items (`adj-colorLookup-cube`,
 `-3dl`, `-look`, `-cube-16`) are written and refuse to save a layer without a table. They are not
 built, and a full corpus build records them as not buildable.
 

@@ -318,9 +318,8 @@ as pixel layers, 254 layers in 89 files:
 - **Color Lookup (29 layers, RGB 8/16).** With no table chosen PCIO wrote a 2³ identity cube;
   it now writes Photoshop's own 24-byte block (version 1, an empty descriptor), which every
   Photoshop-written lookup in ps-corpus is, and reads it back as a lookup without a table. With a
-  table (`LUT3DFileData`, empty `profile`) Photoshop still opens a pixel layer: its own table
-  layers carry the colour profile it builds from the table (the oracle's scripted
-  `LUT3DFileData` was refused too). The export warns; writing that profile is open.
+  table (`LUT3DFileData`, empty `profile`) Photoshop still opened a pixel layer; the profile is
+  written since AB-T-0830 (below).
 - **Fixtures out of the acceptance set** (`ExportSweep.excluded`): the hostile type sizes
   (1e30 pt, Double.max, 12 pt × 1e12, 12 × 1,100; also passed as `knownLintIssue` now that
   PCPSD's `typeSizeOutOfRange` flags them), the 0 pt type layer, the truncated adjustments, the
@@ -353,9 +352,28 @@ as pixel layers, 254 layers in 89 files:
   (`PSDExport.sanitizeKnownRefusals`): the item is relabelled with the kind it reads as, a bare
   `SoLd` is completed with Photoshop's placement keys (`SmartMap.completedPlacedData`; it then
   opens as a missing link), unreadable placed data and fill data are dropped.
-- **Color Lookup with a table** (15 still pixel layers): no Photoshop-written lookup with a
-  table exists in ps-corpus (the builder's scripted `LUT3DFileData` was refused), so its
-  `profile` can't be diffed yet; the file needed is in the report to the lead.
+- **Color Lookup with a table (AB-T-0830, fixed 2026-12-31).** Photoshop draws the layer from its
+  `profile`, an RGB-to-RGB ICC device link of the table, and not from `LUT3DFileData`. PCIO left it
+  empty, as photocraft does (its #8839), and Photoshop opened an empty pixel layer.
+  `AdjustMap.LookupProfile` now writes it from the ICC specification; the layout (`A2B0` of type
+  `mAB `, 16-bit CLUT) follows Patchy's docs/adjustment-kinds.md (MIT), and no bytes of a Photoshop
+  profile were used. Photoshop 28.1.0, 27 RGB files, most over a chart of 6,144 colours: every one
+  opens as a Color Lookup layer, and the two it saved again keep our profile and table byte for byte.
+  Within 1 level of 255 of the engine for the eight built-in looks and for one 17-point table loaded
+  as .cube, .3dl and .look.
+  - **Photoshop interpolates tetrahedrally**, trilinearly only on a 2-point grid. Against our
+    tetrahedral result every table of 3 to 65 points is within 1 level (0.01 in 16 bits). Our default
+    is trilinear: up to 10 levels off on a strongly bent 3-point table, 3 on 5 points, 1 from 17 on.
+  - **RGB documents only.** With an RGB profile Photoshop refuses a whole CMYK or Lab file ("the open
+    options are incorrect"; the same file without it opens, 8 and 16 bits). `sanitizeKnownRefusals`
+    empties it outside RGB, also in a Photoshop file's own block after a mode conversion. The layer
+    is then an empty pixel layer there, as before, and the export says so.
+  - The 36 exports with a lookup table that these tests write (`PCIO_EXPORT_DIR`) all open too.
+  - **The length** of the block must include its zero padding (photocraft #8839); every generated
+    block is 4-aligned (`fourAligned`).
+  - **Files saved before** have a table and no profile: such a block isn't kept on the next save in
+    an RGB document, but written again.
+  - The name is under Photoshop's key `Nm  ` now (it was `NM  `, as photocraft writes it; still read).
 
 Byte comparison against Photoshop's own patterns (ps-corpus `fill-pattern.psd`,
 `fx-pattern-overlay.psd`: one indexed 946² "Tree Tile 4"; the Photoshop 2026 preset `.pat` files,

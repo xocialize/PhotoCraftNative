@@ -1,7 +1,7 @@
 // Adjustment layers Photoshop can hold. Photoshop 27.11 opens an adjustment layer whose kind it
 // doesn't offer in the document's mode and depth ("that content type is not supported for this
-// color mode") as an empty pixel layer, and also a Color Lookup written with its table as
-// `LUT3DFileData` without the colour profile Photoshop builds; a Color Lookup with no table chosen
+// color mode") as an empty pixel layer, and also a Color Lookup whose table comes without the colour
+// profile Photoshop draws it from (written since AB-T-0830); a Color Lookup with no table chosen
 // opens when written as Photoshop writes it. Measured by the Photoshop oracle (C′); new in the
 // port. MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 
@@ -46,12 +46,9 @@ import Testing
             var d = Document(name: "a", size: PixelSize(width: 6, height: 4), mode: mode, depth: depth)
             d.layers = [rasterLayer("Background", d.pixelFormat, d.bounds, 1, false), Layer(name: "adj", content: .adjustment(adj))]
             let offered = AdjustMap.photoshopOffers(key, mode: mode, depth: depth)
-            // What Photoshop can't hold (and a Color Lookup with a table, a known gap covered by
-            // the other tests' exports) stays out of the acceptance set.
-            var table = false
-            if case let .colorLookup(c) = adj { table = c.lut != nil }
+            // What Photoshop can't hold stays out of the acceptance set.
             let options = IOOptions(compositor: MapsKit.compositor)
-            let r = offered && !table ? try DocumentIO.export(d, as: "a.psd", options: options)
+            let r = offered ? try DocumentIO.export(d, as: "a.psd", options: options)
                 : try ExportSweep.excluded { try DocumentIO.export(d, as: "a.psd", options: options) }
             let warned = r.warnings.contains { $0.contains("\"adj\"") && $0.contains("opens the layer as an empty pixel layer") }
             #expect(warned == !offered, "\(mode) \(depth) \(key.string): \(r.warnings)")
@@ -90,17 +87,66 @@ import Testing
         #expect(!imp.warnings.contains { $0.contains("Color Lookup") }, "\(imp.warnings)")
     }
 
-    /// A Color Lookup with a table: Photoshop opens it as a pixel layer (the colour profile it
-    /// builds from the table isn't written), so the export says so; PCIO reads the table back.
-    @Test func colorLookupWithATableWarns() throws {
+    static func lookupDocument(_ adj: Adjustment, _ depth: SampleType = .u8, mode: ColorMode = .rgb) -> Document {
+        var d = Document(name: "a", size: PixelSize(width: 6, height: 4), mode: mode, depth: depth)
+        d.layers = [rasterLayer("Background", d.pixelFormat, d.bounds, 1, false), Layer(name: "lut", content: .adjustment(adj))]
+        return d
+    }
+
+    /// A Color Lookup with a table is written with the colour profile Photoshop draws it from, zero-padded inside the
+    /// block's length (Photoshop refuses a file whose block is short, photocraft #8839), and reads back as itself.
+    @Test(arguments: [SampleType.u8, .u16]) func colorLookupWithATableHasItsProfile(_ depth: SampleType) throws {
+        let options = IOOptions(compositor: StoredPixelsCompositor())
+        for name in ["a", "ab", "abc", "abcd"] { // every length of block before padding
+            let lut: [Float] = (0 ..< 8).flatMap { i in [Float(i & 1), Float((i >> 1) & 1), Float((i >> 2) & 1)] }
+            let adj = Adjustment.colorLookup(.init(name: name, lut: lut, size: 2, tetrahedral: false, dither: false))
+            let r = try DocumentIO.export(Self.lookupDocument(adj, depth), as: "a.psd", options: options)
+            #expect(!r.warnings.contains { $0.contains("\"lut\"") }, "\(r.warnings)")
+            let block = try #require(try PSDFile(bytes: r.bytes).layers.last?.block("clrL"))
+            #expect(block.data.count % 4 == 0, "\(name): \(block.data.count) bytes")
+            #expect(!AdjustMap.lookupLacksProfile([UInt8](block.data)))
+            #expect(try DocumentIO.importFile(name: "a.psd", bytes: r.bytes, options: options).document.layers.last?.content == .adjustment(adj))
+        }
+    }
+
+    /// Photoshop 28.1 refuses a CMYK or Lab file whose Color Lookup has an RGB profile, so none is written there, and one
+    /// a Photoshop file brought is emptied when its document has been converted.
+    @Test(arguments: [(ColorMode.cmyk, SampleType.u8), (.cmyk, .u16), (.lab, .u8), (.lab, .u16), (.grayscale, .u8), (.grayscale, .u16), (.grayscale, .f32)])
+    func noRGBProfileOutsideRGB(_ mode: ColorMode, _ depth: SampleType) throws {
+        let options = IOOptions(compositor: MapsKit.compositor)
         let lut: [Float] = (0 ..< 8).flatMap { i in [Float(i & 1), Float((i >> 1) & 1), Float((i >> 2) & 1)] }
         let adj = Adjustment.colorLookup(.init(name: "id.cube", lut: lut, size: 2, tetrahedral: false, dither: false))
-        var d = Document(name: "a", size: PixelSize(width: 6, height: 4), mode: .rgb, depth: .u8)
-        d.layers = [rasterLayer("Background", d.pixelFormat, d.bounds, 1, false), Layer(name: "lut", content: .adjustment(adj))]
-        let r = try ExportSweep.excluded { try DocumentIO.export(d, as: "a.psd", options: IOOptions(compositor: StoredPixelsCompositor())) }
-        #expect(r.warnings.contains { $0.contains("\"lut\"") && $0.contains("Color Lookup as an empty pixel layer") }, "\(r.warnings)")
-        let back = try DocumentIO.importFile(name: "a.psd", bytes: r.bytes, options: IOOptions(compositor: StoredPixelsCompositor())).document
-        #expect(back.layers.last?.content == .adjustment(adj))
+        let withProfile = try #require(AdjustMap.write(adj).first?.data)
+        for kept in [nil, withProfile] {
+            var d = Self.lookupDocument(adj, depth, mode: mode)
+            if let kept { d.layers[1].psdBlocks = [PSDLayerBlock(key: FourCC("clrL").psdKey, data: kept)] }
+            let r = try DocumentIO.export(d, as: "a.psd", options: options)
+            let block = try #require(try PSDFile(bytes: r.bytes).layers.last?.block("clrL"))
+            #expect(AdjustMap.lookupLacksProfile([UInt8](block.data)) && block.data.count % 4 == 0, "\(mode) \(depth)")
+            #expect(r.warnings.filter { $0.contains("\"lut\"") && $0.contains("empty pixel layer") }.count == 1, "\(r.warnings)")
+            #expect(try DocumentIO.importFile(name: "a.psd", bytes: r.bytes, options: options).document.layers.last?.content == .adjustment(adj))
+        }
+    }
+
+    /// A file saved before the profile was written gets one on its next save, though the layer didn't change. A block
+    /// that has a profile is kept byte for byte.
+    @Test func aLookupSavedWithoutItsProfileIsRepaired() throws {
+        let options = IOOptions(compositor: StoredPixelsCompositor())
+        let lut: [Float] = (0 ..< 8).flatMap { i in [Float((i >> 2) & 1), Float(i & 1), Float((i >> 1) & 1)] }
+        let adj = Adjustment.colorLookup(.init(name: "old.cube", lut: lut, size: 2, tetrahedral: false, dither: false))
+        let now = try #require(AdjustMap.write(adj).first?.data)
+        var desc = try #require(Blocks.parsePrefixVersioned(Array(now[2...])))
+        let i = try #require(desc.items.firstIndex { $0.key == PSDDescriptor.ID("profile") })
+        for (profile, kept) in [(Data(), false), (Data("another maker's profile".utf8), true)] {
+            desc.items[i].value = .rawData(profile)
+            let stored = [0, 1] + Blocks.versionedBytes(desc)
+            var d = Self.lookupDocument(adj)
+            d.layers[1].psdBlocks = [PSDLayerBlock(key: FourCC("clrL").psdKey, data: stored)]
+            let r = try ExportSweep.excluded { try DocumentIO.export(d, as: "a.psd", options: options) }
+            let block = try #require(try PSDFile(bytes: r.bytes).layers.last?.block("clrL"))
+            let want = kept ? stored : now
+            #expect([UInt8](block.data.prefix(want.count)) == want, "profile of \(profile.count) bytes")
+        }
     }
 
     /// The Photoshop oracle's C′ run (when its results are on disk): of every adjustment layer in

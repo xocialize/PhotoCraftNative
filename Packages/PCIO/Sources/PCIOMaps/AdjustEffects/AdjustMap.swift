@@ -299,9 +299,10 @@ public enum AdjustMap {
             let dither = c.dither
             let d = PSDDescriptor(classID: "null")
                 .with("lookupType", Blocks.enumValue("colorLookupType", "3DLUT"))
-                .with("NM  ", Blocks.text(c.name))
+                .with("Nm  ", Blocks.text(c.name))
                 .with("Dthr", .boolean(dither))
-                .with("profile", .rawData(Data()))
+                // What Photoshop draws from; the LUT file below is what it loads again and what PCIO reads.
+                .with("profile", .rawData(Data(LookupProfile.deviceLink(size: n, table: file.data) ?? [])))
                 .with("LUTFormat", Blocks.enumValue("LUTFormatType", "LUTFormatCUBE"))
                 .with("dataOrder", Blocks.enumValue("colorLookupOrder", "rgbOrder"))
                 .with("tableOrder", Blocks.enumValue("colorLookupOrder", "bgrOrder"))
@@ -683,7 +684,7 @@ extension AdjustMap {
         case let .success(l): lut = l
         case let .failure(e): return .failure(LutError("its \(format) LUT can't be read (\(e.message))"))
         }
-        let name = Blocks.textOf(desc, "LUT3DFileName") ?? Blocks.textOf(desc, "NM  ") ?? ""
+        let name = Blocks.textOf(desc, "LUT3DFileName") ?? Blocks.textOf(desc, "Nm  ") ?? Blocks.textOf(desc, "NM  ") ?? ""
         return .success(.colorLookup(Adjustment.ColorLookup(name: name, lut: lut.data, size: UInt32(clamping: lut.size), tetrahedral: false,
                                                             dither: descBool(desc, "Dthr") ?? false)))
     }

@@ -686,7 +686,9 @@ public enum PSDExport {
     /// - a `SoLd`/`SoLE` holding only `Idnt` and `Trnf` whose id no linked-file item carries
     ///   (`placedLayerWithoutLinkedData`): completed with Photoshop's placement keys (it then
     ///   opens as a missing link);
-    /// - a `SoCo` that is empty or doesn't parse (`fillLayerDataUnreadable`): dropped.
+    /// - a `SoCo` that is empty or doesn't parse (`fillLayerDataUnreadable`): dropped;
+    /// - a `clrL` with an RGB colour profile in a document that isn't RGB: its profile is emptied (Photoshop 28.1
+    ///   refuses a CMYK or Lab file with one; without it, it opens the layer as an empty pixel layer).
     static func sanitizeKnownRefusals(_ file: inout PSDFile) -> [String] {
         var warnings: [String] = []
         let linkKeys: Set<FourCC> = ["lnk2", "lnk3", "lnkD", "lnkE"]
@@ -738,6 +740,15 @@ public enum PSDExport {
                 rec.blocks.removeAll { $0.key == "SoCo" }
                 changed = true
                 warnings.append("layer \"\(name)\": its solid-colour fill data could not be read and was not saved (Photoshop refuses the file with it)")
+            }
+            if file.header.colorMode != .rgb, let j = rec.blocks.firstIndex(where: { $0.key == "clrL" }),
+               let bare = AdjustMap.lookupWithoutRGBProfile([UInt8](rec.blocks[j].data)) {
+                rec.blocks[j] = .fourAligned(key: "clrL", data: Data(bare), signature: rec.blocks[j].signature)
+                changed = true
+                // Grayscale has no Color Lookup at all, which the layer's own warning says.
+                if file.header.colorMode != .grayscale {
+                    warnings.append("layer \"\(name)\": Photoshop opens this Color Lookup as an empty pixel layer (it applies a lookup table in RGB documents only); PCIO reads it back")
+                }
             }
             if changed { file.layers[i] = rec }
         }
@@ -1301,6 +1312,8 @@ struct Exporter {
                 // A previously saved PhotoCraft v2 Photo Filter block may be 18 bytes: Photoshop
                 // requires four-byte alignment, so that legacy record is repaired on re-save.
                 let legacyPhfl = k == "phfl" && d.starts(with: [0, 2]) && d.count % 4 != 0
+                // So is a Color Lookup saved without the profile Photoshop draws from.
+                if k == "clrL", channels == .rgb, AdjustMap.lookupLacksProfile(d) { return false }
                 return !legacyPhfl && AdjustMap.adjustmentKeys.contains(k) && AdjustMap.parse(k, d, cged, channels) == a
             }
             // A Gradient Map whose stops are unchanged keeps the file's own block with Reverse and
@@ -1329,12 +1342,10 @@ struct Exporter {
                 if case let .colorLookup(c) = a, c.tetrahedral {
                     warnings.append("layer \"\(l.name)\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)")
                 }
-                // Photoshop 27.11 opens a Color Lookup written with its table as `LUT3DFileData`
-                // (and an empty `profile`) as an empty pixel layer (oracle C′); its own table
-                // layers carry the colour profile it builds from the table, which PCIO doesn't
-                // write yet. (With no table chosen, Photoshop's own block is written: it opens.)
-                if let first = w.first, first.key == "clrL", first.data != AdjustMap.photoshopEmptyLookup {
-                    warnings.append("layer \"\(l.name)\": Photoshop opens this Color Lookup as an empty pixel layer (PCIO doesn't write the table's colour profile yet); PCIO reads it back")
+                // Photoshop draws a Color Lookup from its `profile`; without one it opens an empty pixel
+                // layer (oracle C′). Only a table ICC can't hold (over 255 points a side) has none.
+                if let first = w.first, first.key == "clrL", AdjustMap.lookupLacksProfile(first.data) {
+                    warnings.append("layer \"\(l.name)\": Photoshop opens this Color Lookup as an empty pixel layer (its table is too large for a colour profile); PCIO reads it back")
                 }
                 regenerated += w
             }
