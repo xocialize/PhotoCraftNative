@@ -112,6 +112,14 @@ public enum AdjustMap {
         }
     }
 
+    /// Whether `b` is what a block that reads as `a` holds. A Color Lookup's interpolation isn't in the
+    /// file, so a layer that keeps another (an older .pcraft says trilinear unless told otherwise) hasn't changed.
+    public static func sameInPSD(_ a: Adjustment, _ b: Adjustment) -> Bool {
+        guard case let .colorLookup(x) = a, case var .colorLookup(y) = b else { return a == b }
+        y.tetrahedral = x.tetrahedral
+        return x == y
+    }
+
     /// Parses an adjustment block. `cged` is the optional `CgEd` block data (modern
     /// brightness/contrast parameters). Levels/Curves store the composite record first, then one per
     /// document channel (see `Channels`).
@@ -666,7 +674,7 @@ extension AdjustMap {
             return .failure(LutError("unreadable settings (\(error))"))
         }
         // Photoshop's Color Lookup with no table chosen: an empty descriptor (the identity).
-        if desc.items.isEmpty { return .success(.colorLookup(Adjustment.ColorLookup(name: "", lut: nil, size: 0, tetrahedral: false, dither: false))) }
+        if desc.items.isEmpty { return .success(.colorLookup(Adjustment.ColorLookup(name: "", lut: nil, size: 0))) }
         let bytes: [UInt8]
         switch desc["LUT3DFileData"] {
         case let .rawData(b)? where !b.isEmpty: bytes = [UInt8](b)
@@ -685,7 +693,7 @@ extension AdjustMap {
         case let .failure(e): return .failure(LutError("its \(format) LUT can't be read (\(e.message))"))
         }
         let name = Blocks.textOf(desc, "LUT3DFileName") ?? Blocks.textOf(desc, "Nm  ") ?? Blocks.textOf(desc, "NM  ") ?? ""
-        return .success(.colorLookup(Adjustment.ColorLookup(name: name, lut: lut.data, size: UInt32(clamping: lut.size), tetrahedral: false,
+        return .success(.colorLookup(Adjustment.ColorLookup(name: name, lut: lut.data, size: UInt32(clamping: lut.size),
                                                             dither: descBool(desc, "Dthr") ?? false)))
     }
 

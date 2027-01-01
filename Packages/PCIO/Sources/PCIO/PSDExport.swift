@@ -1314,7 +1314,7 @@ struct Exporter {
                 let legacyPhfl = k == "phfl" && d.starts(with: [0, 2]) && d.count % 4 != 0
                 // So is a Color Lookup saved without the profile Photoshop draws from.
                 if k == "clrL", channels == .rgb, AdjustMap.lookupLacksProfile(d) { return false }
-                return !legacyPhfl && AdjustMap.adjustmentKeys.contains(k) && AdjustMap.parse(k, d, cged, channels) == a
+                return !legacyPhfl && AdjustMap.adjustmentKeys.contains(k) && AdjustMap.sameInPSD(AdjustMap.parse(k, d, cged, channels), a)
             }
             // A Gradient Map whose stops are unchanged keeps the file's own block with Reverse and
             // Dither updated in place.
@@ -1338,9 +1338,10 @@ struct Exporter {
                 } else if w.isEmpty {
                     warnings.append("layer \"\(l.name)\": \(a.label) adjustment is not yet written to PSD")
                 }
-                // Photoshop's `clrL` descriptor has no interpolation setting.
-                if case let .colorLookup(c) = a, c.tetrahedral {
-                    warnings.append("layer \"\(l.name)\": Color Lookup tetrahedral interpolation is saved as trilinear (PSD has no interpolation setting)")
+                // Photoshop's `clrL` descriptor has no interpolation setting. From 17 points a side on, the two
+                // ways were at most 1 level of 255 apart (AB-T-0833): not worth a warning.
+                if case let .colorLookup(c) = a, c.lut != nil, c.size < 17, !c.interpolatesAsPhotoshop {
+                    warnings.append("layer \"\(l.name)\": Photoshop interpolates this Color Lookup's small table \(c.tetrahedral ? "trilinearly" : "tetrahedrally") (PSD has no interpolation setting), so its colours can differ slightly there")
                 }
                 // Photoshop draws a Color Lookup from its `profile`; without one it opens an empty pixel
                 // layer (oracle C′). Only a table ICC can't hold (over 255 points a side) has none.

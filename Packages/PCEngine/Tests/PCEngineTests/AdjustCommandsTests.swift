@@ -222,6 +222,37 @@ private func maskAt(_ s: Session, _ x: Int32, _ y: Int32) -> Float {
         #expect(looks[5]?["id"] == "dayForNight" && looks[5]?["label"] == "Day for Night")
     }
 
+    /// Without `interpolation` a table is read as Photoshop reads one of its size (AB-T-0833): tetrahedrally, a 2-point one
+    /// trilinearly, also when another table is chosen. A layer that does otherwise, by choice or from an older document,
+    /// keeps its way.
+    @Test func colorLookupInterpolatesAsPhotoshopUnlessToldOtherwise() throws {
+        let two: JSONValue = ["data": "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n", "fileName": "two.cube"]
+        let look: JSONValue = ["lut": "warm"]
+        func lookup(_ p: JSONValue, _ base: Adjustment? = nil) throws -> Adjustment.ColorLookup {
+            guard case .colorLookup(let c) = try AdjustCommands.lookupFromParams(p, base: base) else { throw EngineError.bad("test", "no lookup") }
+            return c
+        }
+        let none = try lookup([:])
+        #expect(none.lut == nil && none.tetrahedral)
+        #expect(try lookup(look).tetrahedral)
+        #expect(try !lookup(two).tetrahedral)
+        #expect(try lookup(look, .colorLookup(lookup(two))).tetrahedral)
+        #expect(try !lookup(two, .colorLookup(lookup(look))).tetrahedral)
+        #expect(try lookup(look, .colorLookup(none)).tetrahedral)
+        #expect(try !lookup(["lut": "warm", "interpolation": "trilinear"]).tetrahedral)
+        var older = try lookup(look)
+        older.tetrahedral = false
+        #expect(try !lookup(["lut": "cool"], .colorLookup(older)).tetrahedral)
+        #expect(try !lookup(["dither": true], .colorLookup(older)).tetrahedral)
+        #expect(try lookup(["interpolation": "tetrahedral"], .colorLookup(older)).tetrahedral)
+        // A document saved without the field is from before it.
+        let stored = try JSONEncoder().encode(older)
+        #expect(try JSONDecoder().decode(Adjustment.ColorLookup.self, from: stored) == older)
+        var fields = try #require(JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        fields["tetrahedral"] = nil
+        #expect(try !JSONDecoder().decode(Adjustment.ColorLookup.self, from: JSONSerialization.data(withJSONObject: fields)).tetrahedral)
+    }
+
     @Test func colorLookupReadsFiles() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcengine-lut-\(ProcessInfo.processInfo.processIdentifier)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

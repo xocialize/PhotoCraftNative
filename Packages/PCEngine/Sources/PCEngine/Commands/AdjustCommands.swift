@@ -98,11 +98,15 @@ enum AdjustCommands: CommandModule {
     /// / .look path) or `"data"` (the file's text, with `"fileName"` naming its format),
     /// `"interpolation":"trilinear|tetrahedral"`, `"dither":bool`. The table is embedded in the
     /// layer, as Photoshop does. Unspecified fields keep `base`'s values; a key of the wrong type is
-    /// an error.
+    /// an error. Without `interpolation` a table is read as Photoshop reads one of its size
+    /// (`ColorLookup.photoshopTetrahedral`), unless `base` already does otherwise.
     static func lookupFromParams(_ p: JSONValue, base: Adjustment?) throws -> Adjustment {
         let cmd = "colorLookup"
-        var name = "", lut: [Float]? = nil, size: UInt32 = 0, tetrahedral = false, dither = false
-        if case .colorLookup(let cl)? = base { (name, lut, size, tetrahedral, dither) = (cl.name, cl.lut, cl.size, cl.tetrahedral, cl.dither) }
+        var name = "", lut: [Float]? = nil, size: UInt32 = 0, tetrahedral: Bool? = nil, dither = false
+        if case .colorLookup(let cl)? = base {
+            (name, lut, size, dither) = (cl.name, cl.lut, cl.size, cl.dither)
+            if !cl.interpolatesAsPhotoshop { tetrahedral = cl.tetrahedral }
+        }
         var loaded: (LutFile, String)?
         if let id = try optStr(cmd, p, "lut") {
             if id == "none" || id.isEmpty {

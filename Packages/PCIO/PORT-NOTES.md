@@ -361,9 +361,15 @@ as pixel layers, 254 layers in 89 files:
   opens as a Color Lookup layer, and the two it saved again keep our profile and table byte for byte.
   Within 1 level of 255 of the engine for the eight built-in looks and for one 17-point table loaded
   as .cube, .3dl and .look.
-  - **Photoshop interpolates tetrahedrally**, trilinearly only on a 2-point grid. Against our
-    tetrahedral result every table of 3 to 65 points is within 1 level (0.01 in 16 bits). Our default
-    is trilinear: up to 10 levels off on a strongly bent 3-point table, 3 on 5 points, 1 from 17 on.
+  - **Photoshop interpolates tetrahedrally**, trilinearly only on a 2-point grid, and has no setting
+    for it. So do we by default since AB-T-0833 (`ColorLookup.photoshopTetrahedral`), for new layers
+    and for a PSD's: photocraft reads a PSD's as trilinear, and its new layers are tetrahedral at every
+    size (#18364). The 26 RGB files opened and rendered: worst 1 level of 255, 0.01 in 16 bits. Trilinear
+    was up to 10 levels off on a strongly bent 3-point table, 3 on 5 points, 1 from 17 on; on 2 points
+    tetrahedral is up to 38 off.
+  - A `.pcraft` keeps the interpolation it was saved with, and its layer still keeps Photoshop's own
+    block on a PSD save (`sameInPSD`). The save warns only when a table under 17 points a side is read
+    another way than Photoshop's.
   - **RGB documents only.** With an RGB profile Photoshop refuses a whole CMYK or Lab file ("the open
     options are incorrect"; the same file without it opens, 8 and 16 bits). `sanitizeKnownRefusals`
     empties it outside RGB, also in a Photoshop file's own block after a mode conversion. The layer

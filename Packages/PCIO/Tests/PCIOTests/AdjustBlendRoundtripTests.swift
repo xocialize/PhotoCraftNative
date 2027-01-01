@@ -79,9 +79,9 @@ import Testing
             (.photoFilter(.init(color: SIMD3(q16(0), q16(39321), q16(65535)), density: 0.3, preserveLuminosity: false)), true),
             (.channelMixer(.init(matrix: [SIMD4(0.5, 0.3, 0.2, 0), SIMD4(0.1, 0.8, 0.1, 0.05), SIMD4(0, 0.2, 0.9, -0.05)], monochrome: false)), true),
             (.channelMixer(.init(matrix: [SIMD4(0.4, 0.4, 0.2, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)], monochrome: true)), true),
-            (.colorLookup(.init(name: "Look.cube", lut: table, size: 5, tetrahedral: false, dither: false)), true),
+            (.colorLookup(.init(name: "Look.cube", lut: table, size: 5, dither: false)), true),
             // No table chosen: written as Photoshop writes it (an empty descriptor), read back the same.
-            (.colorLookup(.init(name: "", lut: nil, size: 0, tetrahedral: false, dither: false)), true),
+            (.colorLookup(.init(name: "", lut: nil, size: 0, dither: false)), true),
             (.invert, true),
             (.posterize(levels: 4), true),
             (.threshold(level: g(140)), true),
@@ -187,25 +187,22 @@ import Testing
         }
     }
 
-    /// Photoshop's `clrL` has no interpolation setting, so tetrahedral comes back trilinear: the
-    /// save must say so (#1347). Trilinear saves without a warning.
-    @Test func colorLookupTetrahedralWarnsOnPSDSave() throws {
-        let table = Self.lut(2) { c in c == SIMD3(repeating: 1) ? SIMD3(repeating: 1) : .zero }
-        for tetrahedral in [true, false] {
-            let adj = Adjustment.colorLookup(.init(name: "test.cube", lut: table, size: 2, tetrahedral: tetrahedral, dither: false))
-            var d = Document(name: "lut", size: PixelSize(width: 8, height: 8), mode: .rgb, depth: .u8)
-            let fmt = d.pixelFormat
-            d.layers.append(rasterLayer("Background", fmt, d.bounds, 1, false))
-            d.layers.append(Layer(name: "Look", content: .adjustment(adj)))
-            let (back, warnings, _) = try Self.exportImport(d, photoshop: false)
-            let warned = warnings.contains { $0.contains("\"Look\"") && $0.contains("tetrahedral") && $0.contains("trilinear") }
-            #expect(warned == tetrahedral, "tetrahedral=\(tetrahedral): \(warnings)")
-            guard back.layers.count > 1, case let .adjustment(.colorLookup(c)) = back.layers[1].content, c.lut != nil, c.size == 2 else {
-                Issue.record("Color Lookup lost: \(back.layers.count > 1 ? back.layers[1].content.kindName : "no layer")")
-                continue
-            }
-            #expect(!c.tetrahedral, "PSD reopens as trilinear")
-        }
+    /// Photoshop's `clrL` has no interpolation setting, and Photoshop has one way for each table size (AB-T-0833). A save
+    /// says so for a small table read the other way, and the PSD reopens as Photoshop shows it. From 17 points a side
+    /// the two were at most 1 level apart: no warning.
+    @Test(arguments: [(2, true), (2, false), (5, true), (5, false), (17, true), (17, false)])
+    func aSmallLookupInterpolatedAnotherWayWarnsOnPSDSave(_ size: Int, _ tetrahedral: Bool) throws {
+        let table = Self.lut(size) { c in c == SIMD3(repeating: 1) ? SIMD3(repeating: 1) : .zero }
+        let adj = Adjustment.colorLookup(.init(name: "test.cube", lut: table, size: UInt32(size), tetrahedral: tetrahedral))
+        var d = Document(name: "lut", size: PixelSize(width: 8, height: 8), mode: .rgb, depth: .u8)
+        d.layers.append(rasterLayer("Background", d.pixelFormat, d.bounds, 1, false))
+        d.layers.append(Layer(name: "Look", content: .adjustment(adj)))
+        let (back, warnings, _) = try Self.exportImport(d, photoshop: false)
+        let said = warnings.filter { $0.contains("\"Look\"") && $0.contains("interpolates this Color Lookup's small table") }
+        #expect(said.count == (size < 17 && tetrahedral != (size > 2) ? 1 : 0), "\(warnings)")
+        #expect(said.allSatisfy { $0.contains(size == 2 ? " trilinearly" : " tetrahedrally") }, "\(said)")
+        guard case let .adjustment(.colorLookup(c))? = back.layers.last?.content, c.lut != nil else { Issue.record("Color Lookup lost"); return }
+        #expect(c.tetrahedral == (size > 2) && Int(c.size) == size)
     }
 
     /// One document per blend mode: the mode on a pixel layer (with fill opacity and a mask), on

@@ -49,9 +49,9 @@ private func adjustments() -> [(Adjustment, Bool)] {
         (.photoFilter(A.PhotoFilter(color: SIMD3(q16(0), q16(39321), q16(65535)), density: 0.3, preserveLuminosity: false)), true),
         (.channelMixer(A.ChannelMixer(matrix: [SIMD4(0.5, 0.3, 0.2, 0), SIMD4(0.1, 0.8, 0.1, 0.05), SIMD4(0, 0.2, 0.9, -0.05)], monochrome: false)), true),
         (.channelMixer(A.ChannelMixer(matrix: [SIMD4(0.4, 0.4, 0.2, 0), SIMD4(0, 1, 0, 0), SIMD4(0, 0, 1, 0)], monochrome: true)), true),
-        (.colorLookup(A.ColorLookup(name: "Look.cube", lut: lut.data, size: 5, tetrahedral: false, dither: false)), true),
+        (.colorLookup(A.ColorLookup(name: "Look.cube", lut: lut.data, size: 5, dither: false)), true),
         // No table chosen: written as Photoshop writes it (an empty descriptor), read back the same.
-        (.colorLookup(A.ColorLookup(name: "", lut: nil, size: 0, tetrahedral: false, dither: false)), true),
+        (.colorLookup(A.ColorLookup(name: "", lut: nil, size: 0, dither: false)), true),
         (.invert, true),
         (.posterize(levels: 4), true),
         (.threshold(level: g8(140)), true),
@@ -149,13 +149,20 @@ private func grdmBlock(_ a: (UInt16, [UInt16]), _ b: (UInt16, [UInt16])) -> [UIn
         }
     }
 
-    /// Photoshop's `clrL` has no interpolation setting: tetrahedral comes back trilinear (#1347).
-    @Test func colorLookupTetrahedralComesBackTrilinear() {
-        let lut = AdjustMap.LutFile.fromFn("t", 2) { $0 == SIMD3(repeating: 1) ? SIMD3(repeating: 1) : .zero }
-        let adj = A.colorLookup(A.ColorLookup(name: "test.cube", lut: lut.data, size: 2, tetrahedral: true, dither: false))
-        let b = AdjustMap.write(adj)[0]
-        guard case let .colorLookup(back) = AdjustMap.parse(b.key, b.data, nil, .rgb) else { Issue.record("lookup lost"); return }
-        #expect(!back.tetrahedral && back.size == 2 && back.lut == lut.data)
+    /// Photoshop's `clrL` has no interpolation setting: a table comes back as Photoshop interpolates it, tetrahedrally,
+    /// or trilinearly with 2 points a side (measured on 28.1, AB-T-0833; photocraft #1347 reads all as trilinear).
+    @Test(arguments: [2, 3, 5, 33], [true, false]) func colorLookupComesBackAsPhotoshopInterpolatesIt(_ size: Int, _ tetrahedral: Bool) {
+        let lut = AdjustMap.LutFile.fromFn("t", size) { $0 == SIMD3(repeating: 1) ? SIMD3(repeating: 1) : .zero }
+        let adj = A.colorLookup(A.ColorLookup(name: "test.cube", lut: lut.data, size: UInt32(size), tetrahedral: tetrahedral))
+        let b = AdjustMap.write(adj)[0], read = AdjustMap.parse(b.key, b.data, nil, .rgb)
+        guard case let .colorLookup(back) = read else { Issue.record("lookup lost"); return }
+        #expect(back.tetrahedral == (size > 2) && back.interpolatesAsPhotoshop && Int(back.size) == size && back.lut == lut.data)
+        // The setting isn't in the file, so either one is the layer the file holds. Dither is, and the table.
+        #expect(AdjustMap.sameInPSD(read, adj))
+        var other = back; other.dither.toggle()
+        #expect(!AdjustMap.sameInPSD(read, .colorLookup(other)))
+        other = back; other.lut![0] = 0.5
+        #expect(!AdjustMap.sameInPSD(read, .colorLookup(other)) && !AdjustMap.sameInPSD(read, .invert))
     }
 
     /// Gradient Maps with CMYK / Lab / Gray stops import, and Reverse/Dither edits keep the block

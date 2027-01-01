@@ -510,7 +510,7 @@ public enum Adjustment: Hashable, Sendable, Codable {
         public var name: String
         public var lut: [Float]?
         public var size: UInt32
-        /// Tetrahedral instead of trilinear interpolation.
+        /// Tetrahedral instead of trilinear interpolation between the table's points.
         public var tetrahedral: Bool
         /// Ordered dither of ±½ an 8-bit step to hide banding (Photoshop's "Dither").
         public var dither: Bool
@@ -525,9 +525,17 @@ public enum Adjustment: Hashable, Sendable, Codable {
             public init(format: String, bytes: [UInt8]) { self.format = format; self.bytes = bytes }
         }
 
-        public init(name: String, lut: [Float]?, size: UInt32, tetrahedral: Bool = false, dither: Bool = false) {
-            self.name = name; self.lut = lut; self.size = size; self.tetrahedral = tetrahedral; self.dither = dither
+        /// `tetrahedral` nil: as Photoshop interpolates a table of this size.
+        public init(name: String, lut: [Float]?, size: UInt32, tetrahedral: Bool? = nil, dither: Bool = false) {
+            self.name = name; self.lut = lut; self.size = size
+            self.tetrahedral = tetrahedral ?? Self.photoshopTetrahedral(size: size); self.dither = dither
         }
+
+        /// Photoshop has no setting for it: it interpolates tetrahedrally, and trilinearly only a table of 2 points a
+        /// side (measured on 28.1, tables of 2 to 65 points; AB-T-0833).
+        public static func photoshopTetrahedral(size: UInt32) -> Bool { size != 2 }
+        /// Whether this layer interpolates as Photoshop would.
+        public var interpolatesAsPhotoshop: Bool { tetrahedral == Self.photoshopTetrahedral(size: size) }
 
         enum CodingKeys: String, CodingKey { case name, lut, size, tetrahedral, dither, source }
 
@@ -536,6 +544,7 @@ public enum Adjustment: Hashable, Sendable, Codable {
             name = try c.decode(String.self, forKey: .name)
             lut = try c.decodeIfPresent([Float].self, forKey: .lut)
             size = try c.decode(UInt32.self, forKey: .size)
+            // A document without the field is from before it: trilinear, as photocraft reads it.
             tetrahedral = try c.decode(.tetrahedral, or: false)
             dither = try c.decode(.dither, or: false)
             source = try c.decodeIfPresent(LutSource.self, forKey: .source)

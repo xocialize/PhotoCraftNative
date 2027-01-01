@@ -242,7 +242,7 @@ private func near(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ tol: Float) -> Bool { 
         rt(.channelMixer(A.ChannelMixer(matrix: [SIMD4(0.5, 0.3, 0.2, 0), SIMD4(0.1, 0.8, 0.1, 0.05), SIMD4(0, 0.2, 0.9, -0.05)], monochrome: false)))
         rt(.channelMixer(A.ChannelMixer(matrix: [SIMD4(0.4, 0.4, 0.2, 0.1), SIMD4(0, 1, 0, 0), SIMD4(-2, 0, 2, 0)], monochrome: true)))
         let id = AdjustMap.LutFile.identity(5)
-        rt(.colorLookup(A.ColorLookup(name: "Look.cube", lut: id.data, size: 5, tetrahedral: false, dither: true)))
+        rt(.colorLookup(A.ColorLookup(name: "Look.cube", lut: id.data, size: 5, dither: true)))
     }
 
     @Test func selectiveColorSyntheticBlock() {

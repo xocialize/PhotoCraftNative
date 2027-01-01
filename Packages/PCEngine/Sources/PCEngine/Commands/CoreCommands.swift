@@ -789,7 +789,7 @@ enum CoreCommands: CommandModule {
         ("threshold", "Threshold…", #"{"level":1..255=128}"#),
         ("gradientMap", "Gradient Map…", ##"{"stops":json,"reverse":bool=false,"dither":bool=false} (stops [[location 0..1, "#rrggbb"], …], 2..64)"##),
         ("selectiveColor", "Selective Color…", #"{"method":"relative|absolute"="relative","colors":"reds|yellows|greens|cyans|blues|magentas|whites|neutrals|blacks"="reds","cyan":-100..100=0,"magenta":-100..100=0,"yellow":-100..100=0,"black":-100..100=0,"reds":json} (per-range [c,m,y,k] arrays: reds yellows greens cyans blues magentas whites neutrals blacks)"#),
-        ("colorLookup", "Color Lookup…", #"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"interpolation":"trilinear|tetrahedral"="trilinear","dither":bool=false,"data":json} (file: .cube/.3dl/.look path; data: file text + "fileName")"#),
+        ("colorLookup", "Color Lookup…", #"{"lut":"none|warm|cool|tealOrange|bleachBypass|fadedFilm|dayForNight|monoContrast|crossProcess"="none","file":text,"interpolation":"trilinear|tetrahedral","dither":bool=false,"data":json} (file: .cube/.3dl/.look path; data: file text + "fileName"; interpolation: Photoshop's when left out, which is tetrahedral, or trilinear for a 2-point table)"#),
     ]
 
     /// A Vibrance layer's params: the newer method unless `useLegacy`, which Image › Adjustments always is (`AdjustParams.onPixels`).

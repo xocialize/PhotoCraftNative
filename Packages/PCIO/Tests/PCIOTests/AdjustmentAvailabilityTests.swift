@@ -75,7 +75,7 @@ import Testing
     /// A Color Lookup with no table chosen is written as Photoshop writes it and read back as
     /// itself; Photoshop's own block reads as that lookup and is kept byte for byte.
     @Test func colorLookupWithoutATableIsPhotoshopsBlock() throws {
-        let none = Adjustment.colorLookup(.init(name: "", lut: nil, size: 0, tetrahedral: false, dither: false))
+        let none = Adjustment.colorLookup(.init(name: "", lut: nil, size: 0))
         #expect(AdjustMap.write(none).map(\.key) == ["clrL"])
         #expect(AdjustMap.write(none).first?.data == AdjustMap.photoshopEmptyLookup)
         #expect(AdjustMap.parse("clrL", AdjustMap.photoshopEmptyLookup, nil, .rgb) == none)
@@ -160,6 +160,29 @@ import Testing
             let block = try #require(try PSDFile(bytes: r.bytes).layers.last?.block("clrL"))
             let want = kept ? stored : now
             #expect([UInt8](block.data.prefix(want.count)) == want, "profile of \(profile.count) bytes")
+        }
+    }
+
+    /// A .pcraft from before Photoshop's interpolation was the default says trilinear. Its layer, otherwise as the PSD
+    /// brought it, still keeps Photoshop's own block; an edited one doesn't.
+    @Test func anOlderInterpolationKeepsPhotoshopsBlock() throws {
+        let options = IOOptions(compositor: StoredPixelsCompositor())
+        let lut: [Float] = (0 ..< 27).flatMap { (i: Int) -> [Float] in [Float(i / 9), Float(i % 3), Float(i / 3 % 3)].map { $0 / 2 } }
+        let now = Adjustment.ColorLookup(name: "turn.cube", lut: lut, size: 3)
+        let written = try #require(AdjustMap.write(.colorLookup(now)).first?.data)
+        var desc = try #require(Blocks.parsePrefixVersioned(Array(written[2...])))
+        let i = try #require(desc.items.firstIndex { $0.key == PSDDescriptor.ID("profile") })
+        desc.items[i].value = .rawData(Data("another maker's profile.".utf8))
+        let stored = [0, 1] + Blocks.versionedBytes(desc)
+        var old = now, edited = now
+        old.tetrahedral = false
+        edited.dither = true
+        for (layer, kept) in [(now, true), (old, true), (edited, false)] {
+            var d = Self.lookupDocument(.colorLookup(layer))
+            d.layers[1].psdBlocks = [PSDLayerBlock(key: FourCC("clrL").psdKey, data: stored)]
+            let r = try ExportSweep.excluded { try DocumentIO.export(d, as: "a.psd", options: options) }
+            let block = try #require(try PSDFile(bytes: r.bytes).layers.last?.block("clrL"))
+            #expect(([UInt8](block.data.prefix(stored.count)) == stored) == kept, "tetrahedral \(layer.tetrahedral), dither \(layer.dither)")
         }
     }
 
