@@ -530,8 +530,9 @@ against PCRender's changed Satin (see the change requests). No compiler warnings
     shapes are resampled by a free rotation, and a shadow turns with the picture, where the current image keeps its light.
     Where a smaller canvas hid something and a larger one brings it back, the layers above the Background return without it,
     as in the current image: a second, hidden layer carries them along. Another one does so for shapes and fills after a Crop
-    that deletes pixels, which leaves them whole. Type and smart objects are cut then, as their drawn copy is; the current
-    image draws them whole again with the next free rotation or Image Size, "before" doesn't.
+    that deletes pixels, which leaves them whole; for a fill with stored pixels only once a rotation by any angle dropped
+    them. Type, smart objects and stored fills are cut with their pixels; the current image draws them whole again when a
+    later free rotation or Image Size renders them anew, "before" does so for the fills after a rotation only.
   - Two commands leave another current image than photocraft's, so there "before" and it differ: a Crop that deletes pixels
     keeps an artboard's own frame at the old size (photocraft fits it), and a Perspective Crop makes pixels of what a shape
     shows on the canvas (photocraft keeps the shape, with the part an earlier crop hid).

@@ -248,7 +248,9 @@ struct OpenedImage: Sendable {
     /// identity, so what one copy made is right for any.
     fileprivate final class Made: Sendable {
         /// The layers the changes are made on.
-        enum Form: Equatable { case layers, flat(above: Bool, live: Bool) }
+        enum Form: Equatable { case layers, flat(above: Bool, live: Live) }
+        /// Which layers a Crop that deletes pixels leaves whole.
+        enum Live: Equatable { case none, drawn, drawnAndStoredFills }
         struct Image: Sendable {
             var change: CanvasChange
             var document: Document
@@ -315,8 +317,11 @@ public struct BeforeImage: Sendable {
         var form = OpenedImage.Made.Form.layers
         if let uncovered = changes.lastIndex(where: \.uncovers) {
             let hidden = changes.firstIndex(where: \.hides), deleted = changes.firstIndex { $0.step?.deletes == true }
+            // Rotate Canvas drops the pixels a file stored for a fill: the current image draws it anew from then on.
+            let redrawn = changes.contains { if case .rotate = $0.step { true } else { false } }
+            let live = deleted.map { $0 < uncovered } == true && Self.hasLive(opened, storedFills: redrawn)
             form = .flat(above: hidden.map { changes[$0...].contains(where: \.coversBackground) } == true && opened.layers.count > 1 && opened.background != nil,
-                         live: deleted.map { $0 < uncovered } == true && Self.hasLive(opened))
+                         live: !live ? .none : redrawn ? .drawnAndStoredFills : .drawn)
         }
         var work: BeforeWork
         // The last image made is where to go on from, when it is on the way.
@@ -347,7 +352,7 @@ public struct BeforeImage: Sendable {
     }
 
     /// `doc` as one layer that ends at its canvas, and hidden ones with a part of its layers.
-    private static func flattened(_ doc: Document, _ renderer: EngineRenderer, above: Bool, live: Bool) throws -> BeforeWork {
+    private static func flattened(_ doc: Document, _ renderer: EngineRenderer, above: Bool, live: OpenedImage.Made.Live) throws -> BeforeWork {
         var work = BeforeWork(doc: doc)
         work.doc.layers = [Layer(name: "Layer 0", content: .raster(try pixels(of: doc, renderer)))]
         func carry(_ name: String, _ part: Document) throws -> LayerId {
@@ -360,10 +365,10 @@ public struct BeforeImage: Sendable {
         var rest = doc
         rest.layers.removeAll { $0.id == background }
         if above { work.above = try carry("Above the Background", rest) }
-        if live {
+        if live != .none {
             // The others stay as empty layers: what is clipped to one shows nowhere.
             ImageCommands.forEachLayer(&rest.layers) { l in
-                if !l.isLive, l.holdsPixels { l.content = .raster(Surface(format: doc.pixelFormat)); l.fillCache = nil }
+                if !l.isLive(storedFills: live == .drawnAndStoredFills), l.holdsPixels { l.content = .raster(Surface(format: doc.pixelFormat)); l.fillCache = nil }
             }
             work.live = try carry("Shapes and fills", rest)
         }
@@ -371,7 +376,9 @@ public struct BeforeImage: Sendable {
     }
 
     /// Whether a Crop that deletes pixels leaves a layer that a larger canvas shows whole again. Artboards have no compare view.
-    private static func hasLive(_ doc: Document) -> Bool { doc.artboards.isEmpty && doc.walk().contains { $0.layer.isLive } }
+    private static func hasLive(_ doc: Document, storedFills: Bool) -> Bool {
+        doc.artboards.isEmpty && doc.walk().contains { $0.layer.isLive(storedFills: storedFills) }
+    }
 
     private static func pixels(of doc: Document, _ renderer: EngineRenderer) throws -> Surface {
         if doc.layers.count == 1, case .raster(let own)? = doc.layers.first?.content, doc.layers[0].showsPlainPixels {
@@ -444,11 +451,11 @@ extension Surface {
 }
 
 extension Layer {
-    /// A shape, or a fill without stored pixels: drawn anew for every canvas. Type and smart objects keep what was drawn of them.
-    fileprivate var isLive: Bool {
+    /// A shape, or a fill without stored pixels of its settings: drawn anew for every canvas. Type and smart objects keep what was drawn of them.
+    fileprivate func isLive(storedFills: Bool) -> Bool {
         switch content {
         case .shape: true
-        case .fill: fillCache == nil
+        case .fill(let fill): storedFills || fillCache?.fill != fill
         default: false
         }
     }
