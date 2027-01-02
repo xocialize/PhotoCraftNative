@@ -23,9 +23,10 @@ enum SharpenKit {
         (64...1000).contains(radius) ? .boxes(BlurCore.boxesForGauss(radius, 3)) : .kernel(BlurCore.smallRadiusKernel(radius))
     }
 
-    /// High Pass of `src`: what `blur` leaves out, around mid grey.
+    /// High Pass of `src`: what `blur` leaves out, around middle grey.
     static func highPass(_ src: FloatImage, _ out: PixelRect, _ ctx: FilterContext, _ blur: Blur) -> FloatImage {
-        var res = withBlur(src, out, ctx, blur) { 0.5 + ($0 - $1) }
+        let grey = middleGrey(ctx)
+        var res = withBlur(src, out, ctx, blur) { grey + ($0 - $1) }
         let extra = abExtra(ctx)
         if extra == 0 || res.channels < 3 { return res }
         let n = res.channels
@@ -33,8 +34,15 @@ enum SharpenKit {
         return res
     }
 
-    /// No colour in a and b is 128/255 at every depth, half an 8-bit level above 0.5. photocraft measured 16-bit Lab
-    /// (#30324) and leaves the other depths alone.
+    /// High Pass's middle grey, as measured in Photoshop (AB-R-1473): level 128 in 8 bits, where CMYK counts from white
+    /// down, so 127 of ink, and half at the other depths. Multichannel wasn't measured and keeps a half.
+    static func middleGrey(_ ctx: FilterContext) -> Float {
+        guard ctx.sample == .u8 else { return 0.5 }
+        return switch ctx.mode { case .cmyk: 127.0 / 255; case .multichannel: 0.5; default: 128.0 / 255 }
+    }
+
+    /// No colour in a and b is 128/255 at every depth, half an 8-bit level above 0.5: what 16-bit Lab needs beyond
+    /// `middleGrey` (photocraft #30324, and measured here).
     static func abExtra(_ ctx: FilterContext) -> Float { ctx.mode == .lab && ctx.sample == .u16 ? 128.0 / 255 - 0.5 : 0 }
 
     /// photocraft `with_blur`: `f(original, blurred)` on the colour channels of visible pixels.
@@ -86,7 +94,7 @@ enum SharpenKit {
 
     /// Blurs the pass source exactly (`conv_sep`) and combines it with the original.
     static func encodeHighPass(_ pass: GPUPass, _ blur: Blur) throws {
-        try encode(pass, blur, params: .init(op: Op.highPass.rawValue, k: 0, t: 0, nr: abExtra(pass.ctx)))
+        try encode(pass, blur, params: .init(op: Op.highPass.rawValue, k: middleGrey(pass.ctx), t: 0, nr: abExtra(pass.ctx)))
     }
 
     static func encode(_ pass: GPUPass, _ blur: Blur, params: Params) throws {
@@ -138,7 +146,7 @@ public struct SmartSharpen: Filter, Hashable {
     }
 }
 
-/// Filter › Other › High Pass: `0.5 + (original − blur)`.
+/// Filter › Other › High Pass: middle grey + (original − blur).
 public struct HighPass: Filter, Hashable {
     public var radius: Float
     public init(radius: Float = 10) { self.radius = radius }

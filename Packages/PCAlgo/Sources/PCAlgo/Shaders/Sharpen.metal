@@ -5,7 +5,7 @@
 
 struct pca_sharpen_params {
     uint op;   // 0 unsharp, 1 smart, 2 high pass, 3 the one-step presets' unsharp
-    float k;
+    float k;   // the amount; high pass: middle grey
     float t;
     float nr;  // smart: the noise reduction; high pass: added to a and b
 };
@@ -38,7 +38,7 @@ kernel void pca_sharpen_combine(constant pca_frame& f [[buffer(0)]], constant pc
             float keep = 1.0f - p.nr * exp(-(fabs(d) * 40.0f));
             v = ov + p.k * d * keep;
         } else {
-            v = 0.5f + d;
+            v = p.k + d;
             if (c == 1 || c == 2) v += p.nr;
         }
         r[c] = v;

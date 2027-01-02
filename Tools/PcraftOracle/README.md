@@ -74,6 +74,10 @@ opacity.
 Mask at 120 % and 1.2 px within 3 levels (0.06 on average; the two model small radii differently), High Pass at 2 px
 within 1, and Unsharp Mask at 12 px, High Pass at 80 px and Surface Blur the same but for single levels. The others as before.
 
+2027-01-02, the same with the small radii refitted to Photoshop 28.1.0 (AB-R-1473), which blurs a little wider from 1.5 px on
+than the Photoshop photocraft was measured in: High Pass at 2 px is now within 6 (0.6 on average), on purpose, and at
+80 px within 1, as its grey in 8 bits is level 128 and not half a level less. Unsharp Mask as before.
+
 ## Through the editor (AB-T-0693)
 
 PixelAgencyEditor's hosted test `PhotocraftCarryEditorOracle` does the host half with the editor's own tools: Free

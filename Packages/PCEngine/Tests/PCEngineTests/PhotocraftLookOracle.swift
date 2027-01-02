@@ -98,6 +98,8 @@ import Testing
             // A Gaussian streak here, an even one there, equally wide.
             case "motion": #expect(sum / n < 4)
             case "light": #expect(worst <= 8)
+            // Both follow a Photoshop they were measured in, and ours blurs a little wider from 1.5 px on (AB-R-1473).
+            case "high-pass": #expect(worst <= 7)
             default: #expect(worst <= 4, "\(name)")
             }
         }

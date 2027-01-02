@@ -60,7 +60,18 @@ import PCFoundation
                 // One of the document's levels: the layer reads the composite, not the stored one. Through Lab and CMYK a
                 // level spreads over the conversion.
                 let bound: Float = mode != .rgb ? 4 / 255 : depth == .u8 ? 1.01 / 255 : 2e-4
-                #expect(diff.d <= bound, "\(layer.label) \(mode) \(depth) \(name): \(diff)")
+                if mode == .lab, depth == .u8 {
+                    // A value half-way between two levels may round either way on the GPU, and next to black one level of a or b
+                    // is ten of red.
+                    let pairs = zip(Self.seen(got).px, Self.seen(want).px)
+                    let off = pairs.count { p in
+                        let e: SIMD4<Float> = p.0 - p.1
+                        return max(e.max(), -e.min()) > bound
+                    }
+                    #expect(off <= 2 && diff.d <= 12 / 255, "\(layer.label) \(mode) \(depth) \(name): \(off) pixels, \(diff)")
+                } else {
+                    #expect(diff.d <= bound, "\(layer.label) \(mode) \(depth) \(name): \(diff)")
+                }
             }
         }
     }

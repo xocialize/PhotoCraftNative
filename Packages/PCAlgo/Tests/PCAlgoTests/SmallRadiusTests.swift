@@ -1,8 +1,9 @@
 // Port of photocraft-algo (crates/algo/src/high_pass_small_radius_tests.rs, unsharp_mask_small_radius_tests.rs, high_pass_lab16_neutral_tests.rs), MIT OR Apache-2.0, © ArtCraft Team and the PhotoCraft contributors.
 //
 // #30321, #32356: High Pass and Unsharp Mask at small radii against the values photocraft measured in Photoshop in 8 bits;
-// #32355: how Unsharp Mask's Threshold works there. The blur here is a model of those measurements
-// (`BlurCore.smallRadiusKernel`), so the bounds are photocraft's own or wider where noted.
+// #32355: how Unsharp Mask's Threshold works there. The blur here is a model fitted to our own measurements of Photoshop
+// 28.1.0 (`BlurCore.smallRadiusKernel`, AB-R-1239, AB-R-1473). Up to radius 1 its edges agree with photocraft's; from 1.5 on
+// that Photoshop blurs a little wider than the one photocraft measured, so the bounds on its values are wider there.
 
 import Foundation
 import Testing
@@ -47,11 +48,12 @@ import PCFoundation
         ]
         for (radius, edge, dot) in table {
             for turned in [false, true] {
-                let got = try Self.row(Self.edge(50, 200, turned: turned), HighPass(radius: radius), turned: turned, from: 28, 4)
-                    + Self.row(Self.picture(turned: turned) { x, y in x == 30 && y == 30 ? 200 : 0 }, HighPass(radius: radius), turned: turned, from: 28, 5)
-                let off = zip(got, edge + dot).map { abs($0 - $1) }.max() ?? 0
-                // photocraft's own bound is 1, with Photoshop's weights; the model is 2 off in places.
-                #expect(off <= 2, "radius \(radius), down \(turned): \(got), not \(edge) and \(dot)")
+                let gotEdge = try Self.row(Self.edge(50, 200, turned: turned), HighPass(radius: radius), turned: turned, from: 28, 4)
+                let gotDot = try Self.row(Self.picture(turned: turned) { x, y in x == 30 && y == 30 ? 200 : 0 }, HighPass(radius: radius), turned: turned, from: 28, 5)
+                func off(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.max() ?? 0 }
+                // photocraft's own bound is 1. Photoshop 28.1.0 itself is up to 3 off its dots, and from 1.5 on 2 to 4 off its edges.
+                #expect(off(gotEdge, edge) <= (radius <= 1 ? 1 : radius < 2 ? 2 : radius < 2.5 ? 3 : 4) && off(gotDot, dot) <= 3,
+                        "radius \(radius), down \(turned): \(gotEdge) and \(gotDot), not \(edge) and \(dot)")
             }
         }
     }
@@ -88,7 +90,8 @@ import PCFoundation
         ]
         for (amount, radius, threshold, from, want) in cases {
             let got = try Self.row(Self.edge(64, 192), UnsharpMask(amount: amount, radius: radius, threshold: threshold), from: from, Int32(want.count))
-            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= 2 }, "\(amount) %, \(radius) px, threshold \(threshold): \(got), not \(want)")
+            // Photoshop 28.1.0 itself is 3 off these values, 4 at 200 %; the model is within 1 of it.
+            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= (amount > 100 ? 5 : 3) }, "\(amount) %, \(radius) px, threshold \(threshold): \(got), not \(want)")
         }
         // A step of ten levels is sharpened at threshold 3 and left alone from 4 on.
         func step(_ t: Float) throws -> [Int] { try Self.row(Self.edge(120, 130), UnsharpMask(amount: 100, radius: 2, threshold: t), from: 29, 2) }
@@ -96,8 +99,32 @@ import PCFoundation
         #expect(try step(4) == [120, 130] && step(50) == [120, 130])
     }
 
-    @Test func fromRadiusTwoUnsharpMaskStaysNearTheSampledGaussian() throws {
-        for (amount, radius): (Float, Float) in [(100, 2), (200, 2), (100, 2.5), (200, 3), (500, 5)] {
+    /// The blur's spread at small radii is the one measured in Photoshop (AB-R-1239), about 0.2 wider than radius² up to 1.5
+    /// and 0.4 at 2.
+    @Test func theBlurIsAsWideAsPhotoshops() {
+        for (radius, want): (Float, Float) in [(0.1, 0), (0.2, 0.078), (0.3, 0.289), (0.5, 0.461), (0.8, 0.821), (1, 1.172), (1.5, 2.465), (2, 4.389)] {
+            let sigma = BlurCore.smallRadiusSigma(radius)
+            #expect(abs(sigma * sigma - want) < 0.05, "\(radius): \(sigma * sigma), not \(want)")
+        }
+    }
+
+    /// Level 128 in 8 bits, 127 of ink in CMYK, which counts from white down; a half in 16 bits (AB-R-1473).
+    @Test func highPassOfAFlatPictureIsPhotoshopsMiddleGrey() throws {
+        let r = PixelRect(x: 0, y: 0, width: 160, height: 8)
+        for on in [Backend.cpu, .gpu] {
+            for (mode, sample, want): (ColorMode, SampleType, Float) in [(.rgb, .u8, 128), (.grayscale, .u8, 128), (.lab, .u8, 128), (.cmyk, .u8, 127), (.rgb, .u16, 127.5), (.cmyk, .u16, 127.5)] {
+                for radius: Float in [0.5, 3, 64] {
+                    var s = Surface(format: PixelFormat(mode: mode, sample: sample, alpha: false))
+                    s.writeRegion(r, [Float](repeating: 77.0 / 255, count: r.area * mode.colorChannels))
+                    try FilterEngine.apply(HighPass(radius: radius), to: &s, area: r, bounds: r, extent: r, on: on)
+                    #expect(s.readRegion(r).allSatisfy { abs($0 * 255 - want) < 0.01 }, "\(mode) \(sample) \(radius) \(on): \(s.readRegion(r)[0] * 255)")
+                }
+            }
+        }
+    }
+
+    @Test func fromRadiusThreeUnsharpMaskUsesTheSampledGaussian() throws {
+        for (amount, radius): (Float, Float) in [(200, 3), (100, 4), (500, 5)] {
             let got = try Self.row(Self.edge(64, 192), UnsharpMask(amount: amount, radius: radius, threshold: 0), from: 0, 60)
             let k = BlurCore.gaussianKernel(radius), r = Int32(k.count / 2)
             let want = (Int32(0)..<60).map { x -> Int in
@@ -105,7 +132,7 @@ import PCFoundation
                 let o: Float = x < 30 ? 64 : 192
                 return Int(min(max(o + amount / 100 * (o - blur), 0), 255).rounded())
             }
-            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= (radius < 3 ? 3 : 1) }, "\(amount) %, \(radius) px: \(got), \(want)")
+            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= 1 }, "\(amount) %, \(radius) px: \(got), \(want)")
         }
     }
 
@@ -119,8 +146,9 @@ import PCFoundation
         }
         #expect(BlurCore.smallRadiusKernel(0.1) == [1])
         #expect(BlurCore.smallRadiusKernel(3) == BlurCore.gaussianKernel(3) && BlurCore.smallRadiusKernel(40) == BlurCore.gaussianKernel(40))
-        let near = BlurCore.smallRadiusKernel(2.999), g = BlurCore.gaussianKernel(2.999)
-        #expect(near.count == g.count && zip(near, g).allSatisfy { abs($0 - $1) < 1e-4 })
+        // The model reaches a pixel further, where next to nothing is left.
+        let near = BlurCore.smallRadiusKernel(2.999), g = [0] + BlurCore.gaussianKernel(2.999) + [0]
+        #expect(near.count == g.count && zip(near, g).allSatisfy { abs($0 - $1) < 6e-4 })
     }
 
     @Test func tilesMatchTheWholePicture() throws {

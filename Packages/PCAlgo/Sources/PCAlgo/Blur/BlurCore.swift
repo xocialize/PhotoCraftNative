@@ -51,27 +51,23 @@ enum BlurCore {
 
     /// The blur inside Unsharp Mask and High Pass at small radii, with weights from the middle out to both sides.
     ///
-    /// Photoshop's blur is wider there than a Gaussian sampled at whole pixels: its variance is about radius² + 0.2 from
-    /// 0.3 to 1 (AB-R-1239; photocraft #30321, #32356). This is a model fitted to measured edges and dots, not its weights
-    /// (AB-D-0130): a sampled Gaussian cut off at 3.11 radii + 0.57 whose variance is exactly `radius² + extra`, where
-    /// `extra` comes in around 0.2 and is gone at 2.5, and each weight but the middle one is about half a 256th short, as
-    /// rounding down leaves it. Unsharp Mask and High Pass come within 2 levels of every measured value (3 at 500 %), and a
-    /// larger radius never blurs less. From 2 to 3 it goes over into `gaussianKernel`, which it is from there on.
+    /// Photoshop's blur is wider there than a Gaussian sampled at whole pixels (AB-R-1239, AB-R-1473). This is a
+    /// formula fitted to measurements at 18 radii, not a table of its weights (AB-D-0130): a sampled Gaussian cut off at
+    /// 3.29 radii + 0.6 whose variance is exactly `radius² + extra`. `extra` comes in around radius 0.2, is 0.23 up to 1, grows to 0.55 at 2 and ends at 3. Up to radius 2 each weight but the middle one is about half a 256th short, as
+    /// rounding down leaves it. An edge comes within a level of Photoshop's at every radius measured, and a larger radius
+    /// never blurs less. From 3 on it is `gaussianKernel`. Nothing between 2.75 and 3 was measured.
     static func smallRadiusKernel(_ radius: Float) -> [Float] {
         if !(radius < 3) { return gaussianKernel(radius) }
+        func ramp(_ v: Double) -> Double { min(max(v, 0), 1) }
         let r = Double(radius)
         // At 0.1 Photoshop changes nothing.
-        let reach = 3.11 * r + 0.57
+        let reach = 3.29 * r + 0.604
         if !(reach >= 1) { return [1] }
-        let extra = 0.2 * min(max((r - 0.18) / 0.06, 0), 1) * min(max((2.49 - r) / 1.49, 0), 1)
-        let taps = Int(reach.rounded(.down))
+        let extra = (0.228 + 0.324 * ramp(r - 1)) * ramp((r - 0.146) / 0.173) * ramp((3 - r) / 0.17)
+        let taps = Int(reach.rounded(.down)), short = 0.48 / 256 * ramp((2.1 - r) / 0.276)
         // The outermost pair fades in, so the blur grows without steps.
-        var k = mixed(shortened(variance: r * r + extra, taps - 1), shortened(variance: r * r + extra, taps),
-                      min((reach - Double(taps)) / 0.27, 1))
-        if r > 2 {
-            let g = gaussianKernel(radius).map(Double.init)
-            k = mixed(k, Array(g[(g.count / 2)...]), r - 2)
-        }
+        let k = mixed(shortened(variance: r * r + extra, taps - 1, by: short), shortened(variance: r * r + extra, taps, by: short),
+                      ramp((reach - Double(taps)) / 0.364))
         return (1 - k.count..<k.count).map { Float(k[abs($0)]) }
     }
 
@@ -83,7 +79,7 @@ enum BlurCore {
 
     /// Half a sampled Gaussian over `taps` pixels either side with the given variance (an even spread where it can't reach
     /// it), each weight but the middle one shortened.
-    private static func shortened(variance: Double, _ taps: Int) -> [Double] {
+    private static func shortened(variance: Double, _ taps: Int, by short: Double) -> [Double] {
         if taps < 1 { return [1] }
         func sampled(_ s2: Double) -> [Double] {
             let k = (0...taps).map { exp(-Double($0 * $0) / (2 * s2)) }
@@ -97,7 +93,7 @@ enum BlurCore {
             if spread(sampled(mid)) < variance { lo = mid } else { hi = mid }
         }
         var k = sampled((lo * hi).squareRoot())
-        for i in 1...taps { k[i] = max(k[i] - 0.53 / 256, 0) }
+        for i in 1...taps { k[i] = max(k[i] - short, 0) }
         k[0] = 1 - 2 * k.dropFirst().reduce(0, +)
         return k
     }

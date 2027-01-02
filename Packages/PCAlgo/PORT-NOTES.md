@@ -338,14 +338,19 @@ Clarity, Texture, point curves, Detail, vignette and grain are unchanged.
   carry it, red-eye, retouch dab kernels, magnetic lasso, polygon rasterisation, procedural primitive
   generation (Flame / Tree / Frame).
 * **Unsharp Mask and High Pass blur with a model of Photoshop's small radii** (`BlurCore.smallRadiusKernel`, AB-T-0848).
-  Photoshop's blur is wider than a Gaussian of the radius sampled at whole pixels: its variance is about radius² + 0.2
-  from 0.3 to 1 (AB-R-1239; photocraft #30321, #32356). photocraft holds a table of weights per radius; here the weights
-  come from a formula fitted to the edges and dots measured (AB-D-0130): a sampled Gaussian of variance radius² + 0.2,
-  cut off at 3.11 radii + 0.57, each weight but the middle one half a 256th short. The 0.2 comes in around radius 0.2 (at
-  0.1 nothing changes) and is gone at 2.5; from 2 to 3 the kernel goes over into the sampled Gaussian. High Pass is
-  within 2 levels of every measured value (photocraft 1), Unsharp Mask within 2 up to 200 % and 3 at 500 % (photocraft
-  2), and a larger radius never gives a weaker edge. Smart Sharpen, the one-step presets, Gaussian Blur and Image Size
-  keep the blurs they had; Gaussian Blur is open (AB-T-0746).
+  Photoshop's blur is wider than a Gaussian of the radius sampled at whole pixels (AB-R-1239; photocraft #30321, #32356).
+  photocraft holds a table of weights per radius; here the weights come from a formula fitted to measurements of
+  Photoshop 28 at 18 radii (AB-R-1239, AB-R-1473, AB-D-0130): a sampled Gaussian cut off at 3.29 radii + 0.6 whose
+  variance is radius² + 0.23 up to 1, growing to + 0.55 at 2, each weight but the middle one half a 256th short up to 2.
+  The extra comes in around radius 0.2 (at 0.1 nothing changes) and ends at 3, from where the kernel is the sampled
+  Gaussian; nothing between 2.75 and 3 was measured. On a picture of ours 99.9 % of the pixels are within 2 levels of
+  Photoshop's at every radius up to 3, for both filters at 100 %, and within 4 at 500 %, in RGB, Lab and CMYK, and a
+  larger radius never gives a weaker edge. At 3.5 it is 3 levels: Photoshop's blur is a little wider there as well.
+  **From radius 1.5 on this is not photocraft's result:** the Photoshop it was measured in blurs a little less, 2 to 4
+  levels at an edge of 150. Smart Sharpen, the one-step presets, Gaussian Blur and Image Size keep the blurs they had;
+  Gaussian Blur is open (AB-T-0746).
+* **High Pass's middle grey is level 128 in 8 bits** (127 of ink in CMYK) and a half in 16, as Photoshop's is
+  (AB-R-1473); photocraft adds a half at every depth.
 * **Unsharp Mask's Threshold comes off the boost**: original ± max(0, Amount · |difference| − Threshold), as measured in
   photocraft's open #32355, not yet in photocraft. An edge just past the threshold is sharpened a little instead of
   fully. Sharpen Edges keeps the switch.
