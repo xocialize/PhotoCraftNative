@@ -51,9 +51,10 @@ enum BlurCore {
 
     /// The blur inside Unsharp Mask and High Pass at small radii, with weights from the middle out to both sides.
     ///
-    /// Photoshop's blur is wider there than a Gaussian sampled at whole pixels (AB-R-1239, AB-R-1473). This is a
-    /// formula fitted to measurements at 18 radii, not a table of its weights (AB-D-0130): a sampled Gaussian cut off at
-    /// 3.29 radii + 0.6 whose variance is exactly `radius² + extra`. `extra` comes in around radius 0.2, is 0.23 up to 1, grows to 0.55 at 2 and ends at 3. Up to radius 2 each weight but the middle one is about half a 256th short, as
+    /// Photoshop's blur is wider there than a Gaussian sampled at whole pixels (AB-R-1239, AB-R-1473). This is a formula
+    /// fitted to measurements at 18 radii, not a table of its weights (AB-D-0130): a sampled Gaussian cut off at
+    /// 3.29 radii + 0.6 whose variance is exactly `radius² + extra`. `extra` comes in around radius 0.2, is 0.23 up to 1,
+    /// grows to 0.55 at 2 and ends at 3. Up to radius 2 each weight but the middle one is about half a 256th short, as
     /// rounding down leaves it. An edge comes within a level of Photoshop's at every radius measured, and a larger radius
     /// never blurs less. From 3 on it is `gaussianKernel`. Nothing between 2.75 and 3 was measured.
     static func smallRadiusKernel(_ radius: Float) -> [Float] {
