@@ -71,6 +71,34 @@ extension CanvasStep {
         default: false
         }
     }
+
+    /// Whether the change deletes the pixels past the new canvas. Shapes and fills have none to delete.
+    var deletes: Bool { if case .crop(_, true, _) = self { true } else { false } }
+}
+
+/// The opened image on its way through the canvas changes.
+struct BeforeWork: Sendable {
+    /// Its layers, or one layer with all of them, and then the hidden ones it carries along.
+    var doc: Document
+    /// All but the Background, for the area where a change covers the Background and not the layers above it.
+    var above: LayerId?
+    /// The shapes and fills alone, for the area where a change deletes the pixels of the other layers.
+    var live: LayerId?
+
+    /// The image itself.
+    var image: Document {
+        var doc = doc
+        doc.layers.removeAll { $0.id == above || $0.id == live }
+        return doc
+    }
+
+    func surface(_ id: LayerId?) -> Surface? { id.flatMap { id in doc.layers.first { $0.id == id }?.surface } }
+
+    /// Cuts the image to `canvas`, with `other` past it.
+    mutating func cut(_ index: Int, to canvas: PixelRect, over other: Surface?) {
+        guard let s = doc.layers[index].surface else { return }
+        doc.updateLayer(at: [index]) { l in l.withRaster { $0 = s.cut(to: canvas, over: other) } }
+    }
 }
 
 /// A canvas change a document has had, and the one before it. Immutable, and shared by every copy of the document that had it.
@@ -140,14 +168,27 @@ final class CanvasChange: Sendable {
         return trail
     }
 
-    /// Makes the change on `doc`: the opened document, or one of `BeforeImage.flattened`.
-    func run(on doc: inout Document) throws {
-        let cmd = BeforeImageCommands.read
-        if coversBackground, let picture = doc.layers.first?.surface {
-            let canvas = doc.bounds
-            let above = doc.layers.count > 1 ? doc.layers[1].surface : nil
-            doc.updateLayer(at: [0]) { l in l.withRaster { $0 = picture.cut(to: canvas, over: above) } }
+    /// Makes the change on `work`: the opened document, or one of `BeforeImage.flattened`.
+    func run(on work: inout BeforeWork) throws {
+        if coversBackground, !work.doc.layers.isEmpty {
+            work.cut(0, to: work.doc.bounds, over: work.surface(work.above ?? work.live))
         }
+        var step = step
+        if case .crop(let r, true, let target) = step, let live = work.surface(work.live) {
+            work.cut(0, to: r, over: live)
+            if let i = work.doc.layers.firstIndex(where: { $0.id == work.above }) { work.cut(i, to: r, over: live) }
+            step = .crop(r, delete: false, target: target)
+        }
+        try Self.make(step, on: &work.doc)
+        // A Perspective Crop leaves pixel layers only.
+        if case .perspective = step, work.live != nil {
+            work.doc.layers.removeAll { $0.id == work.live }
+            work.live = nil
+        }
+    }
+
+    private static func make(_ step: CanvasStep?, on doc: inout Document) throws {
+        let cmd = BeforeImageCommands.read
         switch step {
         case nil:
             break
@@ -191,8 +232,8 @@ struct OpenedImage: Sendable {
         saved = document.canvasTrail
     }
 
-    /// The documents it keeps in memory.
-    var documents: [Document] { [document, made.value.withLock { $0?.document }].compactMap { $0 } }
+    /// The documents it keeps in memory: `work` has every layer of the image made, and what it carries along.
+    var documents: [Document] { [document, made.value.withLock { $0?.work.doc }].compactMap { $0 } }
 
     /// Drops the last image made, which can be made again.
     func releaseMade() { made.value.withLock { $0 = nil } }
@@ -207,12 +248,12 @@ struct OpenedImage: Sendable {
     /// identity, so what one copy made is right for any.
     fileprivate final class Made: Sendable {
         /// The layers the changes are made on.
-        enum Form: Equatable { case layers, flat, flatWithAbove }
+        enum Form: Equatable { case layers, flat(above: Bool, live: Bool) }
         struct Image: Sendable {
             var change: CanvasChange
             var document: Document
-            /// What the next change goes on from: `document`, or one of `flattened`.
-            var work: Document
+            /// What the next change goes on from.
+            var work: BeforeWork
             var form: Form
         }
         let value = Mutex<Image?>(nil)
@@ -271,26 +312,27 @@ public struct BeforeImage: Sendable {
             at = c.previous
         }
         changes.reverse()
-        var form = changes.contains(where: \.uncovers) ? OpenedImage.Made.Form.flat : .layers
-        if let hidden = changes.firstIndex(where: \.hides), changes[hidden...].contains(where: \.coversBackground), opened.layers.count > 1, opened.background != nil {
-            form = .flatWithAbove
+        var form = OpenedImage.Made.Form.layers
+        if let uncovered = changes.lastIndex(where: \.uncovers) {
+            let hidden = changes.firstIndex(where: \.hides), deleted = changes.firstIndex { $0.step?.deletes == true }
+            form = .flat(above: hidden.map { changes[$0...].contains(where: \.coversBackground) } == true && opened.layers.count > 1 && opened.background != nil,
+                         live: deleted.map { $0 < uncovered } == true && Self.hasLive(opened))
         }
-        var doc: Document
+        var work: BeforeWork
         // The last image made is where to go on from, when it is on the way.
         if let held = made.value.withLock({ $0 }), held.form == form, let i = changes.firstIndex(where: { $0 === held.change }) {
-            doc = held.work
+            work = held.work
             changes.removeFirst(i + 1)
         } else {
-            doc = Self.picture(opened)
-            if form != .layers { doc = try Self.flattened(doc, renderer, above: form == .flatWithAbove) }
+            work = BeforeWork(doc: Self.picture(opened))
+            if case .flat(let above, let live) = form { work = try Self.flattened(work.doc, renderer, above: above, live: live) }
         }
-        for c in changes { try c.run(on: &doc) }
+        for c in changes { try c.run(on: &work) }
+        var doc = work.image
         if doc.size != size {
             throw EngineError.other("internal error: the image as opened came out \(doc.size.width) × \(doc.size.height), the document is \(size.width) × \(size.height)")
         }
         doc.canvasTrail = CanvasTrail()
-        let work = doc
-        if form == .flatWithAbove { doc.layers.removeLast() }
         made.value.withLock { $0 = .init(change: change, document: doc, work: work, form: form) }
         return doc
     }
@@ -304,20 +346,32 @@ public struct BeforeImage: Sendable {
         return doc
     }
 
-    /// `doc` as one layer that ends at its canvas. With `above`, a second, hidden one shows it without its Background, for
-    /// the area where the Background is covered and the layers above it are not.
-    private static func flattened(_ doc: Document, _ renderer: EngineRenderer, above: Bool) throws -> Document {
-        var flat = doc
-        flat.layers = [Layer(name: "Layer 0", content: .raster(try pixels(of: doc, renderer)))]
-        if above, let background = doc.background?.id {
-            var rest = doc
-            rest.layers.removeAll { $0.id == background }
-            var l = Layer(name: "Above the Background", content: .raster(try pixels(of: rest, renderer)))
+    /// `doc` as one layer that ends at its canvas, and hidden ones with a part of its layers.
+    private static func flattened(_ doc: Document, _ renderer: EngineRenderer, above: Bool, live: Bool) throws -> BeforeWork {
+        var work = BeforeWork(doc: doc)
+        work.doc.layers = [Layer(name: "Layer 0", content: .raster(try pixels(of: doc, renderer)))]
+        func carry(_ name: String, _ part: Document) throws -> LayerId {
+            var l = Layer(name: name, content: .raster(try pixels(of: part, renderer)))
             l.visible = false
-            flat.layers.append(l)
+            work.doc.layers.append(l)
+            return l.id
         }
-        return flat
+        let background = doc.background?.id
+        var rest = doc
+        rest.layers.removeAll { $0.id == background }
+        if above { work.above = try carry("Above the Background", rest) }
+        if live {
+            // The others stay as empty layers: what is clipped to one shows nowhere.
+            ImageCommands.forEachLayer(&rest.layers) { l in
+                if !l.isLive, l.holdsPixels { l.content = .raster(Surface(format: doc.pixelFormat)); l.fillCache = nil }
+            }
+            work.live = try carry("Shapes and fills", rest)
+        }
+        return work
     }
+
+    /// Whether a Crop that deletes pixels leaves a layer that a larger canvas shows whole again. Artboards have no compare view.
+    private static func hasLive(_ doc: Document) -> Bool { doc.artboards.isEmpty && doc.walk().contains { $0.layer.isLive } }
 
     private static func pixels(of doc: Document, _ renderer: EngineRenderer) throws -> Surface {
         if doc.layers.count == 1, case .raster(let own)? = doc.layers.first?.content, doc.layers[0].showsPlainPixels {
@@ -390,6 +444,22 @@ extension Surface {
 }
 
 extension Layer {
+    /// A shape, or a fill without stored pixels: drawn anew for every canvas. Type and smart objects keep what was drawn of them.
+    fileprivate var isLive: Bool {
+        switch content {
+        case .shape: true
+        case .fill: fillCache == nil
+        default: false
+        }
+    }
+
+    fileprivate var holdsPixels: Bool {
+        switch content {
+        case .group, .adjustment: false
+        default: true
+        }
+    }
+
     /// Whether a document of this pixel layer alone shows its pixels as they are.
     fileprivate var showsPlainPixels: Bool {
         visible && opacity == 1 && fillOpacity == 1 && !clipped && blend == .normal && mask == nil && vectorMask == nil && effects.items.isEmpty

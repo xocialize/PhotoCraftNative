@@ -196,7 +196,9 @@ enum BeforeKit {
             ("image.crop", ["x": 0, "y": 0, "width": 60, "height": 60]), ("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"]),
         ]
         for cut in [("image.canvasSize", ["width": 20, "height": 60, "anchor": "topLeft"] as JSONValue),
-                    ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60, "deleteCroppedPixels": false]), ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60])] {
+                    ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60, "deleteCroppedPixels": false]), ("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60]),
+                    // The whole canvas, turned: the corners go past the new one.
+                    ("image.crop", ["x": 0, "y": 0, "width": 60, "height": 60, "angle": 12, "deleteCroppedPixels": false])] {
             for (id, p) in after {
                 let what = "\(cut.0) \(cut.1.serialized()), then \(id) \(p.serialized())"
                 var doc = K.picture()
@@ -215,6 +217,69 @@ enum BeforeKit {
                 }
                 // Edges the rotation softens are mixed with white in one and with nothing in the other.
                 #expect(off <= 12 && lost <= 60, "\(what): \(off) pixels differ, \(lost) coloured in one only")
+            }
+        }
+    }
+
+    /// A Crop that deletes pixels deletes those of pixel layers, and what was drawn of type. A larger canvas brings a shape and
+    /// a fill back whole, in "before" too, and nothing of a fill clipped to deleted pixels.
+    @Test(arguments: ["shape", "fill", "pixels", "clipped fill", "shape under pixels", "type"]) func whatADeletingCropLeavesComesBack(_ kind: String) throws {
+        let green = Fill.solid(.rgb(0, 1, 0)), bar = K.pixels(K.rect(14, 38, 50, 52))
+        func shape(_ x0: Double, _ y0: Double, _ x1: Double, _ y1: Double) -> Layer {
+            Layer(name: "Shape", content: .shape(ShapeLayer(path: K.path(x0, y0, x1, y1), fill: green)))
+        }
+        for background in [true, false] {
+            var layers: [Layer]
+            switch kind {
+            case "shape": layers = [shape(14, 38, 50, 52)]
+            case "fill": layers = [Layer(name: "Fill", content: .fill(green))]
+            case "clipped fill":
+                var f = Layer(name: "Fill", content: .fill(green))
+                f.clipped = true
+                layers = [bar, f]
+            case "shape under pixels": layers = [shape(10, 30, 55, 58), bar]
+            default: layers = [bar]
+            }
+            var doc = K.document()
+            if background { doc = K.picture(); doc.layers += layers } else { doc.layers = layers }
+            CanvasGeometry.refresh(&doc, .shapes)
+            if kind == "type" {
+                let t = K.open(doc)
+                try t.execute("type.create", ["text": "HHHH", "size": 30, "x": 4, "y": 34, "color": "#00ff00"])
+                doc = try #require(t.active?.doc)
+            }
+            for (delete, angle) in [(true, 0.0), (false, 0), (true, 12)] {
+                for after in [[("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"] as JSONValue)], [("image.crop", ["x": -10, "y": 0, "width": 80, "height": 60])],
+                              [("image.imageRotation.90cw", [:]), ("image.canvasSize", ["width": 90, "height": 90, "anchor": "center"])],
+                              // Deleted once more, from what came back.
+                              [("image.canvasSize", ["width": 60, "height": 60, "anchor": "topLeft"]), ("image.crop", ["x": 0, "y": 0, "width": 30, "height": 45]),
+                               ("image.canvasSize", ["width": 80, "height": 60, "anchor": "topLeft"])]] {
+                    let what = "\(kind), \(background ? "on a Background" : "alone"), \(delete ? "deleting" : "hiding"), \(angle)°, then \(after.map { "\($0.0) \($0.1.serialized())" })"
+                    let s = K.open(doc)
+                    try s.execute("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60, "angle": .number(angle), "deleteCroppedPixels": .bool(delete)])
+                    for (id, p) in after { try s.execute(id, p) }
+                    let now = try K.flat(#require(s.active?.doc)), was = try K.flat(K.before(s))
+                    #expect(now.count == was.count, "\(what)")
+                    func isGreen(_ c: SIMD4<Float>) -> Bool { c.w > 0.9 && c.y > 0.9 && c.x < 0.1 && c.z < 0.1 }
+                    // A fill covers every canvas and "before" ends at the opened one, so it is compared with a crop that only hides.
+                    if kind == "fill", delete {
+                        let h = K.open(doc)
+                        try h.execute("image.crop", ["x": 0, "y": 0, "width": 20, "height": 60, "angle": .number(angle), "deleteCroppedPixels": false])
+                        for (id, p) in after { try h.execute(id, p) }
+                        let hidden = try K.flat(K.before(h))
+                        #expect(hidden.count == was.count && zip(hidden, was).allSatisfy { a, b in (0..<4).allSatisfy { abs(a[$0] - b[$0]) < 0.02 } }, "\(what): not as hidden")
+                        #expect(was.contains(where: isGreen), "\(what)")
+                    }
+                    var off = 0, onlyNow = 0, onlyWas = 0
+                    for (a, b) in zip(now, was) {
+                        if b.w > 0.999, (0..<3).contains(where: { abs(a[$0] - b[$0]) > 0.1 }) { off += 1 }
+                        if isGreen(a), !isGreen(b), kind != "fill" { onlyNow += 1 }
+                        if isGreen(b), !isGreen(a) { onlyWas += 1 }
+                    }
+                    // A turned edge is drawn sharp in one and resampled in the other, and a soft edge of type can round either way.
+                    let slack = angle == 0 ? (kind == "type" ? 2 : 0) : 90
+                    #expect(off <= slack && onlyNow <= slack && onlyWas <= slack, "\(what): \(off) differ, \(onlyNow) green only now, \(onlyWas) only before")
+                }
             }
         }
     }
