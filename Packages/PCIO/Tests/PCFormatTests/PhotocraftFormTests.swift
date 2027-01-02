@@ -35,6 +35,9 @@ import Testing
         func content(_ name: String) throws -> NSDictionary? { try U.saved(d, name)["content"] as? NSDictionary }
         #expect(try content("Gaussian") == Self.filter("filter.blur.gaussianBlur", ["radius": 7.25]) as NSDictionary)
         #expect(try content("Motion") == Self.filter("filter.blur.motionBlur", ["angle": -45, "distance": 120]) as NSDictionary)
+        #expect(try content("Sharpen") == Self.filter("filter.sharpen.unsharpMask", ["amount": 120, "radius": 0.6, "threshold": 3]) as NSDictionary)
+        #expect(try content("High Pass") == Self.filter("filter.other.highPass", ["radius": 2.5]) as NSDictionary)
+        #expect(try content("Surface") == Self.filter("filter.blur.surfaceBlur", ["radius": 7, "threshold": 15.5]) as NSDictionary)
         #expect(try content("Noise") == Self.filter("filter.noise.addNoise", ["amount": 83.33, "distribution": "gaussian", "monochromatic": true, "seed": 12, "x-xocialize.amount": 250] as J) as NSDictionary)
         let grain = try #require((content("Grain")?["adjustment"] as? J)?["Grain"] as? J)
         #expect(Set(grain.keys) == ["amount", "size", "roughness", "seed", "x-xocialize.grain"])
@@ -133,6 +136,7 @@ import Testing
     @Test func photocraftsFilterLayersOpenAsOurs() throws {
         typealias F = FilterAdjustment
         let blur = "filter.blur.gaussianBlur", motion = "filter.blur.motionBlur", noise = "filter.noise.addNoise"
+        let sharpen = "filter.sharpen.unsharpMask", pass = "filter.other.highPass", surface = "filter.blur.surfaceBlur"
         let cases: [(String, Any, F)] = [
             (blur, ["radius": 5], .gaussianBlur(.init(radius: 5))),
             (blur, NSNull(), .gaussianBlur(.init(radius: 1))),
@@ -140,6 +144,12 @@ import Testing
             (blur, ["radius": 1e9], .gaussianBlur(.init(radius: 1000))),
             (blur, ["radius": 0], .gaussianBlur(.init(radius: 0.1))),
             (motion, [:] as J, .motionBlur(.init(angle: 0, distance: 10))),
+            (sharpen, [:] as J, .unsharpMask(.init(amount: 50, radius: 1, threshold: 0))),
+            (sharpen, ["amount": 1, "radius": 1001, "threshold": -5], .unsharpMask(.init(amount: 1, radius: 1000, threshold: 0))),
+            (pass, NSNull(), .highPass(.init(radius: 10))),
+            (pass, ["radius": 0.3], .highPass(.init(radius: 0.3))),
+            (surface, [:] as J, .surfaceBlur(.init(radius: 5, threshold: 15))),
+            (surface, ["radius": 500, "threshold": 1], .surfaceBlur(.init(radius: 100, threshold: 2))),
             (motion, ["angle": 135, "distance": 40.5], .motionBlur(.init(angle: -45, distance: 40.5))),
             (motion, ["angle": -350, "distance": 0], .motionBlur(.init(angle: 10, distance: 1))),
             (motion, ["angle": 90], .motionBlur(.init(angle: 90, distance: 10))),

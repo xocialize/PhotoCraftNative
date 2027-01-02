@@ -1,9 +1,9 @@
 // Layers that this port and photocraft both have but model differently, in the form photocraft writes (AB-D-0304): Gaussian
-// Blur, Motion Blur and Add Noise are its filter layers (#11408), Grain (#1748) and Light (#6543) its adjustments. A
-// document holding one opens in photocraft, and photocraft's open here.
+// Blur, Motion Blur, Add Noise, Unsharp Mask, High Pass and Surface Blur are its filter layers (#11408), Grain (#1748) and
+// Light (#6543) its adjustments. A document holding one opens in photocraft, and photocraft's open here.
 //
-// The blurs and Light say the same thing in both. Add Noise is weaker here at the same Amount, so its Amount is converted.
-// Grain is another pattern on another scale: photocraft's Size is a share of the canvas and its cells are at most about
+// All but Add Noise and Grain say the same thing in both. Add Noise is weaker here at the same Amount, so its Amount is
+// converted. Grain is another pattern on another scale: photocraft's Size is a share of the canvas and its cells are at most about
 // twice a small canvas's pixels, ours are 0.5 to 20 pixels wide. So a Grain layer is written with the nearest photocraft
 // settings, the same strength at mid grey. Where a conversion doesn't come back exactly, the exact settings stand beside it
 // in a member photocraft skips.
@@ -16,6 +16,7 @@ import PCFoundation
 
 enum PhotocraftForm {
     static let gaussianBlur = "filter.blur.gaussianBlur", motionBlur = "filter.blur.motionBlur", addNoise = "filter.noise.addNoise"
+    static let unsharpMask = "filter.sharpen.unsharpMask", highPass = "filter.other.highPass", surfaceBlur = "filter.blur.surfaceBlur"
 
     // MARK: Forms
 
@@ -74,6 +75,10 @@ enum PhotocraftForm {
         switch a {
         case .filter(.gaussianBlur(let b)): return try ManifestJSON.tree(FilterContent(gaussianBlur, ["radius": b.radius]), e)
         case .filter(.motionBlur(let m)): return try ManifestJSON.tree(FilterContent(motionBlur, ["angle": m.angle, "distance": m.distance]), e)
+        case .filter(.unsharpMask(let u)):
+            return try ManifestJSON.tree(FilterContent(unsharpMask, ["amount": u.amount, "radius": u.radius, "threshold": u.threshold]), e)
+        case .filter(.highPass(let h)): return try ManifestJSON.tree(FilterContent(highPass, ["radius": h.radius]), e)
+        case .filter(.surfaceBlur(let s)): return try ManifestJSON.tree(FilterContent(surfaceBlur, ["radius": s.radius, "threshold": s.threshold]), e)
         case .filter(.addNoise(let n)):
             var p = NoiseParams(amount: noise(n.amount, gaussian: n.gaussian), distribution: n.gaussian ? "gaussian" : "uniform", monochromatic: n.monochromatic, seed: n.seed)
             if ownNoise(p.amount, gaussian: n.gaussian) != n.amount { p.exact = n.amount }
@@ -125,6 +130,12 @@ enum PhotocraftForm {
             var angle = setting("angle", -360...360, or: 0).truncatingRemainder(dividingBy: 180)
             if angle > 90 { angle -= 180 } else if angle < -90 { angle += 180 }
             return .motionBlur(.init(angle: Float(angle), distance: Float(setting("distance", 1...2000, or: 10))))
+        case unsharpMask:
+            return .unsharpMask(.init(amount: Float(setting("amount", 1...500, or: 50)), radius: Float(setting("radius", 0.1...1000, or: 1)),
+                                      threshold: Float(setting("threshold", 0...255, or: 0))))
+        case highPass: return .highPass(.init(radius: Float(setting("radius", 0.1...1000, or: 10))))
+        case surfaceBlur:
+            return .surfaceBlur(.init(radius: Float(setting("radius", 1...100, or: 5)), threshold: Float(setting("threshold", 2...255, or: 15))))
         case addNoise:
             var seed: UInt32 = 0
             if let s = number("seed") { seed = UInt32(exactly: s) ?? UInt32(bitPattern: Int32(min(max(s.rounded(), Double(Int32.min)), Double(Int32.max)))) }

@@ -123,10 +123,10 @@ bit-identical. Release timings follow the table.
 | Blur Gallery | Field Blur | gallery.rs `field` | Blur/Gallery.swift | same | 5.96e-08 |  |
 | Blur Gallery | Spin Blur | gallery.rs `spin`, gallery/spin_plan.rs | Blur/Gallery.swift | pca_spin_blur | 0 |  |
 | Blur Gallery | Path Blur | gallery.rs `path` | Blur/Gallery.swift | pca_path_blur | 0 |  |
-| Sharpen | Unsharp Mask | sharpen.rs `unsharp`, `with_blur` | Sharpen/Sharpen.swift | pca_conv_h/v, pca_sharpen_combine | 0 |  |
+| Sharpen | Unsharp Mask | sharpen.rs `unsharp`, `with_blur` | Sharpen/Sharpen.swift | pca_conv_h/v, pca_sharpen_combine | 0 | small radii and Threshold as in Photoshop: see below |
 | Sharpen | Smart Sharpen (basic) | sharpen.rs `smart` | Sharpen/Sharpen.swift | same | 1.19e-07 |  |
-| Sharpen | Sharpen / Sharpen More / Sharpen Edges | engine filters.rs presets | Sharpen/Sharpen.swift | same | 0 | USM 60/0.5/0, 150/0.6/0, 100/0.8/6 |
-| Other | High Pass | sharpen.rs `high_pass` | Sharpen/Sharpen.swift | same | 0 |  |
+| Sharpen | Sharpen / Sharpen More / Sharpen Edges | engine filters.rs presets | Sharpen/Sharpen.swift | same | 0 | USM 60/0.5/0, 150/0.6/0, 100/0.8/6, with the blur and the threshold Unsharp Mask had before |
+| Other | High Pass | sharpen.rs `high_pass` | Sharpen/Sharpen.swift | same (+ box passes) | 0 | small radii as in Photoshop: see below |
 | Other | Minimum / Maximum (square, round) | other.rs `min_max`, `min_max_round`, `running_extreme` | Other/Other.swift | MPSImageAreaMin/Max; pca_minmax_round (pca_minmax_h/v fallback) | 0 | exact |
 | Other | Offset | other.rs `offset` | Other/Other.swift | pca_offset | 0 | exact |
 | Other | Custom (5×5) | other2.rs `custom` | Other/Other.swift | pca_custom | 0 |  |
@@ -337,6 +337,24 @@ Clarity, Texture, point curves, Detail, vignette and grain are unchanged.
   spatial stages (Dehaze, Clarity/Texture, Detail) and its picture brightness when the settings don't
   carry it, red-eye, retouch dab kernels, magnetic lasso, polygon rasterisation, procedural primitive
   generation (Flame / Tree / Frame).
+* **Unsharp Mask and High Pass blur with a model of Photoshop's small radii** (`BlurCore.smallRadiusKernel`, AB-T-0848).
+  Photoshop's blur is wider than a Gaussian of the radius sampled at whole pixels: its variance is about radius² + 0.2
+  from 0.3 to 1 (AB-R-1239; photocraft #30321, #32356). photocraft holds a table of weights per radius; here the weights
+  come from a formula fitted to the edges and dots measured (AB-D-0130): a sampled Gaussian of variance radius² + 0.2,
+  cut off at 3.11 radii + 0.57, each weight but the middle one half a 256th short. The 0.2 comes in around radius 0.2 (at
+  0.1 nothing changes) and is gone at 2.5; from 2 to 3 the kernel goes over into the sampled Gaussian. High Pass is
+  within 2 levels of every measured value (photocraft 1), Unsharp Mask within 2 up to 200 % and 3 at 500 % (photocraft
+  2), and a larger radius never gives a weaker edge. Smart Sharpen, the one-step presets, Gaussian Blur and Image Size
+  keep the blurs they had; Gaussian Blur is open (AB-T-0746).
+* **Unsharp Mask's Threshold comes off the boost**: original ± max(0, Amount · |difference| − Threshold), as measured in
+  photocraft's open #32355, not yet in photocraft. An edge just past the threshold is sharpened a little instead of
+  fully. Sharpen Edges keeps the switch.
+* **High Pass from radius 64 on blurs with three boxes** (photocraft's `box_widths`), and in 16-bit Lab it adds 128/255 to
+  a and b, which is no colour, instead of 0.5 (photocraft #30324).
+* **Filters on a compositor's own pixels** (`Core/FilterLayers.swift`): `FilterEngine.encode` runs a filter from one float4
+  texture to another on the caller's command buffer, `applyRepeatingEdges` on the CPU; past the source the edge pixels
+  repeat (`pca_frame.repeat_edges`), as the command reads a layer at the canvas's edge. Only filters that read their
+  source through `pca_get` repeat them. `ReducedFilter` is Unsharp Mask, High Pass or Surface Blur on a reduced picture.
 * **A Bicubic Distort that reduces anything runs on the CPU** (`Resample/TransformPerPixel.swift`, photocraft #4864): each
   pixel samples the halving of the source that fits its own scale along each axis. A 4096² 8-bit Distort takes about
   200 ms (release; 110 ms with the one factor for the whole layer that it had before). An explicit `.gpu` on a dense image throws; `.auto` falls back.

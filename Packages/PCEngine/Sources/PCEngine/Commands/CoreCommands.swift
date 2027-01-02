@@ -798,13 +798,17 @@ enum CoreCommands: CommandModule {
     static let newLayerPath = #""path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask, or white with no selection)"#
 
     /// Filter adjustment layers (AB-T-0258: Compositor's Grain, Add Noise, Gaussian Blur and Motion
-    /// Blur over everything beneath, live). No Photoshop counterpart and no Image › Adjustments twin
-    /// (the Filter menu's filters are their own commands); PSD keeps none of them.
+    /// Blur over everything beneath, live; AB-T-0848: photocraft's Unsharp Mask, High Pass and Surface Blur filter layers).
+    /// No Photoshop counterpart and no Image › Adjustments twin (the Filter menu's filters are their own commands); PSD
+    /// keeps none of them.
     static let filterAdjustments: [(String, String, String)] = [
         ("grain", "Grain…", #"{"amount":0..100=25,"size":0.5..20=1.5,"roughness":0..100=50,"seed":0..4294967295?} (size in document pixels; seed: the pattern, fixed in the document; default one of the layer's own)"#),
         ("addNoise", "Add Noise…", #"{"amount":0.1..400=10,"distribution":"uniform|gaussian"="uniform","monochromatic":bool=false,"seed":0..4294967295?} (amount in percent; seed: the pattern, fixed in the document; default one of the layer's own)"#),
         ("gaussianBlur", "Gaussian Blur…", #"{"radius":0.1..250=10} (the blur's standard deviation in document pixels)"#),
         ("motionBlur", "Motion Blur…", #"{"angle":-90..90=0,"distance":1..2000=10} (angle counterclockwise from horizontal; distance: the streak's length in document pixels)"#),
+        ("unsharpMask", "Unsharp Mask…", #"{"amount":1..500=50,"radius":0.1..1000=1,"threshold":0..255=0} (as filter.sharpen.unsharpMask; radius in document pixels)"#),
+        ("highPass", "High Pass…", #"{"radius":0.1..1000=10} (as filter.other.highPass; radius in document pixels)"#),
+        ("surfaceBlur", "Surface Blur…", #"{"radius":1..100=5,"threshold":2..255=15} (as filter.blur.surfaceBlur; radius in document pixels)"#),
     ]
 
     static func adjustmentCommands() -> [CommandSpec] {
@@ -878,7 +882,7 @@ enum CoreCommands: CommandModule {
                 switch f {
                 case .grain(var g): g.seed = AdjustParams.seed(for: l.id); f = .grain(g)
                 case .addNoise(var n): n.seed = AdjustParams.seed(for: l.id); f = .addNoise(n)
-                case .gaussianBlur, .motionBlur: break
+                case .gaussianBlur, .motionBlur, .unsharpMask, .highPass, .surfaceBlur: break
                 }
                 l.content = .adjustment(.filter(f))
             }

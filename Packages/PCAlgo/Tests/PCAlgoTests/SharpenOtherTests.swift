@@ -23,7 +23,7 @@ import PCFoundation
 
     @Test func highPassParity() throws {
         var w: Float = 0
-        for r: Float in [0.5, 3, 10] { w = max(w, try Parity.checkVariants(HighPass(radius: r))) }
+        for r: Float in [0.5, 3, 10, 70] { w = max(w, try Parity.checkVariants(HighPass(radius: r))) }
         ParityLog.record("HighPass", w)
     }
 

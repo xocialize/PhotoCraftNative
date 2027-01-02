@@ -136,8 +136,8 @@ let package = Package(
         .testTarget(name: "PCPaintTests", dependencies: ["PCPaint", "PCFoundation"], path: tests("PCPaint", "PCPaintTests")),
 
         // MARK: PCRender — the compositor: CPU reference and Metal on one DrawOp plan, plus the
-        // canvas display path (photocraft-compose, -gpu).
-        .target(name: "PCRender", dependencies: ["PCFoundation", "PCDocument"], path: sources("PCRender", "PCRender"),
+        // canvas display path (photocraft-compose, -gpu). Filter layers run PCAlgo's filters.
+        .target(name: "PCRender", dependencies: ["PCFoundation", "PCDocument", "PCAlgo"], path: sources("PCRender", "PCRender"),
                 resources: [.copy("Shaders"), .copy("Tables")]),
         .executableTarget(
             name: "PCRenderBench",

@@ -70,6 +70,10 @@ Highlights and Shadows are kept but not drawn here. Past the canvas, photocraft 
 is clear, so the comparison leaves the edges out. Only RGB was compared: 8-bit, and one blur at 16-bit with a mask and
 opacity.
 
+2027-01-01, photocraft e54de8c508, with Unsharp Mask, High Pass and Surface Blur layers (AB-T-0848), 8-bit RGB: Unsharp
+Mask at 120 % and 1.2 px within 3 levels (0.06 on average; the two model small radii differently), High Pass at 2 px
+within 1, and Unsharp Mask at 12 px, High Pass at 80 px and Surface Blur the same but for single levels. The others as before.
+
 ## Through the editor (AB-T-0693)
 
 PixelAgencyEditor's hosted test `PhotocraftCarryEditorOracle` does the host half with the editor's own tools: Free

@@ -696,7 +696,7 @@ final class PlanEmitter {
             return
         }
         if case .adjustment(let adj) = l.content {
-            let coverage = adj.asFilter?.samplesNeighbours == true
+            let coverage = adj.asFilter?.changesCoverage == true
             probe(l, adj, coverage: coverage && blendMode(l) == .normal, atop: false)
             adjusted(adj)
             compositeClipped(clipped)

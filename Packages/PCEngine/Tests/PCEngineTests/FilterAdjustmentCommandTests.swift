@@ -1,5 +1,5 @@
-// Filter adjustment layers through the engine (AB-T-0258): `layer.newAdjustmentLayer.grain`,
-// `.addNoise`, `.gaussianBlur` and `.motionBlur` create them, `layer.setAdjustment` edits them,
+// Filter adjustment layers through the engine (AB-T-0258, AB-T-0848): `layer.newAdjustmentLayer.grain`,
+// `.addNoise`, `.gaussianBlur`, `.motionBlur`, `.unsharpMask`, `.highPass` and `.surfaceBlur` create them, `layer.setAdjustment` edits them,
 // `.pcraft` keeps them, and a PSD save bakes them to pixels with a warning (AB-D-0143). New; no
 // photocraft counterpart.
 
@@ -26,13 +26,20 @@ import Testing
         return (id, f)
     }
 
-    @Test func commandsCreateTheFourKinds() throws {
+    @Test func commandsCreateEveryKind() throws {
         let s = try session()
         let (_, blur) = try filter(s, try s.execute("layer.newAdjustmentLayer.gaussianBlur", ["radius": 4]))
         #expect(blur == .gaussianBlur(.init(radius: 4)))
         #expect(s.active?.doc.layers.last?.name.hasPrefix("Gaussian Blur") == true)
         let (_, motion) = try filter(s, try s.execute("layer.newAdjustmentLayer.motionBlur", ["angle": 120, "distance": 30]))
         #expect(motion == .motionBlur(.init(angle: 90, distance: 30)), "angle clamped to Photoshop's −90…90")
+        let (_, sharpen) = try filter(s, try s.execute("layer.newAdjustmentLayer.unsharpMask", ["amount": 900, "radius": 0.7, "threshold": 2]))
+        #expect(sharpen == .unsharpMask(.init(amount: 500, radius: 0.7, threshold: 2)))
+        let (_, pass) = try filter(s, try s.execute("layer.newAdjustmentLayer.highPass"))
+        #expect(pass == .highPass(.init(radius: 10)))
+        let (_, surface) = try filter(s, try s.execute("layer.newAdjustmentLayer.surfaceBlur", ["radius": 0, "threshold": 30]))
+        #expect(surface == .surfaceBlur(.init(radius: 1, threshold: 30)))
+        #expect(s.active?.doc.layers.suffix(3).map { String($0.name.prefix(8)) } == ["Unsharp ", "High Pas", "Surface "])
         let (_, noise) = try filter(s, try s.execute("layer.newAdjustmentLayer.addNoise",
                                                       ["amount": 40, "distribution": "gaussian", "monochromatic": true, "seed": 42]))
         #expect(noise == .addNoise(.init(amount: 40, gaussian: true, monochromatic: true, seed: 42)))
@@ -42,7 +49,7 @@ import Testing
         let (gid2, grain2) = try filter(s, try s.execute("layer.newAdjustmentLayer.grain"))
         if case .grain(let a) = grain, case .grain(let b) = grain2 { #expect(gid != gid2 && a.seed != b.seed) }
         for (kind, p): (String, JSONValue) in [("gaussianBlur", ["radius": "wide"]), ("addNoise", ["distribution": "pink"]), ("grain", ["seed": -1]),
-                                               ("grain", ["seed": 1.5]), ("motionBlur", ["distance": "far"])] {
+                                               ("grain", ["seed": 1.5]), ("motionBlur", ["distance": "far"]), ("unsharpMask", ["amount": "lots"]), ("surfaceBlur", ["threshold": true])] {
             #expect(throws: EngineError.self, "\(kind) \(p)") { try s.execute("layer.newAdjustmentLayer.\(kind)", p) }
         }
     }
@@ -57,11 +64,12 @@ import Testing
         // `toParams` is `fromParams`'s inverse for every kind.
         for f in [FilterAdjustment.grain(.init(amount: 10, size: 3, roughness: 90, seed: 123_456)),
                   .addNoise(.init(amount: 300, gaussian: true, monochromatic: false, seed: 4_000_000_000)),
-                  .gaussianBlur(.init(radius: 0.5)), .motionBlur(.init(angle: -30, distance: 1500))] {
+                  .gaussianBlur(.init(radius: 0.5)), .motionBlur(.init(angle: -30, distance: 1500)),
+                  .unsharpMask(.init(amount: 75, radius: 250, threshold: 12)), .highPass(.init(radius: 0.4)), .surfaceBlur(.init(radius: 30, threshold: 80))] {
             let a = Adjustment.filter(f)
             #expect(try AdjustParams.fromParams(AdjustParams.kind(of: a), AdjustParams.toParams(a), base: nil, mode: .rgb) == a)
         }
-        #expect(AdjustParams.filterKinds == ["grain", "addNoise", "gaussianBlur", "motionBlur"])
+        #expect(AdjustParams.filterKinds == ["grain", "addNoise", "gaussianBlur", "motionBlur", "unsharpMask", "highPass", "surfaceBlur"])
     }
 
     /// The blur softens the black/white edge in the composite.
@@ -77,6 +85,11 @@ import Testing
         // bottom, past which the backdrop is clear).
         let streak = try adjustTestPixel(s, 31, 20)
         #expect(streak.prefix(3) == [0, 0, 0] && streak[3] > 0.8 && streak[3] < 1, "\(streak)")
+        _ = s.undo()
+        // High Pass leaves grey away from the edge and darkens its black side.
+        try s.execute("layer.newAdjustmentLayer.highPass", ["radius": 2])
+        #expect(try abs(adjustTestPixel(s, 5, 20)[0] - 0.5) < 0.01)
+        #expect(try adjustTestPixel(s, 31, 20)[0] < 0.35)
     }
 
     @Test func pcraftKeepsThemAndPSDBakesThem() throws {
@@ -85,22 +98,24 @@ import Testing
         let s = try session()
         try s.execute("layer.newAdjustmentLayer.gaussianBlur", ["radius": 2])
         try s.execute("layer.newAdjustmentLayer.grain", ["seed": 99])
+        try s.execute("layer.newAdjustmentLayer.unsharpMask", ["amount": 120, "radius": 1.5])
+        try s.execute("layer.newAdjustmentLayer.surfaceBlur", ["radius": 3, "threshold": 40])
         let saved = try #require(s.active?.doc)
         let path = dir.appendingPathComponent("filters.pcraft").path
         try s.execute("file.saveAs", ["path": .string(path)])
         let (i, warnings, _) = try s.openFile(path)
         #expect(warnings.isEmpty, "\(warnings)")
-        #expect(s.documents[i].doc.layers.map(\.content).suffix(2) == saved.layers.map(\.content).suffix(2))
+        #expect(s.documents[i].doc.layers.map(\.content).suffix(4) == saved.layers.map(\.content).suffix(4))
         let psd = dir.appendingPathComponent("filters.psd").path
         let r = try s.execute("file.saveACopy", ["path": .string(psd)])
         let w = r["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        #expect(w.filter { $0.contains("baked to pixels") }.count == 2, "\(w)")
+        #expect(w.filter { $0.contains("baked to pixels") }.count == 4, "\(w)")
         // The engine's renderer bakes them: the layers come back holding pixels that draw the live
         // composite, away from the canvas edge (where the live blur thins it and a pixel layer can't).
         let (j, _, _) = try s.openFile(psd)
         let back = s.documents[j].doc
-        #expect(back.layers.suffix(2).allSatisfy { if case .raster(let p) = $0.content { !p.contentBounds.isEmpty } else { false } })
-        let inner = saved.bounds.inset(by: 8)
+        #expect(back.layers.suffix(4).allSatisfy { if case .raster(let p) = $0.content { !p.contentBounds.isEmpty } else { false } })
+        let inner = saved.bounds.inset(by: 16)
         let live = try s.services.renderer.renderCPU(saved, region: inner), layers = try s.services.renderer.renderCPU(back, region: inner)
         let m = zip(live.px, layers.px).map { p, q in (0..<4).map { abs(p[$0] - q[$0]) }.max() ?? 0 }.max() ?? 0
         #expect(m * 255 <= 2, "\(m * 255) levels")

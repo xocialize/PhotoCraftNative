@@ -4,10 +4,10 @@
 // (computed by pca_conv_h/pca_conv_v into `blur`, which covers the output).
 
 struct pca_sharpen_params {
-    uint op;   // 0 unsharp, 1 smart, 2 high pass
+    uint op;   // 0 unsharp, 1 smart, 2 high pass, 3 the one-step presets' unsharp
     float k;
     float t;
-    float nr;
+    float nr;  // smart: the noise reduction; high pass: added to a and b
 };
 
 kernel void pca_sharpen_combine(constant pca_frame& f [[buffer(0)]], constant pca_sharpen_params& p [[buffer(1)]],
@@ -26,12 +26,20 @@ kernel void pca_sharpen_combine(constant pca_frame& f [[buffer(0)]], constant pc
         float d = ov - b[c];
         float v;
         if (p.op == 0u) {
+            if (p.t <= 0.0f) {
+                v = ov + p.k * d;
+            } else {
+                float boost = max(p.k * fabs(d) - p.t, 0.0f);
+                v = d < 0.0f ? ov - boost : ov + boost;
+            }
+        } else if (p.op == 3u) {
             v = fabs(d) + 1e-6f >= p.t ? ov + p.k * d : ov;
         } else if (p.op == 1u) {
             float keep = 1.0f - p.nr * exp(-(fabs(d) * 40.0f));
             v = ov + p.k * d * keep;
         } else {
             v = 0.5f + d;
+            if (c == 1 || c == 2) v += p.nr;
         }
         r[c] = v;
     }

@@ -18,7 +18,7 @@ nine PCIntelligence commands, `layer.layerMask.copy` (AB-T-0324, the Layers pane
 `layer.newAdjustmentLayer.grain`, `.addNoise`, `.gaussianBlur`, `.motionBlur`, created with
 Compositor's settings and edited by `layer.setAdjustment`; Grain's and Add Noise's `seed` defaults
 to one derived from the new layer's id, and a reset keeps it; a PSD/PSB save bakes them into pixel
-layers through `EngineRenderer.bakeFilterLayer`, AB-D-0143). Files go through PCIO (PSD, PSB, .pcraft, OpenRaster, layered
+layers through `EngineRenderer.bakeFilterLayer`, AB-D-0143; AB-T-0848 adds `.unsharpMask`, `.highPass` and `.surfaceBlur`, with the Filter menu's settings). Files go through PCIO (PSD, PSB, .pcraft, OpenRaster, layered
 TIFF, Krita/Paint.NET/Affinity import, SVG, EXR parts) with the engine's compositor and PCPlatform's
 text, vector and image codecs injected; smart objects re-render from their sources. `pccli`, the
 control channel and MCP read and write every format.

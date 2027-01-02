@@ -1,5 +1,5 @@
-// Filter adjustment layers (AB-T-0258): Grain, Add Noise, Gaussian Blur and Motion Blur over the
-// composite beneath. New; no photocraft counterpart. The GPU against the CPU reference (exact but
+// Filter adjustment layers: Grain, Add Noise, Gaussian Blur and Motion Blur (AB-T-0258), Unsharp Mask, High Pass and
+// Surface Blur (AB-T-0848) over the composite beneath. New; no photocraft counterpart. The GPU against the CPU reference (exact but
 // for Gaussian Add Noise's log and cos), any region or band against the same pixels of the whole
 // canvas, the blurs' reach past the region, their coverage at the canvas edge and into clear pixels,
 // their plans, and their lengths at a plan scale (levels of detail). Against Compositor's own
@@ -24,6 +24,9 @@ enum FilterFixtures {
         ("motion-90", .motionBlur(.init(angle: 90, distance: 9))),
         ("motion-37", .motionBlur(.init(angle: 37, distance: 22))),
         ("motion--60", .motionBlur(.init(angle: -60, distance: 5))),
+        ("unsharp", .unsharpMask(.init(amount: 80, radius: 1.5, threshold: 4))),
+        ("high-pass", .highPass(.init(radius: 2.5))),
+        ("surface", .surfaceBlur(.init(radius: 2, threshold: 60))),
     ]
 
     /// A noisy opaque background, a translucent blob over part of it, a clear corner (top left).

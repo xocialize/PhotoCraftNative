@@ -457,7 +457,7 @@ carries a 2-byte `Patt`; PCIO's export now drops it as unreadable.
 ### Filter adjustment layers in PSD/PSB: baked (AB-D-0143, AB-T-0281)
 
 Photoshop has no live backdrop-filter layer, so `Exporter.bakeFilterLayers` writes each filter
-adjustment layer (Grain, Add Noise, Gaussian Blur, Motion Blur) as a pixel layer holding **the
+adjustment layer (Grain, Add Noise, the blurs, Unsharp Mask, High Pass) as a pixel layer holding **the
 filter applied to its backdrop**, with its name, masks, opacity, blend mode and clipping (effects,
 which an adjustment layer doesn't draw, are dropped). The warning: "… adjustment layer baked to
 pixels for PSD; it won't update if the layers below change; save as .pcraft to keep it live". The
@@ -613,7 +613,8 @@ photocraft-format's, so bundles go both ways:
   `Adjustment.carried`, which draws nothing and can't be edited; a member it doesn't know is kept beside what it sits in.
   Both go back into the file on a save. A member that describes something (a cached shape, a rendered variation) goes back
   only while what it describes is unchanged.
-- **photocraft's forms (`PhotocraftForm.swift`).** Gaussian Blur, Motion Blur and Add Noise are written as its filter
+- **photocraft's forms (`PhotocraftForm.swift`).** Gaussian Blur, Motion Blur, Add Noise and, since AB-T-0848, Unsharp
+  Mask, High Pass and Surface Blur (carried before, drawing nothing) are written as its filter
   layers (`"kind":"filter"`, the command and its params), Grain and Brightness/Contrast's Light mode as its adjustments,
   and its own are read into the same native layers. `x-xocialize.requires` is no longer written.
 - **Where the two differ.** Add Noise's Amount is converted (Uniform ÷ 2, Gaussian ÷ 3). Grain gets the nearest settings

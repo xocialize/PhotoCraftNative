@@ -14,7 +14,7 @@ import Testing
 
     /// Layer contents of the kinds that used to stop a whole file from opening, by name.
     nonisolated(unsafe) static let newer: [(name: String, content: J, label: String)] = [
-        ("Surface", ["kind": "filter", "filter": ["command": "filter.blur.surfaceBlur", "params": ["radius": 5, "threshold": 15.5]] as J], "Surface Blur"),
+        ("Speckle", ["kind": "filter", "filter": ["command": "filter.noise.median", "params": ["radius": 5.5]] as J], "Median"),
         ("Edges", ["kind": "filter", "filter": ["command": "filter.stylize.findEdges", "params": NSNull()] as J], "Find Edges"),
         ("Clarity", ["kind": "adjustment", "adjustment": ["ClarityDehaze": ["clarity": 30.5, "dehaze": -10]] as J], "Clarity and Dehaze"),
         ("RAW", ["kind": "adjustment", "adjustment": ["RawDevelop": ["settings": ["exposure": 0.25, "curve": [[0, 0], [1, 1]]] as J] as J] as J], "RAW Develop"),

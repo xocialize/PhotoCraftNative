@@ -195,9 +195,11 @@ enum NativeConvert {
     /// composites in display RGB). Levels / Curves map ink brightness per channel (the black
     /// plane takes the K curve), Invert and Posterize act per channel, Brightness / Contrast per
     /// channel on ink brightness; Hue/Saturation and Color Balance act on the C, M, Y plane only.
+    /// Unsharp Mask, High Pass and Surface Blur filter each ink, as the Filter menu's do; photocraft
+    /// composites a CMYK document with any filter layer in RGB.
     static func planeAdjustment(_ adj: Adjustment, _ space: NativeSpace) -> Adjustment? {
         switch adj {
-        case .invert, .posterize, .brightnessContrast: return adj
+        case .invert, .posterize, .brightnessContrast, .filter(.unsharpMask), .filter(.highPass), .filter(.surfaceBlur): return adj
         // photocraft #5000: Hue/Saturation (not Colorize) and Color Balance run the RGB rule once on
         // (1 − C, 1 − M, 1 − Y), which is what the ink plane holds, and keep the black ink.
         case .hueSaturation(let hs) where !hs.colorize:

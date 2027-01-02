@@ -711,6 +711,40 @@ their blend mode, with the depth quantisation after them. New; no photocraft cou
   `.filter(f)` to `f.atLevel(level)`, and `.backdropFilter(b)` to its spec `atLevel` with its
   program's ops mapped too.
 
+### Unsharp Mask, High Pass and Surface Blur (AB-T-0848)
+
+photocraft's filter layers (#11408) of the three, drawn by PCAlgo's own filters, which PCRender
+therefore depends on. `FilterMath.menuFilter` gives the filter of a `FilterSpec`; the backdrop is
+made as a blur's is, then `FilterEngine.encode` (Metal, on this compositor's queue) or
+`applyRepeatingEdges` (CPU) runs on it.
+
+* **A layer draws what the Filter menu's filter leaves** on the same picture (`MenuFilterLayerTests`,
+  RGB in three depths, CMYK, Lab: within one 8-bit level, 2·10⁻⁴ in the deeper RGB). So, unlike the
+  blurs above, the canvas's edge pixels repeat outward and nothing thins there, the backdrop keeps
+  its coverage in Normal too (`FilterAdjustment.changesCoverage`), and a PSD bake is exact.
+* **Clipping.** In 8 and 16 bits the result ends at black and white before opacity and blend mode
+  mix it in, as stored pixels do (photocraft does too). 32 bits keep what goes past them.
+* **CMYK and Lab.** They act per channel, so a CMYK document with them still composites in inks
+  (`NativeConvert.planeAdjustment`); photocraft composites it in RGB. A document with one of the four
+  filters above does too, here.
+* **Levels of detail.** `ReducedFilter` blurs by the spread of the full-size blur in level pixels,
+  including what small radii add. Of a smooth picture a level is within 1 level of the exact reduction
+  (edge pixels repeat differently: 6 there, in the reach of the canvas's edge). Detail finer than a
+  level pixel is gone before the filter sees it, so a threshold or clipping acts on less of it: on the
+  noise of `filterLayersAtALevel` the mean is at most 4.3 levels for Unsharp Mask, 2.2 for High Pass and
+  6.7 for Surface Blur.
+* **Large Surface Blurs** are drawn in bands, each a command buffer of at most 2³¹ reads
+  (`FilterMath.menuPieces`): one command that takes seconds holds up the screen, or the system stops it.
+* **Cost** of one render of a 24-megapixel 8-bit picture under the layer (release, M5 Max, GPU quiet), 2560 × 1600 pixels
+  of it at 100 % and the whole at 50 %, in ms. Small radii cost about what Add Noise does (23 and 33); Surface Blur's
+  time grows with the square of its radius:
+
+  | | Radius | View at 100 % | Whole at 50 % |
+  |---|---|---|---|
+  | Unsharp Mask | 1 / 10 / 100 / 250 / 1000 | 24 / 34 / 83 / 226 / 1053 | 37 / 50 / 66 / 104 / 446 |
+  | High Pass | 1 / 10 / 250 | 27 / 31 / 42 | 37 / 49 / 54 |
+  | Surface Blur | 5 / 15 / 30 / 60 / 100 | 31 / 92 / 298 / 1181 / 3846 | 38 / 58 / 135 / 434 / 1222 |
+
 ## Levels of detail: compositing large documents from reduced sources (AB-T-0256)
 
 A canvas showing a document smaller than its pixels needs the composite at the screen's density,

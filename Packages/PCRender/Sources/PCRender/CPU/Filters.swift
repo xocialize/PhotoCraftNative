@@ -14,6 +14,7 @@
 // its spread by `scale` (a level pixel averages 1/scale² independent document pixels).
 
 import Foundation
+import PCAlgo
 import PCDocument
 import PCFoundation
 import simd
@@ -218,6 +219,50 @@ enum FilterMath {
         case .motionBlur(let m):
             // Bilinear taps reach one pixel past the line's end.
             return Int32(gaussianRadius(sigma: motionSigma(m, scale: spec.scale))) + 1
+        case .unsharpMask, .highPass, .surfaceBlur:
+            guard let f = menuFilter(spec), case .radius(let r) = f.halo(bounds: .empty) else { return 0 }
+            return r
+        }
+    }
+
+    /// The Filter menu's filter a layer runs on its backdrop (AB-T-0848), at the plan's scale; nil for the kinds with
+    /// kernels of their own here.
+    static func menuFilter(_ spec: FilterSpec) -> (any Filter)? {
+        let base: ReducedFilter.Base
+        switch spec.filter {
+        case .grain, .addNoise, .gaussianBlur, .motionBlur: return nil
+        case .unsharpMask(let u): base = .unsharpMask(UnsharpMask(amount: u.amount, radius: u.radius, threshold: u.threshold))
+        case .highPass(let h): base = .highPass(HighPass(radius: h.radius))
+        case .surfaceBlur(let s): base = .surfaceBlur(SurfaceBlur(radius: s.radius, threshold: s.threshold))
+        }
+        if spec.scale < 1 { return ReducedFilter(base, scale: spec.scale) }
+        switch base {
+        case .unsharpMask(let f): return f
+        case .highPass(let f): return f
+        case .surfaceBlur(let f): return f
+        }
+    }
+
+    /// What a menu filter needs to know of the pixels: straight RGBA over `canvas`. The compositor's Lab and CMYK buffers
+    /// hold their own channels, each filtered as one.
+    static func menuContext(_ canvas: PixelRect, _ depth: SampleType, _ native: NativeSpace) -> FilterContext {
+        FilterContext(bounds: canvas, mode: native == .lab ? .lab : .rgb, alpha: true, sample: depth)
+    }
+
+    /// The part of a backdrop over `area` that a menu filter reads: up to the canvas's edge, whose pixels it repeats.
+    static func menuSource(_ area: PixelRect, canvas: PixelRect) -> PixelRect {
+        let r = area.intersect(canvas)
+        return r.isEmpty ? area : r
+    }
+
+    /// `region` in bands a GPU draws one at a time: Surface Blur reads its whole window for each pixel, and one command
+    /// that takes seconds holds up the screen and every other app, or is stopped by the system.
+    static func menuPieces(_ f: some Filter, _ region: PixelRect) -> [PixelRect] {
+        if region.isEmpty { return [] }
+        guard f is SurfaceBlur || (f as? ReducedFilter)?.isWindowed == true, case .radius(let r) = f.halo(bounds: region) else { return [region] }
+        let side = 2 * Int(r) + 1, rows = Int32(clamping: max((1 << 31) / (side * side * region.width), 8))
+        return stride(from: region.y0, to: region.y1, by: Int(rows)).map {
+            PixelRect(x0: region.x0, y0: $0, x1: region.x1, y1: min($0 + rows, region.y1))
         }
     }
 
@@ -233,10 +278,11 @@ enum FilterMath {
 enum FilterCPU {
     /// `spec` on `buf` in place: Grain and Add Noise per pixel (transparent pixels untouched); a blur
     /// of the buffer alone, clear past it and past `canvas`.
-    static func apply(_ spec: FilterSpec, to buf: inout RGBABuffer, canvas: PixelRect, hdr: Bool, native: NativeSpace) {
+    static func apply(_ spec: FilterSpec, to buf: inout RGBABuffer, canvas: PixelRect, depth: SampleType, native: NativeSpace) {
+        let hdr = depth == .f32
         switch spec.filter {
-        case .gaussianBlur, .motionBlur:
-            buf = blur(spec, backdrop: buf, canvas: canvas, over: buf.rect)
+        case .gaussianBlur, .motionBlur, .unsharpMask, .highPass, .surfaceBlur:
+            buf = blur(spec, backdrop: buf, canvas: canvas, over: buf.rect, depth: depth, native: native)
         case .grain(let g):
             let p = FilterMath.Grain(g, scale: spec.scale)
             pointwise(&buf, native) { FilterMath.grain($0, $1, $2, p, hdr: hdr) }
@@ -272,9 +318,21 @@ enum FilterCPU {
     }
 
     /// A blur of `backdrop` (straight RGBA; clear outside its rect and outside `canvas`) over `out`,
-    /// on premultiplied colour, as straight RGBA.
-    static func blur(_ spec: FilterSpec, backdrop: RGBABuffer, canvas: PixelRect, over out: PixelRect) -> RGBABuffer {
+    /// on premultiplied colour, as straight RGBA. A Filter menu filter runs as the menu's does: the canvas edge repeats,
+    /// and outside 32-bit documents the result ends at black and white, as stored pixels do.
+    static func blur(_ spec: FilterSpec, backdrop: RGBABuffer, canvas: PixelRect, over out: PixelRect, depth: SampleType = .u8,
+                     native: NativeSpace = .none) -> RGBABuffer {
         if out.isEmpty { return RGBABuffer(transparent: out) }
+        if let f = FilterMath.menuFilter(spec) {
+            func run(_ f: some Filter) -> RGBABuffer {
+                let back = backdrop.cropped(to: FilterMath.menuSource(backdrop.rect, canvas: canvas))
+                let src = FloatImage(rect: back.rect, channels: 4, data: back.px.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+                let r = FilterEngine.applyRepeatingEdges(f, to: src, output: out, context: FilterMath.menuContext(canvas, depth, native))
+                let px = r.data.withUnsafeBytes { Array($0.bindMemory(to: SIMD4<Float>.self)) }
+                return RGBABuffer(rect: out, px: depth == .f32 ? px : px.map { simd_clamp($0, .zero, .one) })
+            }
+            return run(f)
+        }
         let pm = premultiplied(backdrop, canvas: canvas)
         let a = backdrop.rect
         var result: [SIMD4<Float>]

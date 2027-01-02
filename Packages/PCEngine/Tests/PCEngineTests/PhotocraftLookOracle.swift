@@ -22,6 +22,11 @@ import Testing
         ("noise-mono", .filter(.addNoise(.init(amount: 60, monochromatic: true, seed: 5)))),
         ("grain", .filter(.grain(.init(amount: 50, size: 1.15, roughness: 30, seed: 5)))),
         ("grain-rough", .filter(.grain(.init(amount: 30, size: 1.05, roughness: 90, seed: 5)))),
+        ("unsharp", .filter(.unsharpMask(.init(amount: 120, radius: 1.2)))),
+        ("unsharp-wide", .filter(.unsharpMask(.init(amount: 80, radius: 12)))),
+        ("high-pass", .filter(.highPass(.init(radius: 2)))),
+        ("high-pass-wide", .filter(.highPass(.init(radius: 80)))),
+        ("surface", .filter(.surfaceBlur(.init(radius: 6, threshold: 90)))),
         // Without Highlights and Shadows, which aren't drawn here.
         ("masked", .filter(.gaussianBlur(.init(radius: 6)))),
         ("light", .brightnessContrast(.init(contrast: 20, mode: .light, exposure: 0.5, whites: -10, blacks: 5))),

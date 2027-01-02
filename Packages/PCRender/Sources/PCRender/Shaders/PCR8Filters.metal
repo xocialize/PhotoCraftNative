@@ -165,3 +165,11 @@ kernel void pcr_blur_motion(PCR_ARGS, device const PCRMotionTap* taps [[buffer(1
     float al = min(acc.a, 1.0f);
     out.write(al > 0.0f ? float4(precise::divide(acc.r, acc.a), precise::divide(acc.g, acc.a), precise::divide(acc.b, acc.a), al) : float4(0.0f), gid);
 }
+
+/// A piece of a Filter menu filter's result (PCAlgo), put at `offset` of the whole; `aux.x`: between 0 and 1, as a document
+/// of stored levels keeps it.
+kernel void pcr_filter_store(PCR_ARGS, PCR_IN a [[texture(0)]], PCR_OUT out [[texture(7)]]) {
+    if (int(gid.x) >= op.size.x || int(gid.y) >= op.size.y) return;
+    float4 v = a.read(gid);
+    out.write(op.aux.x != 0 ? clamp(v, 0.0f, 1.0f) : v, uint2(int2(gid) + op.offset));
+}

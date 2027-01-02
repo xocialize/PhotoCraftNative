@@ -292,6 +292,13 @@ fn filter_params(f: &photocraft_doc::FilterLayer) -> FilterParams {
     match f.command.as_str() {
         "filter.blur.gaussianBlur" => FilterParams::GaussianBlur { radius: n("radius", 1.0).clamp(0.1, 1000.0) },
         "filter.blur.motionBlur" => FilterParams::MotionBlur { angle: n("angle", 0.0).clamp(-360.0, 360.0), distance: n("distance", 10.0).clamp(1.0, 2000.0) },
+        "filter.sharpen.unsharpMask" => FilterParams::UnsharpMask {
+            amount: n("amount", 50.0).clamp(1.0, 500.0),
+            radius: n("radius", 1.0).clamp(0.1, 1000.0),
+            threshold: n("threshold", 0.0).clamp(0.0, 255.0),
+        },
+        "filter.other.highPass" => FilterParams::HighPass { radius: n("radius", 10.0).clamp(0.1, 1000.0) },
+        "filter.blur.surfaceBlur" => FilterParams::SurfaceBlur { radius: n("radius", 5.0).clamp(1.0, 100.0), threshold: n("threshold", 15.0).clamp(2.0, 255.0) },
         "filter.noise.addNoise" => FilterParams::AddNoise {
             amount: n("amount", 12.5).clamp(0.1, 400.0),
             distribution: if f.params["distribution"] == "gaussian" { Distribution::Gaussian } else { Distribution::Uniform },

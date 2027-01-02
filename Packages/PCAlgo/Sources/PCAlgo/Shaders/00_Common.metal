@@ -21,7 +21,7 @@ struct pca_frame {
     uint plane;
     uint color_channels; // colour channels of the whole image
     uint first_channel;  // image channel of this plane's .x
-    uint pad0;
+    uint repeat_edges;   // 1: the source's edge pixels repeat outward instead of reading 0 past it
     uint pad1;
 };
 
@@ -32,9 +32,11 @@ typedef texture2d<float, access::write> pca_out;
 #define PCA_EDGE_REPEAT 1u
 #define PCA_EDGE_WRAP 2u
 
-/// The source pixel at document `p`; 0 outside the source (photocraft `Image::get`).
+/// The source pixel at document `p`; 0 outside the source (photocraft `Image::get`), or its nearest pixel where the frame
+/// repeats edges (a filter layer's backdrop, which ends at the canvas).
 inline float4 pca_get(pca_in t, constant pca_frame& f, int2 p) {
     int2 q = p - f.src_origin;
+    if (f.repeat_edges != 0u && f.src_size.x > 0 && f.src_size.y > 0) return t.read(uint2(clamp(q, int2(0), f.src_size - 1)));
     if (q.x < 0 || q.y < 0 || q.x >= f.src_size.x || q.y >= f.src_size.y) return float4(0.0f);
     return t.read(uint2(q));
 }

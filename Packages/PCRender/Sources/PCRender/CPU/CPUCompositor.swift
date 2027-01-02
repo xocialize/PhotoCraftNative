@@ -182,10 +182,10 @@ public final class CPUCompositor: @unchecked Sendable {
         let back = try render(RenderPlan(context: ctx, ops: b.program), region: area, source: source)
         var filtered: RGBABuffer
         if b.spec.filter.samplesNeighbours {
-            filtered = FilterCPU.blur(b.spec, backdrop: back, canvas: ctx.canvas, over: region)
+            filtered = FilterCPU.blur(b.spec, backdrop: back, canvas: ctx.canvas, over: region, depth: ctx.depth, native: ctx.native)
         } else {
             filtered = back.cropped(to: region)
-            FilterCPU.apply(b.spec, to: &filtered, canvas: ctx.canvas, hdr: ctx.depth == .f32, native: ctx.native)
+            FilterCPU.apply(b.spec, to: &filtered, canvas: ctx.canvas, depth: ctx.depth, native: ctx.native)
         }
         return (b.pushesBackdrop ? back : nil, filtered)
     }
@@ -373,7 +373,7 @@ public final class CPUCompositor: @unchecked Sendable {
                 prepared.adjustments[index]?.apply(to: &stack[stack.count - 1])
             case .filter(let spec):
                 let ctx = plan.context
-                FilterCPU.apply(spec, to: &stack[stack.count - 1], canvas: ctx.canvas, hdr: ctx.depth == .f32, native: ctx.native)
+                FilterCPU.apply(spec, to: &stack[stack.count - 1], canvas: ctx.canvas, depth: ctx.depth, native: ctx.native)
             case .backdropFilter:
                 guard let b = prepared.backdrops[index] else { throw PlanError.stackUnderflow(op: index) }
                 if let back = b.backdrop { stack.append(back.cropped(to: rect)) }

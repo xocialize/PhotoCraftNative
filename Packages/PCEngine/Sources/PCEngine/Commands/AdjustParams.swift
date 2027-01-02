@@ -322,6 +322,24 @@ public enum AdjustParams {
             m.angle = try r.num("angle", m.angle, -90, 90)
             m.distance = try r.num("distance", m.distance, 1, 2000)
             return .filter(.motionBlur(m))
+        case "unsharpMask":
+            var u = FilterAdjustment.UnsharpMask()
+            if case .filter(.unsharpMask(let x))? = base { u = x }
+            u.amount = try r.num("amount", u.amount, 1, 500)
+            u.radius = try r.num("radius", u.radius, 0.1, 1000)
+            u.threshold = try r.num("threshold", u.threshold, 0, 255)
+            return .filter(.unsharpMask(u))
+        case "highPass":
+            var h = FilterAdjustment.HighPass()
+            if case .filter(.highPass(let x))? = base { h = x }
+            h.radius = try r.num("radius", h.radius, 0.1, 1000)
+            return .filter(.highPass(h))
+        case "surfaceBlur":
+            var s = FilterAdjustment.SurfaceBlur()
+            if case .filter(.surfaceBlur(let x))? = base { s = x }
+            s.radius = try r.num("radius", s.radius, 1, 100)
+            s.threshold = try r.num("threshold", s.threshold, 2, 255)
+            return .filter(.surfaceBlur(s))
         default:
             throw EngineError.bad("adjustment", "unknown adjustment kind `\(kind)`")
         }
@@ -416,6 +434,12 @@ public enum AdjustParams {
             return ["radius": num(b.radius)]
         case .filter(.motionBlur(let m)):
             return ["angle": num(m.angle), "distance": num(m.distance)]
+        case .filter(.unsharpMask(let u)):
+            return ["amount": num(u.amount), "radius": num(u.radius), "threshold": num(u.threshold)]
+        case .filter(.highPass(let h)):
+            return ["radius": num(h.radius)]
+        case .filter(.surfaceBlur(let s)):
+            return ["radius": num(s.radius), "threshold": num(s.threshold)]
         }
     }
 

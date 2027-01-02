@@ -276,21 +276,21 @@ public enum LayerGeometry {
         if case .group(let g) = l.content, g.artboard == nil, !shapeless(l) {
             return g.children.filter(\.visible).reduce(PixelRect.empty) { acc, c in
                 acc.union(outputBounds(c, effectSourceBounds(c, canvas: canvas, light: light, pixels: pixels), light: light))
-            }.inflated(filterReach(g.children))
+            }.inflated(filterReach(g.children, coverage: true))
         }
         return layerBounds(l, canvas: canvas, pixels: pixels)
     }
 
-    /// How far blur adjustment layers among `layers` spread what is beneath them (their reaches
-    /// added up; `nested`: inside groups too), in document pixels: how much a change beneath them
-    /// can grow on the canvas.
-    public static func filterReach(_ layers: [Layer], nested: Bool = false) -> Int32 {
+    /// How far filter layers among `layers` spread what is beneath them (their reaches added up;
+    /// `nested`: inside groups too), in document pixels: how much a change beneath them can grow on
+    /// the canvas. `coverage`: how much the layers' shape can, which only the blurs move.
+    public static func filterReach(_ layers: [Layer], nested: Bool = false, coverage: Bool = false) -> Int32 {
         var total: Int64 = 0
         for l in layers where l.visible {
-            if case .adjustment(let a) = l.content, let f = a.asFilter, f.samplesNeighbours {
+            if case .adjustment(let a) = l.content, let f = a.asFilter, coverage ? f.changesCoverage : f.samplesNeighbours {
                 total += Int64(FilterMath.reach(FilterSpec(f)))
             } else if nested, let c = l.children {
-                total += Int64(filterReach(c, nested: true))
+                total += Int64(filterReach(c, nested: true, coverage: coverage))
             }
         }
         return Int32(clamping: total)

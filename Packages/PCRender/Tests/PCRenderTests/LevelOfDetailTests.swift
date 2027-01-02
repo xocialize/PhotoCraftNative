@@ -317,7 +317,9 @@ struct LevelDiff: CustomStringConvertible {
             if f.samplesNeighbours {
                 // A blur's lengths shrink with the level: Gaussian blurs measured at most 1.65 levels mean; motion blurs,
                 // resampled along their direction on the coarser grid, at most 5.44 (−60°, 5 px over 7–13 px stripes, level 2).
-                #expect(exact.mean <= 6, "\(name) L\(level): \(exact)")
+                // Surface Blur weighs each neighbour by how far off it is, which a mean of this fixture's noise no longer shows:
+                // 6.65 here at half size.
+                #expect(exact.mean <= (name == "surface" ? 7 : 6), "\(name) L\(level): \(exact)")
             } else {
                 // Grain and Add Noise draw fresh samples at the level with the spread an average of them has: no pixel
                 // matches, and the mean is kept (the signed difference, per channel) but where the noise clips: the exact

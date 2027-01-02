@@ -62,9 +62,9 @@ enum FilterCommands: CommandModule {
         switch id {
         case "filter.blur.blur": ("Blur", AnyFilter(GaussianBlur(radius: 0.6)))
         case "filter.blur.blurMore": ("Blur More", AnyFilter(GaussianBlur(radius: 1.4)))
-        case "filter.sharpen.sharpen": ("Sharpen", AnyFilter(UnsharpMask(amount: 60, radius: 0.5, threshold: 0)))
-        case "filter.sharpen.sharpenMore": ("Sharpen More", AnyFilter(UnsharpMask(amount: 150, radius: 0.6, threshold: 0)))
-        case "filter.sharpen.sharpenEdges": ("Sharpen Edges", AnyFilter(UnsharpMask(amount: 100, radius: 0.8, threshold: 6)))
+        case "filter.sharpen.sharpen": ("Sharpen", AnyFilter(SharpenPreset(.sharpen)))
+        case "filter.sharpen.sharpenMore": ("Sharpen More", AnyFilter(SharpenPreset(.sharpenMore)))
+        case "filter.sharpen.sharpenEdges": ("Sharpen Edges", AnyFilter(SharpenPreset(.sharpenEdges)))
         case "filter.noise.despeckle": ("Despeckle", AnyFilter(SurfaceBlur(radius: 2, threshold: 12)))
         default: nil
         }

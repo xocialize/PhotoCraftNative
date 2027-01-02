@@ -9,6 +9,7 @@
 
 import Foundation
 import Metal
+import PCAlgo
 import PCDocument
 import PCFoundation
 
@@ -37,7 +38,7 @@ enum FilterGPU {
             op.p0 = SIMD4(p.spread, p.gaussian ? 1 : 0, p.monochromatic ? 1 : 0, hdr)
             op.aux = SIMD2(Int32(bitPattern: p.seed), 0)
             return "pcr_filter_noise"
-        case .gaussianBlur, .motionBlur:
+        case .gaussianBlur, .motionBlur, .unsharpMask, .highPass, .surfaceBlur:
             // `unsupportedReason` keeps a blur of a buffer on its own off the GPU.
             preconditionFailure("FilterGPU.encode: \(f.filter.label) is not a pointwise filter")
         }
@@ -64,6 +65,10 @@ extension MetalCompositor {
         do { try program.validate() } catch { throw MetalCompositorError.gpu(error.description) }
         _ = try renderLocked(program, region: area, source: source, out: back, format: format) { _ in }
 
+        if let f = FilterMath.menuFilter(b.spec) {
+            let filtered = try menuFilter(f, of: back, area: area, over: region, ctx: ctx, texture: texture)
+            return GPUBackdrop(area: area, backdrop: b.pushesBackdrop ? back : nil, region: region, filtered: filtered)
+        }
         guard let cb = context.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
             throw MetalCompositorError.gpu("backdrop filter encoder")
         }
@@ -110,12 +115,57 @@ extension MetalCompositor {
             om.aux = SIMD2(0, Int32(taps.count))
             om.p0 = SIMD4(Float(area.width), Float(area.height), 0, 0)
             try dispatch("pcr_blur_motion", om, (region.width, region.height), pm, filtered, weights: tb)
-        case .grain, .addNoise:
+        case .grain, .addNoise, .unsharpMask, .highPass, .surfaceBlur:
             // `unsupportedReason` keeps a pointwise backdrop filter (never planned) on the CPU.
             throw MetalCompositorError.unsupported("\(b.spec.filter.label) of a backdrop")
         }
         enc.endEncoding()
         cb.commit()
         return GPUBackdrop(area: area, backdrop: b.pushesBackdrop ? back : nil, region: region, filtered: filtered)
+    }
+
+    /// A Filter menu filter of the backdrop `back` (over `area`) over `region`, committed behind the backdrop's render.
+    private func menuFilter(_ f: some Filter, of back: any MTLTexture, area: PixelRect, over region: PixelRect, ctx: RenderContext,
+                            texture: (Int, Int) throws -> any MTLTexture) throws -> any MTLTexture {
+        func commands() throws -> any MTLCommandBuffer {
+            guard let cb = context.queue.makeCommandBuffer() else { throw MetalCompositorError.gpu("backdrop filter encoder") }
+            cb.label = "PCRender \(f.label)"
+            return cb
+        }
+        // The canvas's edge pixels repeat outward, so the source ends there.
+        let within = FilterMath.menuSource(area, canvas: ctx.canvas)
+        var source = back
+        if within != area {
+            source = try texture(within.width, within.height)
+            let cb = try commands()
+            guard let blit = cb.makeBlitCommandEncoder() else { throw MetalCompositorError.gpu("backdrop filter encoder") }
+            blit.copy(from: back, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: Int(within.x0 - area.x0), y: Int(within.y0 - area.y0), z: 0),
+                      sourceSize: MTLSize(width: within.width, height: within.height, depth: 1),
+                      to: source, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            blit.endEncoding()
+            cb.commit()
+        }
+        let out = try texture(region.width, region.height)
+        let pieces = FilterMath.menuPieces(f, region)
+        // Every piece but the last is as tall as the first.
+        let part = try texture(region.width, pieces.first?.height ?? 0)
+        for r in pieces {
+            let cb = try commands()
+            // Committed on a throw too, as its textures go back for reuse once it has run.
+            defer { cb.commit() }
+            do {
+                try FilterEngine.encode(f, into: cb, source: source, sourceRect: within, destination: part, output: r,
+                                        context: FilterMath.menuContext(ctx.canvas, ctx.depth, ctx.native))
+            } catch FilterError.gpuUnsupported(let why) { throw MetalCompositorError.unsupported(why) }
+            guard let enc = cb.makeComputeCommandEncoder() else { throw MetalCompositorError.gpu("backdrop filter encoder") }
+            defer { enc.endEncoding() }
+            var op = PCROp()
+            op.size = SIMD2(Int32(r.width), Int32(r.height))
+            op.offset = SIMD2(r.x0 - region.x0, r.y0 - region.y0)
+            op.aux = SIMD2(ctx.depth == .f32 ? 0 : 1, 0)
+            kernels.dispatch(enc, try kernels.pipeline("pcr_filter_store"), op: op, grid: (r.width, r.height),
+                             textures: [Slot.a: part, Slot.out: out], buffers: [:])
+        }
+        return out
     }
 }

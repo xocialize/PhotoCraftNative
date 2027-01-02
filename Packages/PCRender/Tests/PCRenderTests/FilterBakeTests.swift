@@ -109,7 +109,7 @@ import PCFoundation
         d.forEachLayer { _, _, l in
             guard case .adjustment(let a) = l.content, let f = a.asFilter, f.samplesNeighbours else { return }
             reach += FilterMath.reach(FilterSpec(f))
-            if l.blend == .normal && !l.clipped { thins = true }
+            if f.changesCoverage && l.blend == .normal && !l.clipped { thins = true }
         }
         return thins ? reach + 1 : 0
     }

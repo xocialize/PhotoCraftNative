@@ -154,7 +154,8 @@ enum Behaviour {
     @Test func unsharpThresholdAndContrast() throws {
         let s = B.pattern(.f32, B.R)
         for b in B.backends {
-            let none = try B.run(s, UnsharpMask(amount: 200, radius: 2, threshold: 255), on: b)
+            // The threshold comes off the boost, so at 100 % no difference gets past 255.
+            let none = try B.run(s, UnsharpMask(amount: 100, radius: 2, threshold: 255), on: b)
             #expect(none.readRegion(B.R) == s.readRegion(B.R), "threshold 255 disables sharpening")
             let sharp = try B.run(s, UnsharpMask(amount: 200, radius: 2, threshold: 0), on: b)
             func variance(_ surf: Surface) -> Float {

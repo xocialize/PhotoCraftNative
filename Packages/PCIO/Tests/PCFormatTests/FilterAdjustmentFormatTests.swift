@@ -1,4 +1,4 @@
-// Filter adjustment layers in `.pcraft` (AB-T-0258): the four kinds round-trip in both containers, and a document
+// Filter adjustment layers in `.pcraft` (AB-T-0258, AB-T-0848): every kind round-trips in both containers, and a document
 // holding one is photocraft's format 1 and needs nothing beyond it (AB-D-0304). Their form is `PhotocraftFormTests`'.
 
 import Foundation
@@ -9,7 +9,7 @@ import PCIOCore
 import Testing
 
 @Suite struct FilterAdjustmentFormatTests {
-    /// `richDoc` plus the four filter adjustment layers: at the root (masked, at an opacity, in a
+    /// `richDoc` plus the filter adjustment layers: at the root (masked, at an opacity, in a
     /// blend mode), inside a group, clipped, and hidden.
     static func doc() -> Document {
         var d = richDoc(.rgb, .u8)
@@ -27,6 +27,11 @@ import Testing
         var motion = Layer(name: "Motion", content: .adjustment(.filter(.motionBlur(.init(angle: -45, distance: 120)))))
         motion.visible = false
         d.layers.append(motion)
+        d.layers.append(Layer(name: "Sharpen", content: .adjustment(.filter(.unsharpMask(.init(amount: 120, radius: 0.6, threshold: 3))))))
+        var pass = Layer(name: "High Pass", content: .adjustment(.filter(.highPass(.init(radius: 2.5)))))
+        pass.blend = .overlay
+        d.layers.append(pass)
+        d.layers.append(Layer(name: "Surface", content: .adjustment(.filter(.surfaceBlur(.init(radius: 7, threshold: 15.5))))))
         return d
     }
 

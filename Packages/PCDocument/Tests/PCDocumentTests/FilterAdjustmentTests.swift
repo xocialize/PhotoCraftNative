@@ -36,9 +36,17 @@ import Testing
         #expect(FilterAdjustment.defaults(.gaussianBlur) == .gaussianBlur(.init(radius: 10)))
         #expect(FilterAdjustment.defaults(.addNoise, seed: 5) == .addNoise(.init(amount: 10, gaussian: false, monochromatic: false, seed: 5)))
         #expect(Adjustment.filter(.addNoise(.init())).label == "Add Noise")
-        #expect(FilterAdjustment.Kind.allCases.filter(\.samplesNeighbours) == [.gaussianBlur, .motionBlur])
+        #expect(FilterAdjustment.defaults(.unsharpMask) == .unsharpMask(.init(amount: 50, radius: 1, threshold: 0)))
+        #expect(FilterAdjustment.defaults(.highPass) == .highPass(.init(radius: 10)))
+        #expect(FilterAdjustment.defaults(.surfaceBlur) == .surfaceBlur(.init(radius: 5, threshold: 15)))
+        #expect(Set(FilterAdjustment.Kind.allCases.filter(\.samplesNeighbours)) == [.gaussianBlur, .motionBlur, .unsharpMask, .highPass, .surfaceBlur])
+        // Only the two blurs spread coverage.
+        #expect(Set(FilterAdjustment.Kind.allCases.filter(\.changesCoverage)) == [.gaussianBlur, .motionBlur])
         #expect(FilterAdjustment.gaussianBlur(.init(radius: 900)).clamped == .gaussianBlur(.init(radius: 250)))
         #expect(FilterAdjustment.motionBlur(.init(angle: .nan, distance: 0)).clamped == .motionBlur(.init(angle: 0, distance: 1)))
+        #expect(FilterAdjustment.unsharpMask(.init(amount: 0, radius: 5000, threshold: 300)).clamped == .unsharpMask(.init(amount: 1, radius: 1000, threshold: 255)))
+        #expect(FilterAdjustment.highPass(.init(radius: 0)).clamped == .highPass(.init(radius: 0.1)))
+        #expect(FilterAdjustment.surfaceBlur(.init(radius: 300, threshold: 0)).clamped == .surfaceBlur(.init(radius: 100, threshold: 2)))
         #expect(FilterAdjustment.grain(.init(amount: -3, size: 40, roughness: 101, seed: 9)).clamped
             == .grain(.init(amount: 0, size: 20, roughness: 100, seed: 9)))
         #expect(Adjustment.invert.asFilter == nil && Adjustment.filter(.gaussianBlur(.init())).asFilter == .gaussianBlur(.init()))

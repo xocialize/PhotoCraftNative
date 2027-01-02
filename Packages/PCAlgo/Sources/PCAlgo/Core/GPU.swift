@@ -35,7 +35,8 @@ public struct PCAFrame: BitwiseCopyable, Sendable {
     public var colorChannels: UInt32
     /// Image channel index of this plane's first colour component.
     public var firstChannel: UInt32
-    public var pad0: UInt32 = 0
+    /// 1: reads past the source repeat its edge pixels instead of giving 0.
+    public var repeatEdges: UInt32 = 0
     public var pad1: UInt32 = 0
 
     /// This frame reading `src` and writing `out`.

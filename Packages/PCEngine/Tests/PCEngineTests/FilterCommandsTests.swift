@@ -109,6 +109,23 @@ import Testing
         }
     }
 
+    /// Sharpen, Sharpen More and Sharpen Edges keep the blur and the threshold they had when Unsharp Mask took on
+    /// Photoshop's (AB-T-0848). The numbers are those of a sampled Gaussian: 60 %/0.5, 150 %/0.6 and 100 %/0.8 past 6 levels.
+    @Test func theOneStepSharpenersKeepTheirStrength() throws {
+        for (id, want): (String, [Int]) in [("filter.sharpen.sharpen", [64, 56, 200, 192]), ("filter.sharpen.sharpenMore", [64, 32, 224, 192]),
+                                           ("filter.sharpen.sharpenEdges", [64, 32, 224, 192]), ("filter.sharpen.unsharpMask", [64, 37, 219, 192])] {
+            let s = Session()
+            try s.execute("file.new", ["width": 64, "height": 48])
+            try adjustTestPaint(s, SIMD4(192 / 255, 192 / 255, 192 / 255, 1))
+            try adjustTestPaint(s, SIMD4(64 / 255, 64 / 255, 64 / 255, 1), PixelRect(x: 0, y: 0, width: 32, height: 48))
+            try s.execute(id, id.hasSuffix("unsharpMask") ? ["amount": 100, "radius": 0.5] : [:])
+            let d = try #require(s.active), layer = try #require(d.activeLayer), surf = try #require(d.doc.layer(layer)?.surface)
+            let v = surf.readRegion(PixelRect(x: 30, y: 24, width: 4, height: 1)), n = surf.format.channels
+            let got = (0..<4).map { Int((v[$0 * n] * 255).rounded()) }
+            #expect(zip(got, want).allSatisfy { abs($0 - $1) <= 1 } && got.count == 4, "\(id): \(got), not \(want)")
+        }
+    }
+
     @Test func specsAreCompleteAndDocumented() throws {
         let specs = FilterCommands.specs()
         for id in Self.all {
