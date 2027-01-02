@@ -2,7 +2,7 @@
 //
 // #30321, #32356: High Pass and Unsharp Mask at small radii against the values photocraft measured in Photoshop in 8 bits;
 // #32355: how Unsharp Mask's Threshold works there. The blur here is a model fitted to our own measurements of Photoshop
-// 28.1.0 (`BlurCore.smallRadiusKernel`, AB-R-1239, AB-R-1473). Up to radius 1 its edges agree with photocraft's; from 1.5 on
+// 28.0.0 and 28.1.0, which agree (`BlurCore.smallRadiusKernel`, AB-R-1239, AB-R-1473). Up to radius 1 its edges agree with photocraft's; from 1.5 on
 // that Photoshop blurs a little wider than the one photocraft measured, so the bounds on its values are wider there.
 
 import Foundation
@@ -99,13 +99,14 @@ import PCFoundation
         #expect(try step(4) == [120, 130] && step(50) == [120, 130])
     }
 
-    /// The blur's spread at small radii is the one measured in Photoshop (AB-R-1239), about 0.2 wider than radius² up to 1.5
-    /// and 0.4 at 2.
-    @Test func theBlurIsAsWideAsPhotoshops() {
-        for (radius, want): (Float, Float) in [(0.1, 0), (0.2, 0.078), (0.3, 0.289), (0.5, 0.461), (0.8, 0.821), (1, 1.172), (1.5, 2.465), (2, 4.389)] {
-            let sigma = BlurCore.smallRadiusSigma(radius)
-            #expect(abs(sigma * sigma - want) < 0.05, "\(radius): \(sigma * sigma), not \(want)")
-        }
+    /// The blur's spread (variance) beyond radius²: nothing at 0.1, about 0.2 from 0.3 to 1.5, 0.4 to 0.55 from 2 to 2.5,
+    /// and nothing again from 3 on, but for the tails the sampled Gaussian cuts off.
+    @Test func theBlurIsWiderThanItsRadius() {
+        func beyond(_ radius: Float) -> Float { let s = BlurCore.smallRadiusSigma(radius); return s * s - radius * radius }
+        #expect(BlurCore.smallRadiusSigma(0.1) == 0)
+        for radius: Float in [0.3, 0.5, 0.8, 1, 1.25, 1.5] { #expect(abs(beyond(radius) - 0.2) < 0.06, "\(radius): \(beyond(radius))") }
+        for radius: Float in [2, 2.25, 2.5] { #expect((0.38...0.57).contains(beyond(radius)), "\(radius): \(beyond(radius))") }
+        #expect(beyond(3) < 0 && beyond(3) > -0.4)
     }
 
     /// Level 128 in 8 bits, 127 of ink in CMYK, which counts from white down; a half in 16 bits (AB-R-1473).

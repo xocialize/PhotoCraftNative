@@ -60,9 +60,9 @@ import PCFoundation
                 // One of the document's levels: the layer reads the composite, not the stored one. Through Lab and CMYK a
                 // level spreads over the conversion.
                 let bound: Float = mode != .rgb ? 4 / 255 : depth == .u8 ? 1.01 / 255 : 2e-4
-                if mode == .lab, depth == .u8 {
-                    // A value half-way between two levels may round either way on the GPU, and next to black one level of a or b
-                    // is ten of red.
+                if mode == .lab, depth == .u8, case .highPass(let h) = layer, h.radius >= 64 {
+                    // The boxes' sums differ in the last bits on the GPU, so a value half-way between two levels may round either
+                    // way, and next to black one level of a or b is ten of red.
                     let pairs = zip(Self.seen(got).px, Self.seen(want).px)
                     let off = pairs.count { p in
                         let e: SIMD4<Float> = p.0 - p.1
@@ -110,6 +110,29 @@ import PCFoundation
             d.layers.append(l)
             let out = DT.render(d, tol: 2e-4).get(20, 10).x
             #expect(depth == .f32 ? out > 1.2 : abs(out - 0.95) < 1e-3, "\(depth): \(out)")
+        }
+    }
+
+    /// The grey a High Pass layer leaves of a flat 8-bit picture is the command's: level 128, or 127 of ink (AB-R-1473).
+    @Test(arguments: [(ColorMode.rgb, Float(128)), (.lab, 128), (.cmyk, 127)])
+    func highPassLeavesLevel128In8Bits(_ mode: ColorMode, _ want: Float) throws {
+        for radius: Float in [2, 70] {
+            var d = Document(name: "flat", size: PixelSize(width: 50, height: 40), mode: mode, depth: .u8)
+            var s = Surface(format: d.pixelFormat)
+            let n = d.pixelFormat.channels
+            s.writeRegion(d.bounds, (0..<d.bounds.area * n).map { $0 % n == n - 1 ? 1 : 77.0 / 255 })
+            d.layers.append(Layer.raster("flat", surface: s))
+            let l = FilterFixtures.layer(.highPass(.init(radius: radius)))
+            d.layers.append(l)
+            for (name, c) in [("CPU", DT.cpu), ("GPU", DT.gpu)] {
+                guard let c else { continue }
+                let baked = try #require(try c.bakeFilterLayer(d, layer: l.id)), v = baked.readRegion(d.bounds), k = baked.format.channels
+                let off = v.indices.filter { $0 % k != k - 1 }.map { abs(v[$0] * 255 - want) }.max() ?? 1
+                #expect(off < 0.02, "\(mode) \(radius) px \(name) baked: \(v[0] * 255)")
+                guard mode == .rgb else { continue }
+                let out = try c.render(d, region: d.bounds).px.map { abs($0.x * 255 - want) }.max() ?? 1
+                #expect(out < 0.02, "\(radius) px \(name): \(out) off")
+            }
         }
     }
 

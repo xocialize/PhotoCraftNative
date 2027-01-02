@@ -719,7 +719,8 @@ made as a blur's is, then `FilterEngine.encode` (Metal, on this compositor's que
 `applyRepeatingEdges` (CPU) runs on it.
 
 * **A layer draws what the Filter menu's filter leaves** on the same picture (`MenuFilterLayerTests`,
-  RGB in three depths, CMYK, Lab: within one 8-bit level, 2·10⁻⁴ in the deeper RGB). So, unlike the
+  RGB in three depths, CMYK, Lab: within one 8-bit level, 2·10⁻⁴ in the deeper RGB; a High Pass from
+  64 px on may round a stored 8-bit level the other way on the GPU). So, unlike the
   blurs above, the canvas's edge pixels repeat outward and nothing thins there, the backdrop keeps
   its coverage in Normal too (`FilterAdjustment.changesCoverage`), and a PSD bake is exact.
 * **Clipping.** In 8 and 16 bits the result ends at black and white before opacity and blend mode

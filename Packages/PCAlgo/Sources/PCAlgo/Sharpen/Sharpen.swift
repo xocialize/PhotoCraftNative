@@ -35,7 +35,8 @@ enum SharpenKit {
     }
 
     /// High Pass's middle grey, as measured in Photoshop (AB-R-1473): level 128 in 8 bits, where CMYK counts from white
-    /// down, so 127 of ink, and half at the other depths. Multichannel wasn't measured and keeps a half.
+    /// down, so 127 of ink, and half at the other depths. Measured in RGB, Lab and CMYK; the one-channel modes and Indexed
+    /// follow RGB unmeasured, and Multichannel keeps a half.
     static func middleGrey(_ ctx: FilterContext) -> Float {
         guard ctx.sample == .u8 else { return 0.5 }
         return switch ctx.mode { case .cmyk: 127.0 / 255; case .multichannel: 0.5; default: 128.0 / 255 }
